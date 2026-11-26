@@ -9,7 +9,17 @@
 
 pkgname=routwatch-git
 _pkgname=routwatch
-pkgver=0.4.1
+# makepkg reads pkgver out of this file before pkgver() runs, and a copy parsed
+# away from the tree has no manifest for pkgver() to read either. So the seed
+# is read from the manifest here rather than typed, and pkgver() below still
+# recomputes the full VCS version from the clone at build time.
+pkgver=0.0.0
+_manifest="$(dirname "${BASH_SOURCE[0]:-.}")/../Cargo.toml"
+if [[ -r "$_manifest" ]]; then
+	pkgver="$(grep -m1 '^version' "$_manifest" 2>/dev/null | cut -d'"' -f2 || true)"
+	pkgver="${pkgver:-0.0.0}"
+fi
+unset _manifest
 pkgrel=1
 pkgdesc="Huawei LTE/5G CPE manager in the terminal - live signal, traffic, clients, bands and DNS"
 arch=('x86_64' 'aarch64')
