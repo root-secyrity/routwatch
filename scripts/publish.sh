@@ -35,7 +35,7 @@ fail() {
 # Set README_FILE to point the check at a fixture.
 check_readme_versions() {
 	local readme="${README_FILE:-README.md}"
-	local pkg recipe slug tag newest assets v name f installed bad=0
+	local pkg recipe vcs slug tag newest assets v name f installed bad=0
 	local files=("$readme")
 
 	pkg="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
@@ -53,6 +53,14 @@ check_readme_versions() {
 	recipe="$(grep -m1 '^pkgver=' packaging/PKGBUILD.release 2>/dev/null | cut -d= -f2)"
 	if [[ "$recipe" != "$pkg" ]]; then
 		echo "✗ packaging/PKGBUILD.release says pkgver=$recipe, Cargo.toml says $pkg" >&2
+		bad=1
+	fi
+	# The VCS recipe carries its own seed, read from the manifest beside it, and
+	# a copy parsed away from the tree falls back to 0.0.0. Either way it has to
+	# resolve to the same number: a reader of packaging/ installs what it says.
+	vcs="$(bash -c 'source "$1" >/dev/null 2>&1; printf %s "${pkgver:-0.0.0}"' _ packaging/PKGBUILD)"
+	if [[ "$vcs" != "$pkg" ]]; then
+		echo "✗ packaging/PKGBUILD resolves pkgver=$vcs, Cargo.toml says $pkg" >&2
 		bad=1
 	fi
 
@@ -76,7 +84,7 @@ check_readme_versions() {
 		echo "✗ pacman has routwatch $installed; the tree carries $pkg" >&2
 		bad=1
 	fi
-	[[ "$bad" -eq 0 ]] || fail "Cargo.toml, PKGBUILD.release, README, the tag and the installed package disagree"
+	[[ "$bad" -eq 0 ]] || fail "Cargo.toml, both recipes, README, the tag and the installed package disagree"
 
 	if ! slug="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" || [[ -z "$slug" ]]; then
 		echo "! skipped: release asset names (no GitHub access)"
@@ -105,18 +113,29 @@ check_readme_versions() {
 	done
 
 	[[ "$bad" -eq 0 ]] || fail "the docs, the release assets and the tree disagree"
-	echo "✓ version $pkg is one number in Cargo.toml, the recipe, the docs, $tag and pacman"
+	echo "✓ version $pkg is one number in Cargo.toml, both recipes, the docs, $tag and pacman"
 }
 check_readme_versions
 
+# The header promises a dirty tree is refused, so the state is measured once and
+# both modes report what it says instead of a fixed ✓.
+dirty="$(git status --porcelain)"
+dirty_n="$(printf '%s\n' "$dirty" | grep -c . || true)"
+
 if [[ "$mode" == check ]]; then
 	echo "✓ gh authenticated as: $(gh api user --jq .login)"
-	echo "✓ tree clean at $(git rev-parse --short HEAD) ($(git describe --tags --always))"
+	if [[ "$dirty_n" -eq 0 ]]; then
+		echo "✓ tree clean at $(git rev-parse --short HEAD) ($(git describe --tags --always))"
+	else
+		echo "! tree has $dirty_n uncommitted path(s) at $(git rev-parse --short HEAD) ($(git describe --tags --always))"
+	fi
 	remote="$(git remote get-url origin 2>/dev/null || echo "none yet")"
 	echo "✓ origin: $remote"
 	echo "→ ./scripts/publish.sh public|private"
 	exit 0
 fi
+
+[[ "$dirty_n" -eq 0 ]] || fail "the tree has $dirty_n uncommitted path(s); commit before publishing"
 
 echo "→ cargo test --locked"
 cargo test --locked >/dev/null
