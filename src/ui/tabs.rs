@@ -2091,6 +2091,14 @@ fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> 
     out
 }
 
+/// The rows the body wide write log owns: two borders, its footer, and the
+/// verdict rows under them.
+const BANDS_LOG_ROWS: u16 = 6;
+/// The body wide log is only taken out of the left column when the serving and
+/// apply panels keep their own rows above it; below this the log stays in the
+/// column, narrower but never clipped.
+const BANDS_LOG_MIN_H: u16 = 12 + 11 + BANDS_LOG_ROWS;
+
 /// Region 6: settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
 /// `rows` is the lines the caller can actually draw, footer included: the
@@ -2217,18 +2225,41 @@ pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
 
 fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
     let t = &app.theme;
+    // A refusal is the longest text this tab prints, so when the body has the
+    // rows for its own band the log drops under both columns and reads across
+    // the whole width, the way the Device tab's log does.
+    let (columns, wide_log) = if area.height >= BANDS_LOG_MIN_H {
+        let [columns, log] = Layout::vertical([
+            Constraint::Min(BANDS_LOG_MIN_H - BANDS_LOG_ROWS),
+            Constraint::Length(BANDS_LOG_ROWS),
+        ])
+        .areas(area);
+        (columns, Some(log))
+    } else {
+        (area, None)
+    };
     let [left, _, right] = Layout::horizontal([
         Constraint::Length(left_width),
         Constraint::Length(1),
         Constraint::Min(0),
     ])
-    .areas(area);
-    let [serving, apply, log] = Layout::vertical([
-        Constraint::Length(12),
-        Constraint::Length(11),
-        Constraint::Min(3),
-    ])
-    .areas(left);
+    .areas(columns);
+    let (serving, apply, log) = match wide_log {
+        Some(log) => {
+            let [serving, apply] =
+                Layout::vertical([Constraint::Length(12), Constraint::Min(3)]).areas(left);
+            (serving, apply, log)
+        }
+        None => {
+            let [serving, apply, log] = Layout::vertical([
+                Constraint::Length(12),
+                Constraint::Length(11),
+                Constraint::Min(3),
+            ])
+            .areas(left);
+            (serving, apply, log)
+        }
+    };
     let [matrix, presets] =
         Layout::vertical([Constraint::Percentage(66), Constraint::Min(6)]).areas(right);
 

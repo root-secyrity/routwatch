@@ -3963,7 +3963,8 @@ mod tests {
         app.note_band_op(
             "lock B1+B3+B7".into(),
             "refused by the router: error 100006 while the session was still \
-             authenticating"
+             authenticating, and the mask the device reports is the one it had \
+             before the attempt, so the air interface never moved at all here"
                 .into(),
             false,
         );
@@ -3971,13 +3972,13 @@ mod tests {
         // The tail is the word a cut row used to lose; a wrap may put it on a
         // row of its own, so the frame is read for the word, not the phrase.
         assert!(
-            text.contains("authenticating"),
+            text.contains("at all here"),
             "the verdict lost its tail\n{text}"
         );
         let rows = text
             .lines()
             .filter(|l| {
-                l.contains("lock B1+B3+B7") || l.contains("100006") || l.contains("authenticating")
+                l.contains("lock B1+B3+B7") || l.contains("100006") || l.contains("at all here")
             })
             .count();
         assert!(rows >= 2, "the verdict takes the rows it needs\n{text}");
@@ -3995,7 +3996,10 @@ mod tests {
         app.select_tab(Tab::Bands);
         app.note_band_op(
             "lock B20".into(),
-            "older verdict: this sentence is far wider than the write log will ever be".into(),
+            "older verdict: this sentence is far wider than the write log will \
+             ever be, even once that log takes the whole body width under both \
+             columns, because an older row is given one row and no second one"
+                .into(),
             false,
         );
         app.note_band_op("lock B3".into(), "accepted".into(), true);
@@ -4003,12 +4007,106 @@ mod tests {
         let rows = text.lines().filter(|l| l.contains("older verdict")).count();
         assert_eq!(rows, 1, "an older row keeps one row\n{text}");
         assert!(
-            !text.contains("will ever be"),
+            !text.contains("no second one"),
             "an older row does not spend a second row\n{text}"
         );
         assert!(
             text.contains("session only · not persisted"),
             "the footer still names the log\n{text}"
+        );
+    }
+
+    /// The log reads like the Device tab's: its border runs the body width
+    /// under both columns instead of sitting in the narrow left one.
+    #[test]
+    fn the_write_log_spans_the_body_width() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        let text = render_to_string(&app, 160, 44);
+        let top = text
+            .lines()
+            .find(|l| l.starts_with("┌ 6 WRITE LOG"))
+            .expect("the write log is drawn");
+        // A row is padded to the terminal width whatever the panel does, so the
+        // claim is read from the corner: the log closes in the last column and
+        // no other panel shares its row.
+        let corners: Vec<usize> = top
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '┐')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            corners,
+            vec![159],
+            "the write log takes the body width: {top}"
+        );
+    }
+
+    /// The footer rule is the panel's, not the column's: a body wide log still
+    /// ends with the sentence that says it is memory only.
+    #[test]
+    fn the_write_log_keeps_its_footer_at_full_width() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        for i in 0..40 {
+            app.note_band_op(format!("lock B{i}"), "accepted".into(), true);
+        }
+        let text = render_to_string(&app, 160, 44);
+        let lines: Vec<&str> = text.lines().collect();
+        let top = lines
+            .iter()
+            .position(|l| l.starts_with("┌ 6 WRITE LOG"))
+            .expect("the write log is drawn");
+        let bottom = lines
+            .iter()
+            .skip(top)
+            .position(|l| l.starts_with('└'))
+            .expect("the log panel is closed")
+            + top;
+        assert!(
+            lines[bottom - 1].contains("session only · not persisted"),
+            "the footer is the log's last row\n{text}"
+        );
+        // The footer row belongs to a body wide panel, so the only walls on it
+        // are the panel's own: a column border inside the body would add more.
+        let walls: Vec<usize> = lines[bottom - 1]
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '│')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            walls,
+            vec![0, 159],
+            "the footer row runs the body width: {}",
+            lines[bottom - 1]
+        );
+    }
+
+    /// The complaint the round answers: a verdict that needed two rows in the
+    /// left column reads on one row when the log owns the body width.
+    #[test]
+    fn a_wide_write_log_reads_a_verdict_on_one_row() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B1+B3+B7".into(),
+            "refused by the router: error 100006 while the session was still \
+             authenticating"
+                .into(),
+            false,
+        );
+        let text = render_to_string(&app, 160, 44);
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("100006") || l.contains("authenticating"))
+            .collect();
+        assert_eq!(rows.len(), 1, "a 75 cell verdict fits one row\n{text}");
+        assert!(
+            !rows[0].contains('…'),
+            "nothing is cut on a body wide row: {}",
+            rows[0]
         );
     }
 
