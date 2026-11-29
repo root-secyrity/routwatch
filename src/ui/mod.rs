@@ -480,6 +480,18 @@ fn short_age(age: std::time::Duration) -> String {
     }
 }
 
+/// The version this binary was built from, as the header draws it after the
+/// brand. A user reporting a defect reads it off the screen instead of being
+/// asked for a flag, so it is built from the manifest and never typed.
+fn header_version_text() -> String {
+    format!("v{} ", env!("CARGO_PKG_VERSION"))
+}
+
+/// The room the left side needs before the version may join the brand. Under
+/// it the header prints the brand alone, so a narrow terminal keeps the PLMN
+/// and the state word it had before the version existed.
+const HEADER_VERSION_MIN_W: u16 = 70;
+
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let plmn = app
@@ -572,16 +584,30 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     // into "routwaiting" on a narrow terminal.
     let room = area.width.saturating_sub(right_width + 1);
     let brand = 11u16;
+    // The version joins the brand only where the line has room for it, and the
+    // span it costs is added to `brand` before either gate reads it: the test
+    // for the detail budget and the test for the brand itself must measure the
+    // same width, or the header draws a name longer than it reserved and the
+    // state word on the right is pushed off the row.
+    let version = header_version_text();
+    let head_w = if room >= HEADER_VERSION_MIN_W {
+        brand + UnicodeWidthStr::width(version.as_str()) as u16
+    } else {
+        brand
+    };
     let mut left = Vec::new();
-    if room >= brand {
+    if room >= head_w {
         left.push(Span::styled(
             " routwatch ",
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
+        if head_w > brand {
+            left.push(Span::styled(version, Style::default().fg(t.dim)));
+        }
         let detail = format!("· {plmn} · {net}");
-        if room > brand + 6 {
+        if room > head_w + 6 {
             left.push(Span::styled(
-                truncate(&detail, room.saturating_sub(brand) as usize),
+                truncate(&detail, room.saturating_sub(head_w) as usize),
                 Style::default().fg(t.fg),
             ));
         }
@@ -2853,6 +2879,26 @@ mod tests {
         assert!(
             !writable.contains("read-only build"),
             "a writable build must not claim read-only\n{writable}"
+        );
+    }
+
+    /// The build is named on the screen: a user reporting a defect reads the
+    /// version off the header. A narrow line keeps the brand alone, because the
+    /// PLMN and the state word are worth more than the number.
+    #[test]
+    fn the_header_prints_the_version() {
+        let want = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let wide = render_to_string(&fixture_app(), 150, 30);
+        let head = wide.lines().next().unwrap_or_default();
+        assert!(
+            head.contains(&want),
+            "the version is not in the header: {head}"
+        );
+        let narrow = render_to_string(&fixture_app(), 60, 20);
+        let short = narrow.lines().next().unwrap_or_default();
+        assert!(
+            !short.contains(&want),
+            "a 60 column header spent its room on the version: {short}"
         );
     }
 
