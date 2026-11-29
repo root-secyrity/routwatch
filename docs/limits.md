@@ -629,6 +629,9 @@ why each one is stated instead of hidden.
   short body is not asked to spend six of its rows on a panel that is empty until a write is
   attempted. The stacked tier under 100 columns has no columns at all: there the log is the
   last region and already as wide as the body.
+
+![routwatch align](screenshots/more/10-align.png)
+
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is

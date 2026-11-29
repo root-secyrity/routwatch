@@ -18,8 +18,8 @@ a headless mode for Waybar and scripts.
 
 Every screenshot is rendered from `fixtures/sample-snapshot*.json` with
 `routwatch preview --ansi`, so it is synthetic: device names, MACs, WAN address and
-identifiers are placeholders. The other eight sections are in
-[`docs/screenshots/`](docs/screenshots).
+identifiers are placeholders. The other nine screens are indexed in
+[`docs/screenshots/README.md`](docs/screenshots/README.md).
 
 ## Install
 
