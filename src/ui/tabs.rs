@@ -203,6 +203,10 @@ enum AlignZone {
     LedgerRest,
 }
 
+// The order a short panel loses zones in, from the bottom: it is NOT the order
+// the rows are drawn in. The readings are kept before the gauge because
+// docs/contracts.md:41 claims they survive at every width, and the gauge is two
+// rows plus a title that a 16-row terminal cannot pay for.
 const ALIGN_ZONE_ORDER: [AlignZone; 8] = [
     AlignZone::Verdict,
     AlignZone::Strip,
@@ -397,7 +401,8 @@ fn align_strip(app: &App, cols: usize) -> std::collections::VecDeque<f64> {
 
 /// The face as the rows it will actually draw, in screen order, built against
 /// the inner width and the inner height of the panel. The height is spent in
-/// the order `ALIGN_ZONE_ORDER` declares: every zone takes the rows it needs or
+/// the order `ALIGN_ZONE_ORDER` declares, which is the order zones are LOST in
+/// and not the order they are drawn in: every zone takes the rows it needs or
 /// none at all, so a short panel loses whole zones from the bottom of that
 /// order and never a clipped half of one.
 fn align_face(
@@ -409,7 +414,7 @@ fn align_face(
 ) -> Vec<(AlignRow, String)> {
     let verdict = verdict_rows(view, inner_w);
     let context = context_rows(sig, inner_w);
-    let gauge = hold_band_row(view, inner_w);
+    let gauge = hold_band_rows(view, inner_w);
     let reads = reads_row(app, inner_w);
     // The table wants a row per cell on file plus its header, and says in one
     // line what it had no room for, so its appetite is named here and the budget
@@ -431,7 +436,7 @@ fn align_face(
             AlignZone::Verdict => verdict.len() + title_h(AlignZone::Verdict),
             AlignZone::Strip => 1 + title_h(AlignZone::Strip),
             AlignZone::Context => context.len() + title_h(AlignZone::Context),
-            AlignZone::Gauge => 1 + title_h(AlignZone::Gauge),
+            AlignZone::Gauge => gauge.len() + title_h(AlignZone::Gauge),
             AlignZone::Reads => reads.len(),
             // The table is drawn whole or not at all, and its least is a header
             // with room for three cells, so a short store leaves the unused
@@ -477,6 +482,17 @@ fn align_face(
     let mut out: Vec<(AlignRow, String)> = Vec::new();
     titled(&mut out, AlignZone::Verdict);
     out.extend(verdict.into_iter().take(body_of(AlignZone::Verdict)));
+    // The gauge sits under the number it plots, so the move and its axis are
+    // read as one statement.
+    if body_of(AlignZone::Gauge) > 0 {
+        titled(&mut out, AlignZone::Gauge);
+        out.extend(
+            gauge
+                .into_iter()
+                .take(body_of(AlignZone::Gauge))
+                .map(|text| (AlignRow::Gauge, text)),
+        );
+    }
     let strip_rows = body_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra);
     if strip_rows > 0 {
         titled(&mut out, AlignZone::Strip);
@@ -484,22 +500,19 @@ fn align_face(
     for text in strip_lines(app, inner_w, strip_rows) {
         out.push((AlignRow::Strip, text));
     }
+    // The raw reads stay against the strip they are drawn from.
+    out.extend(
+        reads
+            .into_iter()
+            .take(body_of(AlignZone::Reads))
+            .map(|text| (AlignRow::Fact, text)),
+    );
     titled(&mut out, AlignZone::Context);
     out.extend(
         context
             .into_iter()
             .take(body_of(AlignZone::Context))
             .map(|text| (AlignRow::Context, text)),
-    );
-    if body_of(AlignZone::Gauge) > 0 {
-        titled(&mut out, AlignZone::Gauge);
-        out.push((AlignRow::Gauge, gauge));
-    }
-    out.extend(
-        reads
-            .into_iter()
-            .take(body_of(AlignZone::Reads))
-            .map(|text| (AlignRow::Fact, text)),
     );
     let ledger_rows = body_of(AlignZone::Ledger) + rows_of(AlignZone::LedgerRest);
     if ledger_rows > 0 {
@@ -538,37 +551,44 @@ fn align_face(
 /// past the band is pinned to the end cell, so the row never grows with the
 /// number. A window with nothing to compare draws the axis with no marker at
 /// all, because there is no position to claim.
-fn hold_band_row(view: &AlignView, inner_w: usize) -> String {
+fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
     let band = crate::align::SINR_DEADBAND_DB;
     let mut cells = vec!['─'; GAUGE_SPAN];
     let last = GAUGE_SPAN - 1;
+    // Both ends of the span are drawn, so the axis the move is read against
+    // has a visible start and end instead of fading into a rule.
+    cells[0] = '├';
+    cells[last] = '┤';
     cells[last / 2] = '┼';
     let delta = match (view.direction, view.average, view.previous) {
         (Direction::NotComparable, _, _) => None,
         (_, Some(a), Some(p)) => Some(a - p),
         _ => None,
     };
-    let verdict = match delta {
-        None => String::new(),
-        Some(d) => {
-            let at = ((last as f64) * (d + band) / (2.0 * band)).round();
-            cells[at.clamp(0.0, last as f64) as usize] = '◆';
-            if d > band {
-                "above the band"
-            } else if d < -band {
-                "below the band"
-            } else {
-                "inside the band"
-            }
-            .to_string()
+    let verdict = delta.map(|d| {
+        let at = ((last as f64) * (d + band) / (2.0 * band)).round();
+        cells[at.clamp(0.0, last as f64) as usize] = '◆';
+        if d > band {
+            "above the band"
+        } else if d < -band {
+            "below the band"
+        } else {
+            "inside the band"
         }
-    };
+    });
     let axis: String = cells.into_iter().collect();
-    align_place(
+    let mut out = vec![align_place(
         inner_w,
         &format!("-{band:.1} {axis} +{band:.1} dB"),
-        &verdict,
-    )
+        "",
+    )];
+    // The number under the axis is the same move the marker plots, in words a
+    // reader can quote. A window with nothing to compare claims no position,
+    // so it draws the axis alone rather than an empty row under it.
+    if let (Some(d), Some(word)) = (delta, verdict) {
+        out.push(align_place(inner_w, &format!("{d:+.1} {word}"), ""));
+    }
+    out
 }
 
 /// The strip rows: the last half minute as ink, with both of its ends named in
@@ -4552,7 +4572,7 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, hold_band_row, split, throughput_panel,
+        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, split, throughput_panel,
         visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
     };
     use crate::align::{AlignView, Direction};
@@ -5381,17 +5401,22 @@ mod tests {
             held_ms: 4_000,
             prev_pci: None,
         };
-        let row = hold_band_row(&view, 118);
-        let chars: Vec<char> = row.chars().collect();
+        let rows = hold_band_rows(&view, 118);
+        let chars: Vec<char> = rows[0].chars().collect();
         let start = chars
             .iter()
-            .position(|c| ['─', '┼', '◆'].contains(c))
+            .position(|c| ['├', '─', '┼', '◆'].contains(c))
             .expect("the axis");
         let at = chars.iter().position(|c| *c == '◆').map(|i| i - start);
-        let word = row
-            .split(" dB")
-            .nth(1)
-            .map(|tail| tail.trim().to_string())
+        // The move and its word sit on the row under the axis, so a window with
+        // nothing to compare has no second row at all.
+        let word = rows
+            .get(1)
+            .and_then(|row| {
+                row.trim()
+                    .split_once(' ')
+                    .map(|(_, tail)| tail.trim().to_string())
+            })
             .unwrap_or_default();
         (at, word)
     }
@@ -5443,9 +5468,12 @@ mod tests {
             held_ms: 4_000,
             prev_pci: None,
         };
-        let row = hold_band_row(&view, 60);
-        assert!(row.chars().count() <= 60, "{row}");
-        assert_eq!(row.matches('◆').count(), 1, "{row}");
+        let rows = hold_band_rows(&view, 60);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        for row in &rows {
+            assert!(row.chars().count() <= 60, "{row}");
+        }
+        assert_eq!(rows[0].matches('◆').count(), 1, "{rows:?}");
     }
 
     #[test]
@@ -5843,8 +5871,8 @@ mod tests {
             "the context readings wait for their own room: {with_strip:?}"
         );
 
-        // With the room for all three the order on screen is the order of the
-        // zones: the block, the strip, then the readings.
+        // With the room for all of them the gauge is drawn under the number it
+        // plots, then the strip with its raw reads, then the readings.
         let full = sweep_face(118, 18, 46);
         assert_eq!(
             kinds(&full),
@@ -5854,11 +5882,23 @@ mod tests {
                 AlignRow::State,
                 AlignRow::Rule,
                 AlignRow::Fact,
+                AlignRow::Gauge,
                 AlignRow::Strip,
                 AlignRow::Context,
-                AlignRow::Gauge,
             ],
             "{full:?}"
+        );
+        // The draw order is not the loss order: at fourteen rows the gauge is
+        // the zone that goes and the readings stay, because a reader aiming an
+        // antenna needs them at every size.
+        let short = sweep_face(118, 14, 46);
+        assert!(
+            kinds(&short).contains(&AlignRow::Context),
+            "the readings outlive the gauge: {short:?}"
+        );
+        assert!(
+            !kinds(&short).contains(&AlignRow::Gauge),
+            "the gauge is the zone that goes: {short:?}"
         );
         assert!(
             full.len() <= 18,
@@ -5896,22 +5936,36 @@ mod tests {
         for (i, want) in expected.iter().enumerate() {
             assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
         }
-        // The strip block follows the verdict block under its own title, and
-        // its bottom row is the one that names both ends of the window: one
-        // border row, one verdict title, seven verdict rows and one strip
+        // The gauge follows the verdict block, under the number it plots: its
+        // title, the axis with both ends drawn, then the move in words.
+        assert_eq!(
+            inner(&rows[9]),
+            "HOLD BAND · distance from steady",
+            "the gauge wears its title: {}",
+            rows[9]
+        );
+        let axis = inner(&rows[10]);
+        assert!(
+            axis.contains('├') && axis.contains('┤') && axis.ends_with("+3.6 dB"),
+            "the axis names both of its ends: {axis}"
+        );
+        assert_eq!(inner(&rows[11]), "+0.0 inside the band", "{}", rows[11]);
+        // The strip block follows under its own title, and its bottom row is
+        // the one that names both ends of the window: one border row, one
+        // verdict title, seven verdict rows, three gauge rows and one strip
         // title sit above the ink.
         let strip_rows = super::strip_block_rows(32);
         assert_eq!(strip_rows, 3, "a 34 row terminal buys three strip rows");
         assert_eq!(
-            inner(&rows[9]),
+            inner(&rows[12]),
             "LAST 30 s · SINR",
             "the strip wears its title: {}",
-            rows[9]
+            rows[12]
         );
         assert!(
-            inner(&rows[9 + strip_rows]).starts_with("30 s"),
+            inner(&rows[12 + strip_rows]).starts_with("30 s"),
             "the labelled row is the last of the block: {}",
-            rows[9 + strip_rows]
+            rows[12 + strip_rows]
         );
 
         // A window with nothing to compare against keeps its own two rows and
