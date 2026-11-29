@@ -670,3 +670,87 @@ fn the_clients_footer_names_the_same_keys_as_the_dashboard_hint() {
         );
     }
 }
+
+/// The panel is about fifty cells wide, so a two line sentence used to lose its
+/// second half. The newest entry is the one a reader is looking at: it may
+/// spend the rows its tail needs.
+#[test]
+fn the_newest_event_wraps_instead_of_losing_its_tail() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Error,
+        "write refused by the router: band lock rejected while the session was \
+         still authenticating",
+    );
+    let frame = render_to_string(&app, 150, 44);
+    assert!(
+        frame.contains("still authenticating"),
+        "the tail of the newest entry is gone:\n{frame}"
+    );
+    let rows = frame
+        .lines()
+        .filter(|l| {
+            l.contains("write refused")
+                || l.contains("rejected while")
+                || l.contains("still authenticating")
+        })
+        .count();
+    assert!(
+        rows >= 2,
+        "a sentence wider than the pane takes more than one row, got {rows}:\n{frame}"
+    );
+}
+
+/// Only the newest entry buys extra rows: the panel's height is fixed, and an
+/// older entry that wrapped would push the rest of the log off the frame.
+#[test]
+fn an_older_event_keeps_one_row() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Warn,
+        "older entry: this sentence is far wider than the events pane will ever be",
+    );
+    app.log(crate::app::LogLevel::Info, "newest entry");
+    let frame = render_to_string(&app, 150, 44);
+    let rows = frame.lines().filter(|l| l.contains("older entry")).count();
+    assert_eq!(rows, 1, "an older entry keeps one row:\n{frame}");
+    let row = frame
+        .lines()
+        .find(|l| l.contains("older entry"))
+        .expect("the older entry is drawn");
+    assert!(
+        row.contains('…'),
+        "a cut older row still says it was cut: {row}"
+    );
+    assert!(
+        !frame.contains("will ever be"),
+        "an older entry does not spend a second row:\n{frame}"
+    );
+}
+
+/// The incident row exists to say that nothing is named as the cause. Its
+/// budget is the pane less the five cells of its own prefix, not a flat
+/// sixteen, which cost the clause nine cells it never used.
+#[test]
+fn an_incident_line_keeps_its_no_cause_clause() {
+    let mut app = app(120);
+    app.incidents.push(crate::incidents::Incident {
+        id: "signal-1764419000".into(),
+        kind: crate::incidents::Kind::Signal,
+        start_unix: 1_764_419_000,
+        end_unix: 1_764_419_600,
+        evidence: 420,
+        confidence: crate::incidents::Confidence::High,
+        lines: Vec::new(),
+        caveat: None,
+    });
+    let frame = render_to_string(&app, 150, 44);
+    let row = frame
+        .lines()
+        .find(|l| l.contains("signal-1764419000"))
+        .expect("the incident is drawn");
+    assert!(
+        row.contains("· no cause"),
+        "the clause the row exists for is cut: {row}"
+    );
+}

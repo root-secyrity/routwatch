@@ -33,6 +33,78 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
     out + "…"
 }
 
+/// A long line as the rows it needs, counted in display cells and capped at
+/// `rows`: the last row carries the ellipsis when there is still text left, so
+/// a wrap that runs out of room says so the way a truncation does.
+///
+/// Cells, not characters: a CJK or emoji message counts two per glyph, and a
+/// wrap that counted characters would draw past the panel it was given. The
+/// width is clamped to at least one cell and the loop always consumes a
+/// character, because the guards that render every tab at twenty four columns
+/// drive these budgets to zero and a wrap that cannot finish there hangs the
+/// whole suite instead of failing one test.
+pub(crate) fn wrap_to_cells(s: &str, n: usize, rows: usize) -> Vec<String> {
+    if rows == 0 {
+        return Vec::new();
+    }
+    let n = n.max(1);
+    if UnicodeWidthStr::width(s) <= n {
+        return vec![s.to_string()];
+    }
+    if rows == 1 {
+        // One row allowed is a truncation: the caller gets the ellipsis, not a
+        // second row it has no space for.
+        return vec![truncate(s, n)];
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut w = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > n && !line.is_empty() {
+            // Break on the last space of the row when the word after it fits a
+            // row of its own: a sentence cut mid-word reads worse than a short
+            // row. A word wider than the whole row is split where it stands,
+            // because no boundary would ever come.
+            let mut carry = String::new();
+            if let Some(pos) = line.rfind(' ') {
+                let tail = &line[pos + 1..];
+                if UnicodeWidthStr::width(tail) < n {
+                    carry = tail.to_string();
+                    line.truncate(pos);
+                }
+            }
+            out.push(std::mem::take(&mut line));
+            if out.len() + 1 >= rows {
+                // The last row the caller allowed: whatever is left is named by
+                // the ellipsis rather than dropped in silence.
+                let mut rest = carry;
+                rest.extend(chars[i..].iter());
+                out.push(truncate(rest.trim_start(), n));
+                return out;
+            }
+            line = carry;
+            w = UnicodeWidthStr::width(line.as_str());
+            continue;
+        }
+        if line.is_empty() && ch == ' ' {
+            // A row never opens on the space a break left behind.
+            i += 1;
+            continue;
+        }
+        line.push(ch);
+        w += cw;
+        i += 1;
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
 pub(crate) fn panel(title: String, theme: &Theme) -> Block<'static> {
     Block::bordered()
         .title(Span::styled(format!(" {title} "), title_style(theme.title)))
@@ -4346,12 +4418,13 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::{
         align_body, align_face, cqi_label, graphs_panel, hold_band_row, split, throughput_panel,
-        visible_rows, AlignRow, GAUGE_SPAN,
+        visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
     use crate::cells::CellRecord;
     use crate::theme::{GraphStyle, Theme};
+    use unicode_width::UnicodeWidthStr;
 
     fn fixture_app() -> App {
         let snap: crate::model::Snapshot =
@@ -5845,5 +5918,39 @@ mod tests {
             screen.contains("waiting for the first radio read"),
             "{screen}"
         );
+    }
+    /// The guards that render every tab at twenty four columns drive a panel
+    /// budget to zero, so the helper has to terminate there instead of hanging
+    /// the suite, and a row count of zero asks for nothing at all.
+    #[test]
+    fn the_wrap_helper_survives_a_zero_width() {
+        assert!(wrap_to_cells("anything", 4, 0).is_empty());
+        let rows = wrap_to_cells("abcd", 0, 3);
+        assert_eq!(rows.len(), 3, "a zero width still advances: {rows:?}");
+        assert_eq!(rows[0], "a", "{rows:?}");
+        let one = wrap_to_cells("abcd", 1, 10);
+        assert_eq!(one, vec!["a", "b", "c", "d"], "{one:?}");
+    }
+
+    /// A wide glyph takes two cells, so a wrap that counted characters would
+    /// draw past the panel it was given.
+    #[test]
+    fn the_wrap_helper_counts_cells_not_chars() {
+        let rows = wrap_to_cells("日本語テキスト", 4, 4);
+        assert_eq!(
+            rows.len(),
+            4,
+            "two cells a glyph, two glyphs a row: {rows:?}"
+        );
+        for row in &rows {
+            assert!(
+                UnicodeWidthStr::width(row.as_str()) <= 4,
+                "a row wider than its budget: {row}"
+            );
+        }
+        // The last allowed row names what is left instead of dropping it.
+        let capped = wrap_to_cells("abcdefghij", 3, 2);
+        assert_eq!(capped.len(), 2, "{capped:?}");
+        assert!(capped[1].ends_with('…'), "{capped:?}");
     }
 }

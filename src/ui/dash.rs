@@ -19,7 +19,7 @@
 use crate::app::{App, WINDOW_SECS};
 use crate::theme::{step_word, RSRP_DOMAIN, RSRQ_DOMAIN, SINR_DOMAIN};
 use crate::ui::chart::slot_of;
-use crate::ui::tabs::{panel, truncate};
+use crate::ui::tabs::{panel, wrap_to_cells};
 use crate::ui::widgets::{bitrate, bytes, dur, pad};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -947,6 +947,11 @@ fn clients(f: &mut Frame, area: Rect, app: &App, wide: bool) {
     f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
 }
 
+/// The cells " INC " takes before an incident's own text.
+const INC_PREFIX: usize = 5;
+/// The cells the time and level prefix of an event row takes.
+const EVENT_PREFIX: usize = 14;
+
 /// ⑥ EVENTS / ERRORS: the errors panel folded into one line, the log beside it.
 fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
     let t = &app.theme;
@@ -970,34 +975,49 @@ fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
     }
     // The newest incidents first: an incident is why this log reads the way it
     // does. A window, a row count and a confidence, never a cause.
-    let mut shown = 0;
-    for inc in app
-        .incidents
-        .iter()
-        .rev()
-        .take(2.min(room.saturating_sub(1)))
-    {
+    // The budget is the inner width less the prefix the row actually prints:
+    // five cells for an incident, fourteen for an event. A flat subtraction
+    // held nine cells back from the incident row and cost it the clause the
+    // row exists for.
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let inc_budget = inner_w.saturating_sub(INC_PREFIX);
+    let msg_budget = inner_w.saturating_sub(EVENT_PREFIX);
+    let mut left = room.saturating_sub(1);
+    for inc in app.incidents.iter().rev().take(2) {
+        if left == 0 {
+            break;
+        }
         let conf = match inc.confidence {
             crate::incidents::Confidence::Low => "low",
             crate::incidents::Confidence::Medium => "med",
             crate::incidents::Confidence::High => "high",
         };
-        lines.push(Line::from(vec![
-            Span::styled(" INC ", Style::default().fg(t.warn)),
-            Span::styled(
-                truncate(
-                    // Short by design: the pane is about 39 cells wide, and an
-                    // incident line that loses its "no cause" clause has lost the
-                    // point of being drawn.
-                    &format!("{} {}r {conf} · no cause", inc.id, inc.evidence),
-                    area.width.saturating_sub(16) as usize,
+        // An incident line that loses its "no cause" clause has lost the point
+        // of being drawn, so a pane too narrow for it wraps rather than cuts.
+        let text = format!("{} {}r {conf} · no cause", inc.id, inc.evidence);
+        for (i, part) in wrap_to_cells(&text, inc_budget, left.min(2))
+            .into_iter()
+            .enumerate()
+        {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if i == 0 {
+                        " INC ".to_string()
+                    } else {
+                        " ".repeat(INC_PREFIX)
+                    },
+                    Style::default().fg(t.warn),
                 ),
-                Style::default().fg(t.warn),
-            ),
-        ]));
-        shown += 1;
+                Span::styled(part, Style::default().fg(t.warn)),
+            ]));
+            left -= 1;
+        }
     }
-    for entry in app.event_log.iter().take(room.saturating_sub(1 + shown)) {
+    let mut newest = true;
+    for entry in app.event_log.iter() {
+        if left == 0 {
+            break;
+        }
         let colour = match entry.level {
             crate::app::LogLevel::Error => t.danger,
             crate::app::LogLevel::Warn => t.warn,
@@ -1008,14 +1028,28 @@ fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
             crate::app::LogLevel::Warn => "warn ",
             crate::app::LogLevel::Info => "info ",
         };
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {:>5}s ", entry.at), Style::default().fg(t.dim)),
-            Span::styled(format!("{word} "), Style::default().fg(colour)),
-            Span::styled(
-                truncate(&entry.msg, area.width.saturating_sub(16) as usize),
-                Style::default().fg(colour),
-            ),
-        ]));
+        // Only the newest entry may spend extra rows on its tail: the panel's
+        // rows are fixed, so wrapping every entry would hide the older ones
+        // altogether.
+        let rows = if newest { left.min(3) } else { 1 };
+        newest = false;
+        for (i, part) in wrap_to_cells(&entry.msg, msg_budget, rows)
+            .into_iter()
+            .enumerate()
+        {
+            let head = if i == 0 {
+                vec![
+                    Span::styled(format!(" {:>5}s ", entry.at), Style::default().fg(t.dim)),
+                    Span::styled(format!("{word} "), Style::default().fg(colour)),
+                ]
+            } else {
+                vec![Span::raw(" ".repeat(EVENT_PREFIX))]
+            };
+            let mut spans = head;
+            spans.push(Span::styled(part, Style::default().fg(colour)));
+            lines.push(Line::from(spans));
+            left -= 1;
+        }
     }
     f.render_widget(
         Paragraph::new(lines).block(panel("EVENTS / ERRORS".into(), t)),
