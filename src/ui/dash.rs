@@ -951,6 +951,16 @@ fn clients(f: &mut Frame, area: Rect, app: &App, wide: bool) {
 const INC_PREFIX: usize = 5;
 /// The cells the time and level prefix of an event row takes.
 const EVENT_PREFIX: usize = 14;
+/// The rows the body wide events panel owns: two borders, the counters line, a
+/// blank, and the entry rows under them.
+const DASH_EVENTS_ROWS: u16 = 7;
+/// The rows the clients panel needs above it: two borders, the column header
+/// and the client rows the fixture-sized household shows.
+const DASH_CLIENTS_ROWS: u16 = 6;
+/// The bottom band is split into two body wide panels only when it can pay for
+/// both; below this it keeps the side by side shape, which is narrower but
+/// never clipped.
+const DASH_EVENTS_MIN_H: u16 = DASH_CLIENTS_ROWS + DASH_EVENTS_ROWS;
 
 /// ⑥ EVENTS / ERRORS: the errors panel folded into one line, the log beside it.
 fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
@@ -1090,14 +1100,26 @@ pub fn dashboard(f: &mut Frame, area: Rect, app: &App) {
         link(f, right, app);
         signal_map(f, map, app, mode);
         throughput(f, thr, app, mode);
-        let [c, _, e] = Layout::horizontal([
-            Constraint::Percentage(64),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(bottom);
-        clients(f, c, app, mode.stats);
-        events(f, e, app, inner_rows(bottom));
+        if bottom.height >= DASH_EVENTS_MIN_H {
+            // A message is read, not guessed: the log takes the body width the
+            // way the Device tab's does, and the clients pane sits above it.
+            let [c, e] = Layout::vertical([
+                Constraint::Min(DASH_CLIENTS_ROWS),
+                Constraint::Min(DASH_EVENTS_ROWS),
+            ])
+            .areas(bottom);
+            clients(f, c, app, mode.stats);
+            events(f, e, app, inner_rows(e));
+        } else {
+            let [c, _, e] = Layout::horizontal([
+                Constraint::Percentage(64),
+                Constraint::Length(1),
+                Constraint::Min(0),
+            ])
+            .areas(bottom);
+            clients(f, c, app, mode.stats);
+            events(f, e, app, inner_rows(bottom));
+        }
     } else {
         narrow(f, area, app, mode);
     }

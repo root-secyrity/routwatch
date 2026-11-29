@@ -671,28 +671,29 @@ fn the_clients_footer_names_the_same_keys_as_the_dashboard_hint() {
     }
 }
 
-/// The panel is about fifty cells wide, so a two line sentence used to lose its
-/// second half. The newest entry is the one a reader is looking at: it may
-/// spend the rows its tail needs.
+/// The panel takes the body width, so a sentence that still outruns it is the
+/// one that proves the wrap. The newest entry is the one a reader is looking
+/// at: it may spend the rows its tail needs.
 #[test]
 fn the_newest_event_wraps_instead_of_losing_its_tail() {
     let mut app = app(120);
     app.log(
         crate::app::LogLevel::Error,
         "write refused by the router: band lock rejected while the session was \
-         still authenticating",
+         still authenticating, and the modem kept the previous mask until the \
+         next poll reported it unchanged, so nothing on the air was lost here",
     );
     let frame = render_to_string(&app, 150, 44);
     assert!(
-        frame.contains("still authenticating"),
+        frame.contains("was lost here"),
         "the tail of the newest entry is gone:\n{frame}"
     );
     let rows = frame
         .lines()
         .filter(|l| {
             l.contains("write refused")
-                || l.contains("rejected while")
-                || l.contains("still authenticating")
+                || l.contains("previous mask")
+                || l.contains("was lost here")
         })
         .count();
     assert!(
@@ -708,7 +709,9 @@ fn an_older_event_keeps_one_row() {
     let mut app = app(120);
     app.log(
         crate::app::LogLevel::Warn,
-        "older entry: this sentence is far wider than the events pane will ever be",
+        "older entry: this sentence is far wider than the events pane will ever \
+         be, even once that pane takes the whole body width of a wide terminal, \
+         because an older row is given one row and no more than one",
     );
     app.log(crate::app::LogLevel::Info, "newest entry");
     let frame = render_to_string(&app, 150, 44);
@@ -723,8 +726,87 @@ fn an_older_event_keeps_one_row() {
         "a cut older row still says it was cut: {row}"
     );
     assert!(
-        !frame.contains("will ever be"),
+        !frame.contains("no more than one"),
         "an older entry does not spend a second row:\n{frame}"
+    );
+}
+
+/// The reason the panel moved: the log reads like the Device tab's, so the
+/// border runs the whole body width instead of a column's.
+#[test]
+fn the_events_panel_spans_the_body_width() {
+    let app = app(120);
+    let frame = render_to_string(&app, 150, 44);
+    let top = frame
+        .lines()
+        .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel is drawn");
+    assert_eq!(
+        top.chars().count(),
+        150,
+        "the events panel takes the body width: {top}"
+    );
+    assert!(
+        frame
+            .lines()
+            .filter(|l| l.contains("EVENTS / ERRORS"))
+            .all(|l| l.starts_with('┌')),
+        "nothing sits beside the events panel any more:\n{frame}"
+    );
+}
+
+/// The clients pane did not shrink to make room, it moved: it keeps its rows
+/// above the log and still names every client the household has.
+#[test]
+fn the_clients_pane_sits_above_the_events_panel() {
+    let app = app(120);
+    let frame = render_to_string(&app, 150, 44);
+    let lines: Vec<&str> = frame.lines().collect();
+    let clients = lines
+        .iter()
+        .position(|l| l.starts_with("┌ CLIENTS"))
+        .expect("the clients panel is drawn");
+    let events = lines
+        .iter()
+        .position(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel is drawn");
+    assert!(
+        clients < events,
+        "the clients pane sits above the log:\n{frame}"
+    );
+    assert_eq!(
+        lines[clients].chars().count(),
+        150,
+        "the clients pane takes the body width too"
+    );
+    for name in ["living-room-tv", "phone-1", "(unnamed)"] {
+        assert!(
+            frame.contains(name),
+            "{name:?} is dropped by the shorter clients pane:\n{frame}"
+        );
+    }
+}
+
+/// The complaint the round answers: a message that needed two rows in a column
+/// reads on one row when the panel owns the body width.
+#[test]
+fn a_wide_events_panel_reads_a_long_message_on_one_row() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Error,
+        "write refused by the router: band lock rejected while the session was \
+         still authenticating",
+    );
+    let frame = render_to_string(&app, 150, 44);
+    let rows: Vec<&str> = frame
+        .lines()
+        .filter(|l| l.contains("write refused") || l.contains("still authenticating"))
+        .collect();
+    assert_eq!(rows.len(), 1, "a 90 cell message fits one row:\n{frame}");
+    assert!(
+        !rows[0].contains('…'),
+        "nothing is cut on a body wide row: {}",
+        rows[0]
     );
 }
 
