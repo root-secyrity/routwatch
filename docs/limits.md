@@ -580,6 +580,15 @@ why each one is stated instead of hidden.
   that prints some of its rows and names the remainder is still a table. The cells ledger
   is memory read once at start-up, never while a frame is drawn, so the rows can be older
   than the session and no keystroke costs a file read.
+- **A long message is wrapped where it can be, cut only with a mark, and never clipped
+  in silence**: in the dashboard's events pane, the Bands write log and the Device log,
+  the newest entry takes up to three rows inside its panel's own row budget, so the panel
+  never loses the footer that says what it is, and every older entry keeps one row with
+  the ellipsis that says it was cut. The event feed cuts nothing at all: an entry wraps
+  inside the box, and `Enter` opens the selected one in a detail box that prints the
+  level, the age and the whole text. Each budget is the panel's inner width less the
+  prefix that row actually prints, so no row is charged for cells it never uses, and the
+  wrap counts display cells, which is why a message of wide glyphs stays inside its panel.
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is
