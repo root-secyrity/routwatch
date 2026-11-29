@@ -200,6 +200,10 @@ enum AlignZone {
     Reads,
     Ledger,
     StripExtra,
+    /// The row the strip's time axis takes. It is a zone of its own so a short
+    /// panel spends its rows on ink first and falls back to naming the window
+    /// on the ink row itself.
+    StripAxis,
     LedgerRest,
 }
 
@@ -207,7 +211,7 @@ enum AlignZone {
 // the rows are drawn in. The readings are kept before the gauge because
 // docs/contracts.md:41 claims they survive at every width, and the gauge is two
 // rows plus a title that a 16-row terminal cannot pay for.
-const ALIGN_ZONE_ORDER: [AlignZone; 8] = [
+const ALIGN_ZONE_ORDER: [AlignZone; 9] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Context,
@@ -215,6 +219,7 @@ const ALIGN_ZONE_ORDER: [AlignZone; 8] = [
     AlignZone::Reads,
     AlignZone::Ledger,
     AlignZone::StripExtra,
+    AlignZone::StripAxis,
     AlignZone::LedgerRest,
 ];
 
@@ -252,12 +257,13 @@ const ALIGN_COL_LEFT_W: u16 = 68;
 /// What each column spends its own height on when the body splits. The aim and
 /// the window it is judged by stay together on the left; the readings and the
 /// cells on file read as a reference on the right.
-const ALIGN_LEFT_ZONES: [AlignZone; 5] = [
+const ALIGN_LEFT_ZONES: [AlignZone; 6] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Gauge,
     AlignZone::Reads,
     AlignZone::StripExtra,
+    AlignZone::StripAxis,
 ];
 const ALIGN_RIGHT_ZONES: [AlignZone; 3] =
     [AlignZone::Context, AlignZone::Ledger, AlignZone::LedgerRest];
@@ -509,6 +515,9 @@ fn align_face_of(
             // use.
             AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS + title_h(AlignZone::Ledger),
             AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
+            // A one row block has no vertical scale to name, so the axis is
+            // only asked for when the block can be read against two ends.
+            AlignZone::StripAxis => strip_axis_h(inner_h),
             // The rest of the table, and the only zone granted in part: a table
             // that prints some of its rows and names the remainder is still a
             // table, where half a strip or half a gauge is not.
@@ -558,11 +567,21 @@ fn align_face_of(
                 .map(|text| (AlignRow::Gauge, text)),
         );
     }
+    let axis_h = rows_of(AlignZone::StripAxis);
     let strip_rows = body_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra);
     if strip_rows > 0 {
-        titled(&mut out, AlignZone::Strip);
+        // The strip's title carries the scale the ink is drawn against, so the
+        // two numbers at the ends of the block are not the only way to read it.
+        if let Some(text) = zone_title(AlignZone::Strip, inner_h) {
+            let span = strip_span(&align_strip(app, strip_width(inner_w)));
+            let text = match span {
+                Some((lo, hi)) => format!("{text} · {lo:.1} → {hi:.1} dB"),
+                None => text,
+            };
+            out.push((AlignRow::Title, text));
+        }
     }
-    for text in strip_lines(app, inner_w, strip_rows) {
+    for text in strip_lines(app, inner_w, strip_rows, axis_h == 1 && strip_rows >= 2) {
         out.push((AlignRow::Strip, text));
     }
     // The raw reads stay against the strip they are drawn from.
@@ -661,27 +680,101 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
 /// the newest read, and the shape between them is the half minute. The rows
 /// above the bottom one are the same window at a finer vertical resolution, so
 /// they carry ink and no labels.
-fn strip_lines(app: &App, inner_w: usize, rows: usize) -> Vec<String> {
+fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String> {
     if rows == 0 {
         return Vec::new();
     }
-    let strip_w = inner_w
-        .saturating_sub(ALIGN_STRIP_LABEL_W)
-        .min(ALIGN_STRIP_COLS);
+    let strip_w = strip_width(inner_w);
     let slots = align_strip(app, strip_w);
-    let mut out = Vec::with_capacity(rows);
+    let span = strip_span(&slots);
+    // One ink row has no vertical scale to name, so it names its two ends in
+    // time on the row itself, which is all a short panel has room for.
+    if rows == 1 || !axis {
+        let mut out = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let band = rows - 1 - row;
+            let ink = align_bars(&slots, strip_w, rows, band);
+            if band == 0 {
+                out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
+            } else {
+                out.push(format!("{}{ink}", " ".repeat(ALIGN_STRIP_HEAD_W)));
+            }
+        }
+        return out;
+    }
+    let label = |text: String, glyph: char| {
+        format!("{text:>width$} {glyph}", width = ALIGN_STRIP_LABEL_W - 2)
+    };
+    let mut out = Vec::with_capacity(rows + axis as usize);
     for row in 0..rows {
         // The bottom row is the window's floor, so the bands are counted up
         // from the last row of the block.
         let band = rows - 1 - row;
         let ink = align_bars(&slots, strip_w, rows, band);
-        if band == 0 {
-            out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
+        // The two numbers the scale is read against sit at the ends of the
+        // block, so a reader can say what a bar is worth without counting
+        // glyphs. The rows between them carry the axis and no number.
+        let text = match (span, band) {
+            (Some((_, hi)), b) if b + 1 == rows => format!("{hi:.1} dB"),
+            (Some((lo, _)), 0) => format!("{lo:.1} dB"),
+            _ => String::new(),
+        };
+        let glyph = if band == 0 || band + 1 == rows {
+            '┤'
         } else {
-            out.push(format!("{}{ink}", " ".repeat(ALIGN_STRIP_HEAD_W)));
-        }
+            '│'
+        };
+        out.push(format!("{}{ink}", label(text, glyph)));
+    }
+    if axis {
+        out.push(format!(
+            "{}{} ┤ now",
+            label(String::new(), '└'),
+            strip_marks(strip_w)
+        ));
     }
     out
+}
+
+/// The ink width the strip draws at this inner width.
+fn strip_width(inner_w: usize) -> usize {
+    inner_w
+        .saturating_sub(ALIGN_STRIP_LABEL_W)
+        .min(ALIGN_STRIP_COLS)
+}
+
+/// The lowest and highest read the window holds, which is the scale the ink is
+/// drawn against. None where the window has no read at all.
+fn strip_span(slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for v in slots.iter().filter(|v| !v.is_nan()) {
+        lo = lo.min(*v);
+        hi = hi.max(*v);
+    }
+    lo.is_finite().then_some((lo, hi))
+}
+
+/// The time axis under the ink: the start of the window, its middle, and the
+/// newest read at the right end, so a column can be read as a moment.
+fn strip_marks(strip_w: usize) -> String {
+    let start = format!("{ALIGN_STRIP_SECS} s");
+    let mid = format!("{} s", ALIGN_STRIP_SECS / 2);
+    if strip_w < start.chars().count() + mid.chars().count() + 2 {
+        return "─".repeat(strip_w);
+    }
+    let mid_at = strip_w / 2 - mid.chars().count() / 2;
+    let mut out = start.clone();
+    out.push_str(&"─".repeat(mid_at - start.chars().count()));
+    out.push_str(&mid);
+    out.push_str(&"─".repeat(strip_w - out.chars().count()));
+    out
+}
+
+/// Whether the strip is tall enough to spend a row on its time axis: a single
+/// ink row is a sparkline and names its ends in the title instead.
+fn strip_axis_h(inner_h: usize) -> usize {
+    (strip_block_rows(inner_h) >= 2) as usize
 }
 
 /// The ink the strip draws at most, one column per second of the window. The
@@ -5382,27 +5475,47 @@ mod tests {
     /// The block the Align strip draws with, low level first.
     const BAR_GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-    /// The strip block as its own rows, bottom row last: the labelled row and
-    /// the rows of finer resolution above it.
+    /// The ink of the strip block, bottom row last and every label removed, so
+    /// column N is the same moment in every row of the block. The block starts
+    /// under the strip's title and ends at its time axis.
     fn strip_block(rows: &[String]) -> Vec<String> {
-        let at = rows
+        let title = rows
             .iter()
-            .position(|r| r.contains("\u{2524} now"))
-            .expect("the labelled strip row");
+            .position(|r| r.contains("LAST 30 s"))
+            .expect("the strip title");
+        let prefix = super::ALIGN_STRIP_LABEL_W;
         let mut block: Vec<String> = Vec::new();
-        for row in rows[..=at].iter().rev() {
-            let ink: String = row.chars().skip(1).collect();
-            if block.is_empty()
-                || ink
-                    .trim_start()
-                    .starts_with(|c: char| BAR_GLYPHS.contains(&c))
+        for row in rows[title + 1..].iter() {
+            let inner: String = row
+                .chars()
+                .skip(1)
+                .collect::<String>()
+                .trim_end_matches('\u{2502}')
+                .to_string();
+            let glyph = inner.chars().nth(prefix - 1);
+            let head: String = inner.chars().take(super::ALIGN_STRIP_HEAD_W).collect();
+            let ink = if let Some(rest) = inner.strip_prefix("30 s ") {
+                // The shape without an axis names its ends in time on the
+                // floor row itself.
+                rest.split(" \u{2524} now")
+                    .next()
+                    .unwrap_or(rest)
+                    .to_string()
+            } else if inner.starts_with(' ') && matches!(glyph, Some('\u{2524}') | Some('\u{2502}'))
             {
-                block.push(row.clone());
+                // A row of the scaled shape: a dB label, then its end glyph.
+                inner.chars().skip(prefix).collect()
+            } else if head.chars().all(|c| c == ' ')
+                && inner.chars().any(|c| BAR_GLYPHS.contains(&c))
+                && !inner.chars().any(char::is_alphanumeric)
+            {
+                // A row above the floor in the shape without an axis.
+                inner.chars().skip(super::ALIGN_STRIP_HEAD_W).collect()
             } else {
                 break;
-            }
+            };
+            block.push(ink);
         }
-        block.reverse();
         block
     }
 
@@ -5430,6 +5543,8 @@ mod tests {
         out
     }
 
+    /// The row that names the newest read: the time axis under a tall block,
+    /// or the single ink row of a short one.
     fn bars_in(rows: &[String]) -> &String {
         rows.iter()
             .find(|r| r.contains("┤ now"))
@@ -6089,16 +6204,22 @@ mod tests {
         // title sit above the ink.
         let strip_rows = super::strip_block_rows(32);
         assert_eq!(strip_rows, 3, "a 34 row terminal buys three strip rows");
-        assert_eq!(
-            inner(&rows[12]),
-            "LAST 30 s · SINR",
-            "the strip wears its title: {}",
-            rows[12]
-        );
+        let title = inner(&rows[12]);
         assert!(
-            inner(&rows[12 + strip_rows]).starts_with("30 s"),
-            "the labelled row is the last of the block: {}",
-            rows[12 + strip_rows]
+            title.starts_with("LAST 30 s · SINR · ") && title.ends_with(" dB"),
+            "the strip wears its title and the scale it is drawn against: {title}"
+        );
+        // The top row of the block carries the high read, and the row under
+        // the block is the time axis.
+        assert!(
+            inner(&rows[13]).contains(" dB ┤"),
+            "the block opens with its scale: {}",
+            rows[13]
+        );
+        let axis = inner(&rows[13 + strip_rows]);
+        assert!(
+            axis.contains("└30 s") && axis.ends_with("┤ now"),
+            "the time axis closes the block: {axis}"
         );
 
         // A window with nothing to compare against keeps its own two rows and
@@ -6162,17 +6283,33 @@ mod tests {
 
     #[test]
     fn the_strip_is_labelled_at_both_ends() {
-        let rows = sweep_lines(120, 34, 35);
-        let strip = bars_in(&rows);
+        let rows = sweep_lines(120, 34, 46);
+        // The time axis names the start of the window, its middle and the
+        // newest read, and nothing follows that last mark but the border.
+        let axis = bars_in(&rows);
         assert!(
-            strip.contains("30 s "),
-            "the window starts at the left: {strip}"
+            axis.contains("30 s"),
+            "the window starts at the left: {axis}"
         );
-        // The row's right edge is the panel border, so the label must be the
-        // last thing between the ink and that border.
-        let at = strip.find("┤ now").expect("the label on the right edge");
-        let tail = strip[at + "┤ now".len()..].trim_end_matches('│');
-        assert!(tail.trim().is_empty(), "the newest read is marked: {strip}");
+        assert!(axis.contains("15 s"), "the middle is marked: {axis}");
+        let at = axis.find("┤ now").expect("the label on the right edge");
+        let tail = axis[at + "┤ now".len()..].trim_end_matches('│');
+        assert!(tail.trim().is_empty(), "the newest read is marked: {axis}");
+        // The scale is named too: the two reads the ink is drawn against sit
+        // at the top and the bottom of the block.
+        let scale: Vec<&String> = rows.iter().filter(|r| r.contains(" dB ┤")).collect();
+        assert_eq!(scale.len(), 2, "{scale:?}");
+        let number = |row: &str| -> f64 {
+            row.split(" dB ┤")
+                .next()
+                .and_then(|head| head.trim().split(' ').next_back().map(str::to_string))
+                .and_then(|n| n.parse().ok())
+                .expect("the dB number")
+        };
+        assert!(
+            number(scale[0]) > number(scale[1]),
+            "the high read labels the top row: {scale:?}"
+        );
     }
 
     #[test]
@@ -6254,8 +6391,11 @@ mod tests {
         let rows = sweep_lines(120, 16, 46);
         let block = strip_block(&rows);
         assert_eq!(block.len(), 1, "{block:?}");
-        assert!(block[0].contains("30 s "), "{}", block[0]);
-        assert!(block[0].contains("┤ now"), "{}", block[0]);
+        // One row carries its own labels, so the ends of the window are named
+        // without a row of their own.
+        let labelled = bars_in(&rows);
+        assert!(labelled.contains("30 s "), "{labelled}");
+        assert!(labelled.contains("┤ now"), "{labelled}");
         let heights = column_heights(&block);
         assert!(
             *heights.iter().max().expect("ink") <= 8,
@@ -6290,21 +6430,73 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_prints_its_scale() {
+        // A block of more than one row is read against two numbers: the title
+        // names the window's range and the block repeats it at its two ends,
+        // so a column's height is a dB value and not only a shape.
+        let rows = sweep_lines(120, 46, 46);
+        let title = rows
+            .iter()
+            .find(|r| r.contains("LAST 30 s"))
+            .expect("the strip title")
+            .clone();
+        let range = title
+            .split(" · ")
+            .nth(2)
+            .map(|text| text.trim_end_matches('│').trim().to_string())
+            .expect("the range in the title");
+        let (lo, hi) = range
+            .split_once(" → ")
+            .map(|(lo, hi)| (lo.to_string(), hi.to_string()))
+            .expect("two ends");
+        assert!(hi.ends_with(" dB"), "the unit is named once: {range}");
+        let labels: Vec<String> = rows
+            .iter()
+            .filter(|r| r.contains(" dB ┤"))
+            .map(|r| {
+                r.split(" dB ┤")
+                    .next()
+                    .map(|head| head.trim_start_matches('│').trim().to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert_eq!(labels[0], hi.trim_end_matches(" dB"), "{labels:?}");
+        assert_eq!(labels[1], lo, "{labels:?}");
+        // The rows between the two ends carry the scale's line, not a number
+        // of their own, and the axis under the block marks the window in time.
+        let between = rows
+            .iter()
+            .filter(|r| r.contains("│ █") || r.contains("│ ▁"))
+            .count();
+        assert!(between >= 1, "a four row block has rows between its ends");
+        let axis = bars_in(&rows);
+        for mark in ["└30 s", "15 s", "┤ now"] {
+            assert!(axis.contains(mark), "the axis marks {mark}: {axis}");
+        }
+
+        // A one row block has no scale to name, so it keeps the window's two
+        // ends in time on the ink row itself and spends no row on an axis.
+        let short = sweep_lines(60, 16, 46);
+        assert!(
+            !short.iter().any(|r| r.contains(" dB ┤")),
+            "no scale on a one row block: {short:?}"
+        );
+        let one = bars_in(&short);
+        assert!(one.contains("30 s ") && one.contains("┤ now"), "{one}");
+    }
+
+    #[test]
     fn the_strip_caps_its_width() {
         // One column per second of the window, at every panel width: the modem
         // cannot fill more, and a wider strip only repeats the held value.
         for (w, h) in [(150, 44), (120, 34), (80, 24), (60, 16)] {
             let rows = align_screen(w, h, 120);
-            let strip = rows
-                .iter()
-                .find(|r| r.contains("┤ now"))
-                .expect("the strip row");
-            let ink = strip
-                .split_once("30 s ")
-                .and_then(|(_, rest)| rest.split_once(" ┤ now"))
-                .map(|(ink, _)| ink.chars().count())
-                .expect("the ink between the labels");
-            assert_eq!(ink, super::ALIGN_STRIP_COLS, "{w}x{h}: {strip}");
+            let block = strip_block(&rows);
+            // A filled window inks every column of the bottom band, so the
+            // columns that carry ink are the width of the strip.
+            let inked = column_heights(&block).len();
+            assert_eq!(inked, super::ALIGN_STRIP_COLS, "{w}x{h}: {block:?}");
         }
     }
 
