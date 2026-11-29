@@ -220,6 +220,10 @@ why each one is stated instead of hidden.
   --incident <id>` prints the window and its rows; `--redact` hides every detail
   line, because an error string can carry a host or an address.
 
+- **The dashboard names an incident the same way the CLI does**: the `EVENTS /
+  ERRORS` panel shows the newest incidents as an id, a row count, a confidence
+  and `no cause`, so the frame never claims more than `incidents list` would.
+
 - **`privacy --watch` holds one session and does not re-login**: it reads the same
   audit every N seconds (10 at the smallest) and prints a line when a drift
   settles. A router reboot or an expired session shows up as `unknown` rows, which
@@ -246,7 +250,10 @@ why each one is stated instead of hidden.
 
 - **An unmeasured field stays empty in a saved run**: the loaded ping competes with
   the transfer it is measuring, so the rate it sits beside is a floor, not a
-  ceiling. A run that spent bytes and then failed is saved with `status: partial`
+  ceiling. The `SPEED` panel lists that loaded ping next to the ping measured
+  before the transfer started, so the delay the load itself adds is readable
+  beside the rate instead of being left to the reader to infer. A run that spent
+  bytes and then failed is saved with `status: partial`
   and marked `*` in the panel: the numbers are real, the window is short. A row
   from the CLI has no ping columns (`-`), and no row is written for a run that
   spent nothing. The panel shows ten rows and the file keeps two hundred; at
