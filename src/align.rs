@@ -94,6 +94,15 @@ pub struct AlignView {
     /// the oldest read in it, 0 when it holds none. A window that covers less
     /// than 15 s is a partial comparison, not a steady reading.
     pub covered_ms: u64,
+    /// How long the current direction has held: `now_ms` minus the stamp of
+    /// the oldest read in the newest run whose own direction reads the same.
+    /// 0 for a direction no window can compare, so a reader never sees a hold
+    /// time for a state that was never measured twice.
+    pub held_ms: u64,
+    /// The cell this segment was entered from, so the tab can name what the
+    /// link left rather than only when the peak restarted. None while the
+    /// whole ring is one cell.
+    pub prev_pci: Option<u32>,
 }
 
 /// The mean SINR of the reads no more than `window_ms` old as of `now_ms`, or
@@ -147,12 +156,7 @@ pub fn align_engine(samples: &[AlignSample], now_ms: u64) -> AlignView {
     let covered_ms = window
         .first()
         .map_or(0, |first| now_ms.saturating_sub(first.at_ms));
-    let direction = match (average, previous) {
-        (Some(now), Some(was)) if now - was > SINR_DEADBAND_DB => Direction::Rising,
-        (Some(now), Some(was)) if was - now > SINR_DEADBAND_DB => Direction::Falling,
-        (Some(_), Some(_)) => Direction::Steady,
-        _ => Direction::NotComparable,
-    };
+    let direction = direction_at(segment, now_ms);
 
     // The peak is a rolling average, not a single reading: one spike is not a
     // best window, and the tab's own number is an average. Equal averages tie
@@ -181,7 +185,50 @@ pub fn align_engine(samples: &[AlignSample], now_ms: u64) -> AlignView {
         newest_ms: now_ms,
         window_reads: window.len(),
         covered_ms,
+        held_ms: held_ms(segment, now_ms, direction),
+        prev_pci: (seg_start > 0).then(|| sorted[seg_start - 1].pci).flatten(),
     }
+}
+
+/// The direction the segment reads at `now_ms`: the same comparison the view
+/// prints, as a function of a stamp, so a hold time can be measured by asking
+/// it again at older stamps instead of guessing from the sample values.
+fn direction_at(segment: &[AlignSample], now_ms: u64) -> Direction {
+    let average = mean_of(
+        segment
+            .iter()
+            .filter(|s| in_window(s.at_ms, now_ms, WINDOW_MS)),
+    );
+    let previous = mean_of(segment.iter().filter(|s| {
+        in_window(s.at_ms, now_ms, 2 * WINDOW_MS) && !in_window(s.at_ms, now_ms, WINDOW_MS)
+    }));
+    match (average, previous) {
+        (Some(now), Some(was)) if now - was > SINR_DEADBAND_DB => Direction::Rising,
+        (Some(now), Some(was)) if was - now > SINR_DEADBAND_DB => Direction::Falling,
+        (Some(_), Some(_)) => Direction::Steady,
+        _ => Direction::NotComparable,
+    }
+}
+
+/// How long `direction` has held as of `now_ms`: walk the segment from the
+/// newest read backwards while each read's own direction reads the same, and
+/// return the age of the oldest read of that run.
+///
+/// The walk cannot leave the segment, so a cell change resets the number by
+/// construction and no separate reset site can be forgotten. A direction no
+/// window can compare has no hold time: it was never measured twice.
+fn held_ms(segment: &[AlignSample], now_ms: u64, direction: Direction) -> u64 {
+    if direction == Direction::NotComparable {
+        return 0;
+    }
+    let mut oldest: Option<u64> = None;
+    for s in segment.iter().rev() {
+        if s.at_ms > now_ms || direction_at(segment, s.at_ms) != direction {
+            break;
+        }
+        oldest = Some(s.at_ms);
+    }
+    oldest.map_or(0, |at| now_ms.saturating_sub(at))
 }
 
 /// The index where the current serving cell begins: the read after the last
@@ -341,6 +388,67 @@ mod tests {
             view.cleared_at,
             Some(20_000),
             "the tab must be able to say the peak restarted: {view:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_direction_names_how_long_it_held() {
+        let mut rising = burst(0, 3, 5.0, Some(100));
+        rising.extend(burst(20_000, 3, 9.0, Some(100)));
+        let view = align_engine(&rising, 22_000);
+        assert_eq!(view.direction, Direction::Rising, "{view:?}");
+        assert_eq!(
+            view.held_ms, 2_000,
+            "the run of reads that each read rising starts at 20 s: {view:?}"
+        );
+
+        let thin = burst(0, 3, 5.0, Some(100));
+        let view = align_engine(&thin, 2_000);
+        assert_eq!(view.direction, Direction::NotComparable);
+        assert_eq!(
+            view.held_ms, 0,
+            "a state no window can compare was never measured twice: {view:?}"
+        );
+
+        // The walk cannot leave the segment, so the hold time of a direction
+        // read after a cell change counts from the new cell, not from the old
+        // one's reads.
+        let mut crossed = burst(20_000, 3, 3.0, Some(200));
+        crossed.extend(burst(40_000, 3, 9.0, Some(200)));
+        let mut after_change = burst(0, 3, 10.0, Some(100));
+        after_change.extend(crossed);
+        let view = align_engine(&after_change, 42_000);
+        assert_eq!(view.direction, Direction::Rising, "{view:?}");
+        assert_eq!(
+            view.held_ms, 2_000,
+            "counted inside the new cell's segment: {view:?}"
+        );
+    }
+
+    #[test]
+    fn the_view_names_the_cell_it_left() {
+        let mut samples = burst(0, 3, 10.0, Some(100));
+        samples.extend(burst(20_000, 3, 3.0, Some(200)));
+        let view = align_engine(&samples, 22_000);
+        assert_eq!(
+            view.prev_pci,
+            Some(100),
+            "the read before the segment started, not the one it started on: {view:?}"
+        );
+        assert_eq!(view.peak.unwrap().pci, Some(200), "{view:?}");
+        assert_eq!(view.cleared_at, Some(20_000), "{view:?}");
+
+        let one_cell = burst(0, 6, 7.0, Some(100));
+        assert!(
+            align_engine(&one_cell, 5_000).prev_pci.is_none(),
+            "one cell all along has no cell to name"
+        );
+
+        let mut from_unknown = burst(0, 3, 10.0, None);
+        from_unknown.extend(burst(20_000, 3, 3.0, Some(200)));
+        assert!(
+            align_engine(&from_unknown, 22_000).prev_pci.is_none(),
+            "a read that carried no cell names none"
         );
     }
 

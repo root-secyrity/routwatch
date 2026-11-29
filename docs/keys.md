@@ -32,10 +32,10 @@ handler no longer answers to, so a key added without a row here fails nothing.
 | `S` or `,` | everywhere except Clients / Dashboard / Bands | settings: theme, view, graph, refresh, budget; `w` saves, `Esc` closes |
 | `-` / `+` | settings | traffic budget in 10 GB steps |
 | `?` | everywhere | this help, grouped by section; a long description wraps onto the next line, and `j` `k` or `PageUp` / `PageDown` scroll it when the list is taller than the screen |
-| `i` | everywhere | event feed: `j`/`k` read back, `space` pauses, `Esc` or `i` closes |
+| `i` | everywhere | event feed: `j`/`k` read back, `Enter` opens the selected entry in full, `space` pauses, `Esc` or `i` closes (the detail box first, then the feed) |
 | `Esc` | everywhere | close whatever is open: help, settings, event feed, band confirm, open message |
 
-While the event feed is open it owns `j` `k` `space` `Esc`, and while the help is
+While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
 open it owns `j` `k` `PageUp` `PageDown`, so those keys stop moving the list
 underneath until you close it. `?` reopens the help at the top. A section heading in
 the help is drawn as a filled band rather than coloured text, because a terminal
@@ -47,6 +47,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 
 | Key | Where | Action |
 |---|---|---|
+| `h` | Align | strip scale: the window's own two reads, or the whole SINR range |
 | `space` | Bands | tick a band (in the event feed, the same key pauses) |
 | `a` then `y` | Bands | apply the ticked merge · `y` confirms, `n` or `Esc` cancels |
 | `u` | Bands | put the mask the last apply replaced back in the tick list (says so when there is nothing to undo) |
@@ -77,7 +78,9 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 The event feed is a window over the session log (up to 200 lines, newest at the
 top) and its selection is counted from the newest, so a line arriving while you
 read cannot slide the text out from under you; moving pauses the feed, because
-following would undo your scroll on the next poll. The header names the session
+following would undo your scroll on the next poll. A message wider than the box
+wraps there instead of ending at the border, and `Enter` opens the selected entry
+in a box of its own that prints the level, the age and the whole text. The header names the session
 state (`● live`, `● recovering #3 8s`, `● disconnected`), `paused`, the age of
 the last sample (`stale 45s`) and, while a scan runs, the endpoint being read
 (`✓ plmn 3/10`); on a narrow terminal the state is the last thing dropped.

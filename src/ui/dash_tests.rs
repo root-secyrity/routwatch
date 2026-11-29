@@ -670,3 +670,202 @@ fn the_clients_footer_names_the_same_keys_as_the_dashboard_hint() {
         );
     }
 }
+
+/// The panel takes the body width, so a sentence that still outruns it is the
+/// one that proves the wrap. The newest entry is the one a reader is looking
+/// at: it may spend the rows its tail needs.
+#[test]
+fn the_newest_event_wraps_instead_of_losing_its_tail() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Error,
+        "write refused by the router: band lock rejected while the session was \
+         still authenticating, and the modem kept the previous mask until the \
+         next poll reported it unchanged, so nothing on the air was lost here",
+    );
+    let frame = render_to_string(&app, 150, 44);
+    assert!(
+        frame.contains("was lost here"),
+        "the tail of the newest entry is gone:\n{frame}"
+    );
+    let rows = frame
+        .lines()
+        .filter(|l| {
+            l.contains("write refused")
+                || l.contains("previous mask")
+                || l.contains("was lost here")
+        })
+        .count();
+    assert!(
+        rows >= 2,
+        "a sentence wider than the pane takes more than one row, got {rows}:\n{frame}"
+    );
+}
+
+/// Only the newest entry buys extra rows: the panel's height is fixed, and an
+/// older entry that wrapped would push the rest of the log off the frame.
+#[test]
+fn an_older_event_keeps_one_row() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Warn,
+        "older entry: this sentence is far wider than the events pane will ever \
+         be, even once that pane takes the whole body width of a wide terminal, \
+         because an older row is given one row and no more than one",
+    );
+    app.log(crate::app::LogLevel::Info, "newest entry");
+    let frame = render_to_string(&app, 150, 44);
+    let rows = frame.lines().filter(|l| l.contains("older entry")).count();
+    assert_eq!(rows, 1, "an older entry keeps one row:\n{frame}");
+    let row = frame
+        .lines()
+        .find(|l| l.contains("older entry"))
+        .expect("the older entry is drawn");
+    assert!(
+        row.contains('…'),
+        "a cut older row still says it was cut: {row}"
+    );
+    assert!(
+        !frame.contains("no more than one"),
+        "an older entry does not spend a second row:\n{frame}"
+    );
+}
+
+/// The panel's border closes in the body's last column.
+#[test]
+fn the_events_panel_spans_the_body_width() {
+    let app = app(120);
+    let frame = render_to_string(&app, 150, 44);
+    let top = frame
+        .lines()
+        .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel is drawn");
+    assert_eq!(
+        top.chars().count(),
+        150,
+        "the events panel takes the body width: {top}"
+    );
+    assert!(
+        frame
+            .lines()
+            .filter(|l| l.contains("EVENTS / ERRORS"))
+            .all(|l| l.starts_with('┌')),
+        "nothing sits beside the events panel any more:\n{frame}"
+    );
+}
+
+/// The clients pane keeps its rows above the events panel and still names
+/// every client it is given.
+#[test]
+fn the_clients_pane_sits_above_the_events_panel() {
+    let app = app(120);
+    let frame = render_to_string(&app, 150, 44);
+    let lines: Vec<&str> = frame.lines().collect();
+    let clients = lines
+        .iter()
+        .position(|l| l.starts_with("┌ CLIENTS"))
+        .expect("the clients panel is drawn");
+    let events = lines
+        .iter()
+        .position(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel is drawn");
+    assert!(
+        clients < events,
+        "the clients pane sits above the log:\n{frame}"
+    );
+    assert_eq!(
+        lines[clients].chars().count(),
+        150,
+        "the clients pane takes the body width too"
+    );
+    for name in ["living-room-tv", "phone-1", "(unnamed)"] {
+        assert!(
+            frame.contains(name),
+            "{name:?} is dropped by the shorter clients pane:\n{frame}"
+        );
+    }
+}
+
+/// A message wider than a side column reads on one row at body width.
+#[test]
+fn a_wide_events_panel_reads_a_long_message_on_one_row() {
+    let mut app = app(120);
+    app.log(
+        crate::app::LogLevel::Error,
+        "write refused by the router: band lock rejected while the session was \
+         still authenticating",
+    );
+    let frame = render_to_string(&app, 150, 44);
+    let rows: Vec<&str> = frame
+        .lines()
+        .filter(|l| l.contains("write refused") || l.contains("still authenticating"))
+        .collect();
+    assert_eq!(rows.len(), 1, "a 90 cell message fits one row:\n{frame}");
+    assert!(
+        !rows[0].contains('…'),
+        "nothing is cut on a body wide row: {}",
+        rows[0]
+    );
+}
+
+/// The incident row exists to say that nothing is named as the cause. Its
+/// budget is the pane less the five cells of its own prefix, not a flat
+/// sixteen, which cost the clause nine cells it never used.
+#[test]
+fn an_incident_line_keeps_its_no_cause_clause() {
+    let mut app = app(120);
+    app.incidents.push(crate::incidents::Incident {
+        id: "signal-1764419000".into(),
+        kind: crate::incidents::Kind::Signal,
+        start_unix: 1_764_419_000,
+        end_unix: 1_764_419_600,
+        evidence: 420,
+        confidence: crate::incidents::Confidence::High,
+        lines: Vec::new(),
+        caveat: None,
+    });
+    let frame = render_to_string(&app, 150, 44);
+    let row = frame
+        .lines()
+        .find(|l| l.contains("signal-1764419000"))
+        .expect("the incident is drawn");
+    assert!(
+        row.contains("· no cause"),
+        "the clause the row exists for is cut: {row}"
+    );
+}
+
+/// The row threshold is a promise the docs state, so both sides of it are read:
+/// one row shorter and the band keeps the side by side shape.
+#[test]
+fn the_dashboard_band_splits_only_at_its_row_threshold() {
+    let app = app(120);
+    let wide = render_to_string(&app, 150, 44);
+    let events = wide
+        .lines()
+        .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel owns its row at the threshold");
+    let corners: Vec<usize> = events
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c == '┐')
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        corners,
+        vec![149],
+        "the events panel spans the body: {events}"
+    );
+
+    let short = render_to_string(&app, 150, 43);
+    assert!(
+        short.lines().all(|l| !l.starts_with("┌ EVENTS / ERRORS")),
+        "one row short of the threshold the panel shares the clients row\n{short}"
+    );
+    assert!(
+        short
+            .lines()
+            .any(|l| l.contains("┌ CLIENTS") && l.contains("┌ EVENTS / ERRORS")),
+        "below the threshold the two panels sit side by side\n{short}"
+    );
+}

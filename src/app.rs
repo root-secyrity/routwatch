@@ -111,8 +111,7 @@ impl Tab {
             Tab::Device => "x dump json · b restart · W renew · R extras",
             Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
             Tab::Signal => "v view · e report",
-            // No key of its own: the tab is read, not driven.
-            Tab::Align => "r refresh · P pause",
+            Tab::Align => "h scale · r refresh · P pause",
         }
     }
 
@@ -632,6 +631,10 @@ pub struct App {
     /// Incidents derived from the logs on disk. Read at start and on a slow
     /// timer, never per snapshot: they are a reading of history, not live state.
     pub incidents: Vec<crate::incidents::Incident>,
+    /// The cells catalog as it stood when the app started, newest first. A
+    /// reading of the store on disk, like incidents: the Align ledger renders
+    /// this field and never opens a file while drawing a frame.
+    pub cells_seen: Vec<crate::cells::CellRecord>,
     /// The drift guard's reading of the signal log. Like incidents, a reading of
     /// history: loaded at start and on a slow timer, never per snapshot.
     pub guard: crate::advisor::GuardAdvice,
@@ -706,6 +709,14 @@ pub struct App {
     pub event_log: VecDeque<LogEntry>,
     /// The events feed: a window over `event_log` that can hold its place.
     pub events_open: bool,
+    /// The detail box over the feed: one entry, its whole message, never cut.
+    /// It is a state of the feed, so closing the feed closes it too.
+    pub detail_open: bool,
+    /// Whether the Align strip is drawn against the whole SINR range instead
+    /// of the window's own two ends. The window's ends read a small move at
+    /// full height, which is what aiming needs; the fixed range says where the
+    /// reads sit in the band the modem can report at all.
+    pub align_scale_absolute: bool,
     pub events_paused: bool,
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
@@ -835,6 +846,7 @@ impl App {
             client_sel: 0,
             error_log: VecDeque::new(),
             incidents: Vec::new(),
+            cells_seen: Vec::new(),
             guard: crate::advisor::GuardAdvice::default(),
             guard_alerted: None,
             budget_gb: budget_gb as f64,
@@ -877,6 +889,8 @@ impl App {
             extras_requested: false,
             event_log: VecDeque::new(),
             events_open: false,
+            detail_open: false,
+            align_scale_absolute: false,
             events_paused: false,
             events_back: 0,
             settings_open: false,
@@ -2201,6 +2215,25 @@ impl App {
     /// reads files and writes nothing, so calling it while the TUI runs is safe.
     pub fn load_incidents(&mut self) {
         self.incidents = crate::incidents::detect(&crate::incidents::Source::load());
+    }
+
+    /// Read the cells catalog from disk, once. The Align ledger is a reading of
+    /// the store, not live state, so it is loaded at start and never on a timer
+    /// and never while a frame is drawn: a tab that reads a file to render would
+    /// pay for that read on every keystroke.
+    ///
+    /// A platform with no data dir and a damaged document both leave the ledger
+    /// empty, and the reason is noted rather than drawn as "no cell was ever
+    /// seen".
+    pub fn load_cells(&mut self) {
+        let Some(path) = crate::cells::cells_path() else {
+            return;
+        };
+        let (records, warning) = crate::cells::read_records(&path);
+        self.cells_seen = records;
+        if let Some(warning) = warning {
+            self.note(warning);
+        }
     }
 
     /// Re-derive the drift guard from the signal log. A read of history: the one

@@ -130,6 +130,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.events_open {
         draw_events(f, area, app);
+        if app.detail_open {
+            draw_entry_detail(f, area, app);
+        }
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -477,6 +480,18 @@ fn short_age(age: std::time::Duration) -> String {
     }
 }
 
+/// The version this binary was built from, as the header draws it after the
+/// brand. A user reporting a defect reads it off the screen instead of being
+/// asked for a flag, so it is built from the manifest and never typed.
+fn header_version_text() -> String {
+    format!("v{} ", env!("CARGO_PKG_VERSION"))
+}
+
+/// The room the left side needs before the version may join the brand. Under
+/// it the header prints the brand alone, so a narrow terminal spends its room
+/// on the PLMN and the state word instead.
+const HEADER_VERSION_MIN_W: u16 = 70;
+
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let plmn = app
@@ -569,16 +584,30 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     // into "routwaiting" on a narrow terminal.
     let room = area.width.saturating_sub(right_width + 1);
     let brand = 11u16;
+    // The version joins the brand only where the line has room for it, and the
+    // span it costs is added to `brand` before either gate reads it: the test
+    // for the detail budget and the test for the brand itself must measure the
+    // same width, or the header draws a name longer than it reserved and the
+    // state word on the right is pushed off the row.
+    let version = header_version_text();
+    let head_w = if room >= HEADER_VERSION_MIN_W {
+        brand + UnicodeWidthStr::width(version.as_str()) as u16
+    } else {
+        brand
+    };
     let mut left = Vec::new();
-    if room >= brand {
+    if room >= head_w {
         left.push(Span::styled(
             " routwatch ",
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
+        if head_w > brand {
+            left.push(Span::styled(version, Style::default().fg(t.dim)));
+        }
         let detail = format!("· {plmn} · {net}");
-        if room > brand + 6 {
+        if room > head_w + 6 {
             left.push(Span::styled(
-                truncate(&detail, room.saturating_sub(brand) as usize),
+                truncate(&detail, room.saturating_sub(head_w) as usize),
                 Style::default().fg(t.fg),
             ));
         }
@@ -864,6 +893,72 @@ fn truncate(s: &str, n: usize) -> String {
     out + "…"
 }
 
+/// One entry as the whole thing it says: the level, how long ago it was
+/// written, and the message wrapped over as many rows as the box has. This is
+/// the view that answers a cut row anywhere else, so it never truncates while
+/// it has a row left.
+pub(crate) fn detail_rows(
+    level: crate::app::LogLevel,
+    at: u64,
+    msg: &str,
+    width: usize,
+    rows: usize,
+) -> Vec<String> {
+    let word = match level {
+        crate::app::LogLevel::Error => "error",
+        crate::app::LogLevel::Warn => "warn",
+        crate::app::LogLevel::Info => "info",
+    };
+    let mut out = vec![format!("{word} · +{at}s"), String::new()];
+    let left = rows.saturating_sub(out.len());
+    out.extend(crate::ui::tabs::wrap_to_cells(msg, width, left));
+    out
+}
+
+fn draw_entry_detail(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(back) = app.event_cursor() else {
+        return;
+    };
+    let Some(entry) = app.event_log.get(back) else {
+        return;
+    };
+    let w = area.width.saturating_sub(14).clamp(16, 90).min(area.width);
+    let h = (area.height.saturating_sub(10)).max(7).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    // The box, its footer and the blank line above it: what is left is the
+    // message's own rows.
+    let inner = h.saturating_sub(2) as usize;
+    let mut lines: Vec<Line> = detail_rows(
+        entry.level,
+        entry.at,
+        &entry.msg,
+        w.saturating_sub(4) as usize,
+        inner.saturating_sub(2),
+    )
+    .into_iter()
+    .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(t.fg))))
+    .collect();
+    while lines.len() + 2 < inner {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " enter or esc back to the feed ",
+        Style::default().fg(t.dim),
+    )));
+    f.render_widget(
+        Paragraph::new(lines).block(tabs::panel("EVENT".into(), t)),
+        rect,
+    );
+}
+
 /// The event feed: a window over `app.event_log`, newest line at the top.
 ///
 /// The selection is counted from the newest entry (`events_back`), so an event
@@ -884,25 +979,44 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
     let inner = h.saturating_sub(2) as usize;
     let visible = inner.saturating_sub(2);
     let selected = app.events_back;
+    // The box is where a long entry is read, so this is the one place that must
+    // not clip: the marker and the stamp take nine cells, the rest is the
+    // message, and the selected entry may spend up to three rows on it. The
+    // window is counted in rendered rows, not in entries, or a wrap would push
+    // the footer off the bottom edge.
+    let msg_w = (w as usize).saturating_sub(2).saturating_sub(9);
     let mut lines: Vec<Line> = Vec::new();
-    for (i, entry) in app
-        .event_log
-        .iter()
-        .skip(selected)
-        .take(visible)
-        .enumerate()
-    {
+    let mut left = visible;
+    let mut first = true;
+    for entry in app.event_log.iter().skip(selected) {
+        if left == 0 {
+            break;
+        }
         let colour = match entry.level {
             crate::app::LogLevel::Error => t.danger,
             crate::app::LogLevel::Warn => t.warn,
             crate::app::LogLevel::Info => t.fg,
         };
-        let marker = if i == 0 { "›" } else { " " };
-        lines.push(Line::from(vec![
-            Span::styled(marker, Style::default().fg(t.accent)),
-            Span::styled(format!(" {:>5}s ", entry.at), Style::default().fg(t.dim)),
-            Span::styled(entry.msg.clone(), Style::default().fg(colour)),
-        ]));
+        let rows = if first { left.min(3) } else { 1 };
+        for (row, part) in crate::ui::tabs::wrap_to_cells(&entry.msg, msg_w, rows)
+            .into_iter()
+            .enumerate()
+        {
+            // The cursor stays on the first row of the entry it selects.
+            let marker = if first && row == 0 { "›" } else { " " };
+            let stamp = if row == 0 {
+                format!(" {:>5}s ", entry.at)
+            } else {
+                " ".repeat(8)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, Style::default().fg(t.accent)),
+                Span::styled(stamp, Style::default().fg(t.dim)),
+                Span::styled(part, Style::default().fg(colour)),
+            ]));
+            left -= 1;
+        }
+        first = false;
     }
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -924,7 +1038,7 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
     };
     let footer = if w >= 64 {
         format!(
-            " {} events · {state} · j/k · space pause · i close ",
+            " {} events · {state} · j/k · enter opens · space pause · i close ",
             app.event_log.len()
         )
     } else {
@@ -1469,6 +1583,100 @@ mod tests {
             );
         }
         assert!(text.contains("events"), "the feed did not render:\n{text}");
+    }
+
+    /// The feed is the detail view of the log: every other panel may cut a row,
+    /// this one wrapped nothing and clipped at the box border with no ellipsis
+    /// at all, so the tail of a refusal was lost in silence.
+    #[test]
+    fn the_feed_wraps_a_long_entry_instead_of_clipping_it() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock rejected while the session \
+             was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 100, 30);
+        assert!(
+            text.contains("authenticating"),
+            "the box clipped the tail\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| l.contains("write refused") || l.contains("authenticating"))
+            .count();
+        assert!(rows >= 2, "the entry takes the rows it needs\n{text}");
+    }
+
+    /// The window is counted in rendered rows, not in entries: a wrap that
+    /// forgot that pushed the footer and its keys off the bottom edge.
+    #[test]
+    fn the_feed_keeps_its_footer_when_an_entry_wraps() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        for i in 0..12 {
+            app.log(
+                crate::app::LogLevel::Warn,
+                format!(
+                    "entry {i}: a verdict far wider than the feed box will ever \
+                     be, so every row of it has to be accounted for"
+                ),
+            );
+        }
+        let text = render_to_string(&app, 100, 30);
+        assert!(text.contains("i close"), "the footer lost its keys\n{text}");
+        assert!(
+            text.contains("› "),
+            "the cursor sits on the first row of the selected entry\n{text}"
+        );
+    }
+
+    /// The box exists to answer every row cut anywhere else, so the whole
+    /// message is on screen, with the level and the age of the entry above it.
+    #[test]
+    fn the_detail_box_prints_the_whole_message() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.detail_open = true;
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock B1+B3+B7 rejected at the \
+             second attempt because the modem reported error 100006 while the \
+             session was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 120, 36);
+        assert!(text.contains("┌ EVENT"), "the box is drawn\n{text}");
+        assert!(text.contains("error · +"), "the level and the age\n{text}");
+        for word in ["write refused", "100006", "authenticating"] {
+            assert!(text.contains(word), "the box lost {word}\n{text}");
+        }
+        // Nothing in the box is cut: the ellipsis belongs to the rows behind it.
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("100006") || l.contains("authenticating"))
+            .collect();
+        for row in &rows {
+            assert!(!row.contains('…'), "the box cut a row: {row}");
+        }
+    }
+
+    /// The box is a layer over the feed: closing it returns to the feed, not to
+    /// the tab behind both of them.
+    #[test]
+    fn the_detail_box_returns_to_the_feed() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.detail_open = true;
+        app.log(crate::app::LogLevel::Warn, "a verdict".to_string());
+        let open = render_to_string(&app, 120, 36);
+        assert!(open.contains("enter or esc back to the feed"), "{open}");
+        app.detail_open = false;
+        let feed = render_to_string(&app, 120, 36);
+        assert!(!feed.contains("┌ EVENT "), "the box is gone\n{feed}");
+        assert!(feed.contains("i close"), "the feed is still open\n{feed}");
     }
 
     #[test]
@@ -2642,8 +2850,11 @@ mod tests {
         let text = help_frame(60, 20, false);
         assert!(text.contains("quit"), "the q row must survive\n{text}");
         assert!(text.contains("this help"), "the ? row must survive\n{text}");
+        // The total is the key list's own length, so a new row never leaves a
+        // hand-written number behind.
+        let total = crate::ui::help::rows().len();
         assert!(
-            text.contains("rows 1-15 of 45"),
+            text.contains(&format!("rows 1-15 of {total}")),
             "the window must say where it is\n{text}"
         );
     }
@@ -2662,6 +2873,31 @@ mod tests {
         assert_eq!(after, ' ', "the key column collided: {line}");
     }
 
+    /// The overlay names the build it belongs to: the key list is the first
+    /// place a lost user opens, and the version is read from its border rather
+    /// than from a flag. The number sits in the border row, so the row count
+    /// and the wrapped descriptions below it are untouched.
+    #[test]
+    fn the_help_title_prints_the_version() {
+        let want = format!("v{}", env!("CARGO_PKG_VERSION"));
+        for (w, h) in [(60u16, 20u16), (120, 30)] {
+            let text = help_frame(w, h, false);
+            let border = text
+                .lines()
+                .find(|l| l.contains("keys"))
+                .expect("the border row of the overlay")
+                .to_string();
+            assert!(
+                border.contains(&want),
+                "the overlay border hid the version at {w}x{h}: {border}"
+            );
+            assert!(
+                border.contains('─'),
+                "the version must sit in the border row, not in a key row: {border}"
+            );
+        }
+    }
+
     #[test]
     fn help_says_what_this_build_can_do() {
         let read_only = help_frame(120, 30, false);
@@ -2671,6 +2907,41 @@ mod tests {
         assert!(
             !writable.contains("read-only build"),
             "a writable build must not claim read-only\n{writable}"
+        );
+    }
+
+    /// The build is named on the screen: a user reporting a defect reads the
+    /// version off the header. A narrow line keeps the brand alone, because the
+    /// PLMN and the state word are worth more than the number.
+    #[test]
+    fn the_header_prints_the_version() {
+        let want = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let wide = render_to_string(&fixture_app(), 150, 30);
+        let head = wide.lines().next().unwrap_or_default();
+        assert!(
+            head.contains(&want),
+            "the version is not in the header: {head}"
+        );
+        let narrow = render_to_string(&fixture_app(), 60, 20);
+        let short = narrow.lines().next().unwrap_or_default();
+        assert!(
+            !short.contains(&want),
+            "a 60 column header spent its room on the version: {short}"
+        );
+        // The threshold is a boundary, not a direction: one column below it the
+        // version is gone, and from it up it is drawn at every width.
+        let has = |w: u16| {
+            render_to_string(&fixture_app(), w, 20)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .contains(&want)
+        };
+        let fit = (40..160u16).find(|w| has(*w)).expect("some width names it");
+        assert!(!has(fit - 1), "the version appears below its threshold");
+        assert!(
+            (fit..160).all(has),
+            "the version comes and goes above its threshold"
         );
     }
 
@@ -2719,7 +2990,7 @@ mod tests {
     /// order, directly above the keys it names.
     #[test]
     fn the_help_groups_the_keys_under_a_heading() {
-        // Wrapping makes the list taller than its 45 source rows, so the whole
+        // Wrapping makes the list taller than its source rows, so the whole
         // list needs the drawn height, not the row count.
         let text = help_frame(120, 60, false);
         assert!(
@@ -2778,16 +3049,22 @@ mod tests {
     /// fits it, one row less windows it. This is what holds the count in the
     /// panel-height arithmetic.
     #[test]
-    fn the_panel_is_tall_enough_for_the_wrapped_list_at_120x56() {
-        let fits = help_frame(120, 56, false);
-        assert!(
-            !fits.contains("rows 1-"),
-            "56 rows must hold the whole wrapped list\n{fits}"
-        );
-        let short = help_frame(120, 55, false);
+    fn the_panel_is_tall_enough_for_the_wrapped_list() {
+        // The height the whole list needs is the list's own length plus the
+        // rows that wrap at this width, so it is measured here rather than
+        // written down: what the panel owes the reader is the boundary, that
+        // one row less says where the window is instead of dropping rows.
+        let fit = (20..90u16)
+            .find(|h| !help_frame(120, *h, false).contains("rows 1-"))
+            .expect("some height holds the whole list");
+        let short = help_frame(120, fit - 1, false);
         assert!(
             short.contains("rows 1-"),
             "one row less must window the list\n{short}"
+        );
+        assert!(
+            fit <= 64,
+            "the whole list stays within a tall terminal: {fit} rows"
         );
     }
 
@@ -2811,7 +3088,11 @@ mod tests {
         app.help_off = u16::MAX;
         let end = render_to_string(&app, 60, 20);
         assert!(end.contains("DNS (Tab 8)"), "{end}");
-        assert!(end.contains("rows 30-45 of 45"), "{end}");
+        let total = crate::ui::help::rows().len();
+        assert!(
+            end.contains(&format!("rows {}-{total} of {total}", total - 15)),
+            "{end}"
+        );
         assert!(!end.contains("GLOBAL KEYS"), "{end}");
     }
 
@@ -3768,6 +4049,214 @@ mod tests {
         assert!(
             text.contains("session only · not persisted"),
             "the log lies about itself\n{text}"
+        );
+    }
+
+    /// The write log is where a refusal is read, so the newest row may spend
+    /// the rows its verdict needs. The panel's own footer survives it: a log
+    /// that cannot say it is session only has no business showing rows.
+    #[test]
+    fn the_newest_write_row_wraps_and_keeps_the_footer() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B1+B3+B7".into(),
+            "refused by the router: error 100006 while the session was still \
+             authenticating, and the mask the device reports is the one it had \
+             before the attempt, so the air interface never moved at all here"
+                .into(),
+            false,
+        );
+        let text = render_to_string(&app, 160, 44);
+        // The tail is what a cut row loses; a wrap may put it on a row of its
+        // own, so the frame is read for the word, not the phrase.
+        assert!(
+            text.contains("at all here"),
+            "the verdict lost its tail\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| {
+                l.contains("lock B1+B3+B7") || l.contains("100006") || l.contains("at all here")
+            })
+            .count();
+        assert!(rows >= 2, "the verdict takes the rows it needs\n{text}");
+        assert!(
+            text.contains("session only · not persisted"),
+            "the wrap ate the footer\n{text}"
+        );
+    }
+
+    /// Only the newest row buys extra rows: the panel's height is fixed, and an
+    /// older row that wrapped would push the newer ones out of the log.
+    #[test]
+    fn an_older_write_row_keeps_one_row() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B20".into(),
+            "older verdict: this sentence is far wider than the write log will \
+             ever be, even once that log takes the whole body width under both \
+             columns, because an older row is given one row and no second one"
+                .into(),
+            false,
+        );
+        app.note_band_op("lock B3".into(), "accepted".into(), true);
+        let text = render_to_string(&app, 160, 44);
+        let rows = text.lines().filter(|l| l.contains("older verdict")).count();
+        assert_eq!(rows, 1, "an older row keeps one row\n{text}");
+        assert!(
+            !text.contains("no second one"),
+            "an older row does not spend a second row\n{text}"
+        );
+        assert!(
+            text.contains("session only · not persisted"),
+            "the footer still names the log\n{text}"
+        );
+    }
+
+    /// The log's border closes in the body's last column.
+    #[test]
+    fn the_write_log_spans_the_body_width() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        let text = render_to_string(&app, 160, 44);
+        let top = text
+            .lines()
+            .find(|l| l.starts_with("┌ 6 WRITE LOG"))
+            .expect("the write log is drawn");
+        // A row is padded to the terminal width whatever the panel does, so the
+        // claim is read from the corner: the log closes in the last column and
+        // no other panel shares its row.
+        let corners: Vec<usize> = top
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '┐')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            corners,
+            vec![159],
+            "the write log takes the body width: {top}"
+        );
+    }
+
+    /// The footer is the log's last row at any width: a log that cannot say it
+    /// is memory only has no business showing rows.
+    #[test]
+    fn the_write_log_keeps_its_footer_at_full_width() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        for i in 0..40 {
+            app.note_band_op(format!("lock B{i}"), "accepted".into(), true);
+        }
+        let text = render_to_string(&app, 160, 44);
+        let lines: Vec<&str> = text.lines().collect();
+        let top = lines
+            .iter()
+            .position(|l| l.starts_with("┌ 6 WRITE LOG"))
+            .expect("the write log is drawn");
+        let bottom = lines
+            .iter()
+            .skip(top)
+            .position(|l| l.starts_with('└'))
+            .expect("the log panel is closed")
+            + top;
+        assert!(
+            lines[bottom - 1].contains("session only · not persisted"),
+            "the footer is the log's last row\n{text}"
+        );
+        // The footer row belongs to a body wide panel, so the only walls on it
+        // are the panel's own: a column border inside the body would add more.
+        let walls: Vec<usize> = lines[bottom - 1]
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '│')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            walls,
+            vec![0, 159],
+            "the footer row runs the body width: {}",
+            lines[bottom - 1]
+        );
+    }
+
+    /// The row threshold is a promise the docs state, so both sides of it are
+    /// read: one row shorter and the log stays inside the left column.
+    #[test]
+    fn the_bands_log_leaves_the_column_only_at_its_row_threshold() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        for (height, expected) in [(32u16, 159usize), (31, 53)] {
+            let text = render_to_string(&app, 160, height);
+            let top = text
+                .lines()
+                .find(|l| l.starts_with("┌ 6 WRITE LOG"))
+                .expect("the write log is drawn at both heights");
+            let corner = top
+                .chars()
+                .position(|c| c == '┐')
+                .expect("the log panel closes");
+            assert_eq!(
+                corner, expected,
+                "at {height} rows the log closes in column {expected}: {top}"
+            );
+        }
+    }
+
+    /// A verdict wider than the left column reads on one row at body width.
+    #[test]
+    fn a_wide_write_log_reads_a_verdict_on_one_row() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B1+B3+B7".into(),
+            "refused by the router: error 100006 while the session was still \
+             authenticating"
+                .into(),
+            false,
+        );
+        let text = render_to_string(&app, 160, 44);
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("100006") || l.contains("authenticating"))
+            .collect();
+        assert_eq!(rows.len(), 1, "a 78 cell verdict fits one row\n{text}");
+        assert!(
+            !rows[0].contains('…'),
+            "nothing is cut on a body wide row: {}",
+            rows[0]
+        );
+    }
+
+    /// The device log reads the same way the other two do: the newest line is
+    /// the one being read, so it keeps its tail instead of ending at the panel
+    /// border, and the session rows below it stay where they are.
+    #[test]
+    fn the_device_log_wraps_its_newest_line() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Device);
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock B1+B3+B7 rejected at the \
+             second attempt because the modem reported error 100006 while the \
+             session was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 120, 36);
+        assert!(
+            text.contains("authenticating"),
+            "the device log cut its newest line\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| l.contains("write refused") || l.contains("authenticating"))
+            .count();
+        assert!(rows >= 2, "the newest line takes the rows it needs\n{text}");
+        assert!(
+            text.contains("session live"),
+            "the wrap pushed the session rows out\n{text}"
         );
     }
 
