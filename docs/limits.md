@@ -573,13 +573,33 @@ why each one is stated instead of hidden.
   is the newest read, never the wall clock, and the tab prints no "instant" or "real-time"
   figure because no reading is one.
 - **The Align face is zones against a height budget, in a fixed order**: the verdict
-  block comes first, then the strip's labelled row, the context readings, the hold band,
-  the row of recent values, the cells ledger, the strip's extra rows and the rest of the
-  ledger. A panel that cannot hold a zone drops that zone whole: the tab never draws half
-  a gauge or a cut table, and the ledger is the one zone granted in part, because a table
-  that prints some of its rows and names the remainder is still a table. The cells ledger
-  is memory read once at start-up, never while a frame is drawn, so the rows can be older
-  than the session and no keystroke costs a file read.
+  block comes first, then the strip's ink row, the context readings, the hold band,
+  the row of recent values, the cells ledger, the strip's extra rows, the strip's time
+  axis and the rest of the ledger. That is the order zones are LOST in, not the order they
+  are drawn: on screen the hold band sits under the verdict number it plots, and the raw
+  reads under the strip they are drawn from. A panel that cannot hold a zone drops that
+  zone whole: the tab never draws half a gauge or a cut table, and the ledger is the one
+  zone granted in part, because a table that prints some of its rows and names the
+  remainder is still a table. The cells ledger is memory read once at start-up, never
+  while a frame is drawn, so the rows can be older than the session and no keystroke
+  costs a file read.
+- **Each Align zone wears a title that says what it is for**, from 12 inner rows up: the
+  verdict, the hold band, the window, the readings and the cells on file each name their
+  own block and what a reader aiming an antenna does with it. A title is part of what its
+  zone asks for, so a zone that does not fit loses its title with its body and no heading
+  is left naming rows that were never drawn, and under 12 rows every title is dropped and
+  the rows go to the readings instead.
+- **The Align body is two columns from 130 terminal columns up**: the aim and the window
+  it is judged by on the left in 68 cells, the readings and the cells on file on the
+  right. 68 cells is the widest left row the tab writes, the hold time beside the note
+  that the peak was cleared at a cell change, so the split cannot clip a sentence. Under
+  130 columns the body is one column and every row keeps the full width, which is the
+  width every panel test below that threshold is written against.
+- **The build is named in the header from 70 columns up, and in the help title always**:
+  a support question starts with which build is running, and a screenshot of the header
+  answers it without a command. The header's right side keeps its 34 column reserve
+  untouched: the version is spent out of the brand's own span, so a narrow terminal drops
+  the version and keeps the session state instead.
 - **A long message is wrapped where it can be, cut only with a mark, and never clipped
   in silence**: in the dashboard's events pane, the Bands write log and the Device log,
   the newest entry takes up to three rows inside its panel's own row budget, so the panel
@@ -612,17 +632,35 @@ why each one is stated instead of hidden.
   current serving cell, not a record, and a PCI change clears it and says so on screen.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
-  window and the higher read of the two, with a read holding its slots until the next one
-  arrives. The strip's height follows the panel, up to four rows, and the rows are one
-  bar chart that tall: eight levels per row on the same slots and the same window, so a
-  taller panel buys vertical resolution and never a second slice of time. The scale is the
-  smallest and largest read inside the window
-  rather than a dB domain. A one dB ramp and a ten dB ramp therefore draw the same height,
-  so the strip reads as a shape and the number beside it is what carries the dB unit and
-  the wording what carries the 3.6 dB band. A window whose readings move less than 0.2 dB
-  draws one level instead of amplifying noise into a curve. The strip stays blocks under
-  either `graph_style` value, because the plots above it are scaled to a value and this one
-  is not.
+  window and the higher read of the two. The strip's height follows the panel, up to four
+  rows, and the rows are one bar chart that tall: eight levels per row on the same slots
+  and the same window, so a taller panel buys vertical resolution and never a second slice
+  of time. A window whose readings move less than 0.2 dB draws one level instead of
+  amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
+  because the plots above it are scaled to a value and this one is not.
+- **The strip is 30 columns wide at most, one per second of its window**: a wider panel
+  would buy columns the modem cannot fill, since it answers every 600 ms at best and
+  commonly every 2 s, so at 150 columns more than eight in ten columns were a repeat of
+  the value held before them. The cells the cap leaves free are left blank rather than
+  filled with held ink.
+- **The strip names the scale its ink is drawn against**: the default scale is the
+  smallest and largest read inside the window, so a one dB ramp and a ten dB ramp draw
+  the same height and a small move is readable at all. From two ink rows up the block
+  prints the high read at its top and the low read at its floor, repeats the pair in the
+  zone's title, and spends one row on a time axis marking the start of the window, its
+  middle and the newest read. `h` on the Align tab flips the scale to the whole SINR
+  range, -10 to 30 dB, which answers the other question, where those reads sit in the
+  band the modem can report at all; the notice says which scale is drawn. A block of one
+  row has no vertical scale to name, so it keeps the window's two ends in time on the ink
+  row itself and spends no row on an axis.
+- **A read is held forward for three poll intervals, then the strip says it is missing**:
+  the bound is derived from the refresh the session is running at, with a floor of two
+  seconds, so a fast refresh cannot turn one late answer into a gap. Past it the floor row
+  carries a mark of its own instead of repeating a stale value, because unbroken ink
+  across an outage would say the aim is holding while the modem answered nothing. Air
+  above a bar stays blank, so a mark can never be read as a value below that row's scale.
+  `fixtures/align-gap.csv` is synthetic and holds a twelve second outage inside the
+  window, because every other tracked sweep answers on a fixed step.
 - **CQI is marked weak at six or below**: those indices are QPSK and low-order 16QAM on the
   LTE table. The firmware's 127, which means the metric is absent, is dropped by the parser
   before the screen sees it, so the word `weak` always means a measured low index.
