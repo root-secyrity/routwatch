@@ -12,6 +12,55 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_routwatch"))
 }
 
+/// Reads one HTTP request from a stand-in router and leaves none of it unread.
+/// A reply written while the request body still sits in the socket's receive
+/// queue turns the close that follows into a TCP reset, so the client reports
+/// `read body: io: Peer disconnected` on a run that did nothing wrong. A single
+/// read is enough only while the head and the body arrive in one segment, which
+/// is a property of the machine, not of the protocol.
+fn request_path(stream: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::Read;
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+    let mut lines = head.lines();
+    let path = lines
+        .next()?
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_string();
+    let want: usize = lines
+        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().parse().ok()))
+        .flatten()
+        .unwrap_or(0);
+    let mut have = raw.len() - head_end;
+    while have < want {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        have += n;
+    }
+    Some(path)
+}
+
 /// A config file that deletes its own directory when the test ends, panic or
 /// not. Before this guard every run left a `routwatch-it-<pid>-*` tree in
 /// `$TMPDIR`, one per test.
@@ -708,7 +757,7 @@ fn twenty_sequential_runs_never_exhaust_the_sessions() {
     /// 2026-11-22). This stand-in does the same, so a command that forgets to
     /// log out fails the *next* run instead of quietly leaking.
     fn session_fake_router() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -720,17 +769,9 @@ fn twenty_sequential_runs_never_exhaust_the_sessions() {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut s) = stream else { return };
-                let mut buf = [0u8; 8192];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                let path = req
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .split('?')
-                    .next()
-                    .unwrap_or("/")
-                    .to_string();
+                let Some(path) = request_path(&mut s) else {
+                    continue;
+                };
                 let body = match path.as_str() {
                     "/" => "<html><input name=\"csrf_token\" value=\"t\" /></html>".to_string(),
                     "/api/user/state-login" => "<response><State>0</State></response>".to_string(),
@@ -846,7 +887,7 @@ fn scan_dry_run_reports_sets_and_time_without_a_router() {
 /// snapshot reads, and logout. Each document carries one real figure so a signal
 /// row exists, and nothing else is invented.
 fn fake_router() -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -854,17 +895,9 @@ fn fake_router() -> (String, std::thread::JoinHandle<()>) {
     let server = std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { return };
-            let mut buf = [0u8; 8192];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let path = req
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/")
-                .split('?')
-                .next()
-                .unwrap_or("/")
-                .to_string();
+            let Some(path) = request_path(&mut s) else {
+                continue;
+            };
             let body = match path.as_str() {
                 "/" => "<html><input name=\"csrf_token\" value=\"t\" /></html>".to_string(),
                 "/api/user/state-login" => "<response><State>0</State></response>".to_string(),
