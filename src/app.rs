@@ -710,6 +710,9 @@ pub struct App {
     pub event_log: VecDeque<LogEntry>,
     /// The events feed: a window over `event_log` that can hold its place.
     pub events_open: bool,
+    /// The detail box over the feed: one entry, its whole message, never cut.
+    /// It is a state of the feed, so closing the feed closes it too.
+    pub detail_open: bool,
     pub events_paused: bool,
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
@@ -882,6 +885,7 @@ impl App {
             extras_requested: false,
             event_log: VecDeque::new(),
             events_open: false,
+            detail_open: false,
             events_paused: false,
             events_back: 0,
             settings_open: false,

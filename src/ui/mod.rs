@@ -130,6 +130,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.events_open {
         draw_events(f, area, app);
+        if app.detail_open {
+            draw_entry_detail(f, area, app);
+        }
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -864,6 +867,72 @@ fn truncate(s: &str, n: usize) -> String {
     out + "…"
 }
 
+/// One entry as the whole thing it says: the level, how long ago it was
+/// written, and the message wrapped over as many rows as the box has. This is
+/// the view that answers a cut row anywhere else, so it never truncates while
+/// it has a row left.
+pub(crate) fn detail_rows(
+    level: crate::app::LogLevel,
+    at: u64,
+    msg: &str,
+    width: usize,
+    rows: usize,
+) -> Vec<String> {
+    let word = match level {
+        crate::app::LogLevel::Error => "error",
+        crate::app::LogLevel::Warn => "warn",
+        crate::app::LogLevel::Info => "info",
+    };
+    let mut out = vec![format!("{word} · +{at}s"), String::new()];
+    let left = rows.saturating_sub(out.len());
+    out.extend(crate::ui::tabs::wrap_to_cells(msg, width, left));
+    out
+}
+
+fn draw_entry_detail(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(back) = app.event_cursor() else {
+        return;
+    };
+    let Some(entry) = app.event_log.get(back) else {
+        return;
+    };
+    let w = area.width.saturating_sub(14).clamp(16, 90).min(area.width);
+    let h = (area.height.saturating_sub(10)).max(7).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    // The box, its footer and the blank line above it: what is left is the
+    // message's own rows.
+    let inner = h.saturating_sub(2) as usize;
+    let mut lines: Vec<Line> = detail_rows(
+        entry.level,
+        entry.at,
+        &entry.msg,
+        w.saturating_sub(4) as usize,
+        inner.saturating_sub(2),
+    )
+    .into_iter()
+    .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(t.fg))))
+    .collect();
+    while lines.len() + 2 < inner {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " enter or esc back to the feed ",
+        Style::default().fg(t.dim),
+    )));
+    f.render_widget(
+        Paragraph::new(lines).block(tabs::panel("EVENT".into(), t)),
+        rect,
+    );
+}
+
 /// The event feed: a window over `app.event_log`, newest line at the top.
 ///
 /// The selection is counted from the newest entry (`events_back`), so an event
@@ -943,7 +1012,7 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
     };
     let footer = if w >= 64 {
         format!(
-            " {} events · {state} · j/k · space pause · i close ",
+            " {} events · {state} · j/k · enter opens · space pause · i close ",
             app.event_log.len()
         )
     } else {
@@ -1536,6 +1605,52 @@ mod tests {
             text.contains("› "),
             "the cursor sits on the first row of the selected entry\n{text}"
         );
+    }
+
+    /// The box exists to answer every row cut anywhere else, so the whole
+    /// message is on screen, with the level and the age of the entry above it.
+    #[test]
+    fn the_detail_box_prints_the_whole_message() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.detail_open = true;
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock B1+B3+B7 rejected at the \
+             second attempt because the modem reported error 100006 while the \
+             session was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 120, 36);
+        assert!(text.contains("┌ EVENT"), "the box is drawn\n{text}");
+        assert!(text.contains("error · +"), "the level and the age\n{text}");
+        for word in ["write refused", "100006", "authenticating"] {
+            assert!(text.contains(word), "the box lost {word}\n{text}");
+        }
+        // Nothing in the box is cut: the ellipsis belongs to the rows behind it.
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("100006") || l.contains("authenticating"))
+            .collect();
+        for row in &rows {
+            assert!(!row.contains('…'), "the box cut a row: {row}");
+        }
+    }
+
+    /// The box is a layer over the feed: closing it returns to the feed, not to
+    /// the tab behind both of them.
+    #[test]
+    fn the_detail_box_returns_to_the_feed() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.detail_open = true;
+        app.log(crate::app::LogLevel::Warn, "a verdict".to_string());
+        let open = render_to_string(&app, 120, 36);
+        assert!(open.contains("enter or esc back to the feed"), "{open}");
+        app.detail_open = false;
+        let feed = render_to_string(&app, 120, 36);
+        assert!(!feed.contains("┌ EVENT "), "the box is gone\n{feed}");
+        assert!(feed.contains("i close"), "the feed is still open\n{feed}");
     }
 
     #[test]

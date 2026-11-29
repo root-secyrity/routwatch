@@ -3945,8 +3945,18 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // in both directions, and everything else (q, digits, Tab) still works.
     if app.events_open {
         match code {
+            // The detail box is a layer over the feed: the same keys that close
+            // the feed close the box first, so one press never leaves the tab.
             KeyCode::Char('i') | KeyCode::Esc => {
-                app.events_open = false;
+                if app.detail_open {
+                    app.detail_open = false;
+                } else {
+                    app.events_open = false;
+                }
+                return;
+            }
+            KeyCode::Enter => {
+                app.detail_open = !app.detail_open;
                 return;
             }
             KeyCode::Char(' ') => {
@@ -3998,6 +4008,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('i') => {
             app.events_open = true;
+            app.detail_open = false;
             app.events_paused = false;
             app.events_back = 0;
         }
@@ -4855,6 +4866,38 @@ mod key_tests {
         // Esc closes the feed, not the help panel.
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.events_open);
+    }
+
+    /// Enter inside the feed opens the entry the cursor is on, and the same key
+    /// closes it again: the detail box is a layer over the feed, so one press
+    /// never drops the reader back to the tab.
+    #[test]
+    fn enter_opens_the_detail_of_the_selected_entry() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        for i in 0..3 {
+            app.log(routwatch::app::LogLevel::Info, format!("line {i}"));
+        }
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(!app.detail_open, "the feed opens on the list");
+        handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+        assert_eq!(app.event_cursor(), Some(1));
+
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(app.detail_open, "Enter opened the entry");
+        assert_eq!(app.event_cursor(), Some(1), "on the selected entry");
+
+        // Esc closes the box and leaves the feed open; a second Esc closes the
+        // feed.
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.detail_open);
+        assert!(app.events_open, "Esc did not fall through to the tab");
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.events_open);
+
+        // Reopening the feed starts on the list again.
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(!app.detail_open);
     }
 
     /// A settled write holds the next key to dismiss its banner, and that arm
