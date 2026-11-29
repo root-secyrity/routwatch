@@ -238,6 +238,30 @@ const ALIGN_ZONE_TITLES: [(AlignZone, &str); 5] = [
     ),
 ];
 
+/// The terminal width at which the body is drawn as two columns. It is the
+/// width the Bands tab already uses for its own widest tier, so a reader who
+/// has one tab in columns has them all.
+const ALIGN_SPLIT_MIN_W: u16 = 130;
+
+/// The cells the left column takes when the body splits. The widest row it has
+/// to hold is the hold time beside the note that the peak was cleared at a cell
+/// change, 67 cells with the indent, so a narrower column would clip the end of
+/// a sentence, which is the cut text this layout exists to remove.
+const ALIGN_COL_LEFT_W: u16 = 68;
+
+/// What each column spends its own height on when the body splits. The aim and
+/// the window it is judged by stay together on the left; the readings and the
+/// cells on file read as a reference on the right.
+const ALIGN_LEFT_ZONES: [AlignZone; 5] = [
+    AlignZone::Verdict,
+    AlignZone::Strip,
+    AlignZone::Gauge,
+    AlignZone::Reads,
+    AlignZone::StripExtra,
+];
+const ALIGN_RIGHT_ZONES: [AlignZone; 3] =
+    [AlignZone::Context, AlignZone::Ledger, AlignZone::LedgerRest];
+
 /// The inner height a titled face needs. Under it every title is dropped and
 /// the rows go to the readings instead, because a panel that can show only the
 /// verdict is read by someone who already knows what it is.
@@ -296,33 +320,60 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
         .map(|v| t.sinr_color(v as f32))
         .unwrap_or(t.dim);
 
-    let face = align_face(
-        &view,
-        app,
-        sig,
-        inner_w,
-        area.height.saturating_sub(2) as usize,
-    );
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let styled = |face: Vec<(AlignRow, String)>| -> Vec<Line<'static>> {
+        face.into_iter()
+            .map(|(kind, text)| {
+                let style = match kind {
+                    AlignRow::State => Style::default().fg(colour),
+                    AlignRow::Rule => dim,
+                    AlignRow::Title => Style::default().fg(t.title).add_modifier(Modifier::BOLD),
+                    AlignRow::Strip => Style::default().fg(t.accent),
+                    AlignRow::Gauge => dim,
+                    AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
+                };
+                Line::from(Span::styled(text, style))
+            })
+            .collect()
+    };
+    let block = panel(format!("ALIGN · {}", cell_line(sig, sample_pci)), t);
 
-    let lines: Vec<Line<'static>> = face
-        .into_iter()
-        .map(|(kind, text)| {
-            let style = match kind {
-                AlignRow::State => Style::default().fg(colour),
-                AlignRow::Rule => dim,
-                AlignRow::Title => Style::default().fg(t.title).add_modifier(Modifier::BOLD),
-                AlignRow::Strip => Style::default().fg(t.accent),
-                AlignRow::Gauge => dim,
-                AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
-            };
-            Line::from(Span::styled(text, style))
-        })
-        .collect();
+    // A terminal this wide leaves the lower half of a single column empty, so
+    // the readings and the cells on file move beside the aim instead of under
+    // it. The border is drawn once and the two columns are drawn inside it, so
+    // the panel keeps one title and one frame.
+    if area.width >= ALIGN_SPLIT_MIN_W {
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let cols = Layout::horizontal([
+            Constraint::Length(ALIGN_COL_LEFT_W),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+        let left = align_face_of(
+            &view,
+            app,
+            sig,
+            cols[0].width as usize,
+            inner_h,
+            &ALIGN_LEFT_ZONES,
+        );
+        let right = align_face_of(
+            &view,
+            app,
+            sig,
+            cols[2].width as usize,
+            inner_h,
+            &ALIGN_RIGHT_ZONES,
+        );
+        f.render_widget(Paragraph::new(styled(left)), cols[0]);
+        f.render_widget(Paragraph::new(styled(right)), cols[2]);
+        return;
+    }
 
-    f.render_widget(
-        Paragraph::new(lines).block(panel(format!("ALIGN · {}", cell_line(sig, sample_pci)), t)),
-        area,
-    );
+    let face = align_face(&view, app, sig, inner_w, inner_h);
+    f.render_widget(Paragraph::new(styled(face)).block(block), area);
 }
 
 /// How long before the newest read a stamp sat, in the words a column has room
@@ -412,6 +463,20 @@ fn align_face(
     inner_w: usize,
     inner_h: usize,
 ) -> Vec<(AlignRow, String)> {
+    align_face_of(view, app, sig, inner_w, inner_h, &ALIGN_ZONE_ORDER)
+}
+
+/// The same face over a chosen set of zones, which is what a split body hands
+/// each of its columns: a column spends its own height on its own zones, so one
+/// column running out of room never silently shortens the other.
+fn align_face_of(
+    view: &AlignView,
+    app: &App,
+    sig: &crate::model::Signal,
+    inner_w: usize,
+    inner_h: usize,
+    zones: &[AlignZone],
+) -> Vec<(AlignRow, String)> {
     let verdict = verdict_rows(view, inner_w);
     let context = context_rows(sig, inner_w);
     let gauge = hold_band_rows(view, inner_w);
@@ -426,12 +491,12 @@ fn align_face(
     };
 
     let mut free = inner_h;
-    let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
+    let mut granted = vec![0usize; zones.len()];
     // A zone's title is part of what the zone asks for, so a zone that does
     // not fit loses its title with its body and no title is left naming rows
     // that were never drawn.
     let title_h = |zone: AlignZone| zone_title(zone, inner_h).is_some() as usize;
-    for (slot, zone) in ALIGN_ZONE_ORDER.iter().enumerate() {
+    for (slot, zone) in zones.iter().enumerate() {
         let want = match zone {
             AlignZone::Verdict => verdict.len() + title_h(AlignZone::Verdict),
             AlignZone::Strip => 1 + title_h(AlignZone::Strip),
@@ -455,7 +520,7 @@ fn align_face(
         }
     }
     let rows_of = |zone: AlignZone| -> usize {
-        ALIGN_ZONE_ORDER
+        zones
             .iter()
             .enumerate()
             .filter(|(_, z)| **z == zone)
@@ -676,7 +741,9 @@ fn ledger_table_rows(
     if app.cells_seen.is_empty() {
         return vec![
             header,
-            "  no cell on file yet · the catalog fills as the modem reads".to_string(),
+            // The sentence fits the narrowest column the split gives the table,
+            // so the reason the table is empty is never half a line.
+            "  no cell on file yet · the catalog fills as reads arrive".to_string(),
         ];
     }
     let (dl, _) = sig
@@ -5904,6 +5971,59 @@ mod tests {
             full.len() <= 18,
             "the face never outgrows the panel: {full:?}"
         );
+    }
+
+    #[test]
+    fn the_align_body_splits_into_two_columns() {
+        // One border, the left column, one blank gap column, then the right
+        // column: the readings and the cells on file sit beside the aim.
+        let wide = sweep_lines(150, 44, 46);
+        let col = |needle: &str| -> Option<usize> {
+            wide.iter()
+                .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
+        };
+        assert_eq!(col("VERDICT ·"), Some(3), "{wide:#?}");
+        let radio = col("RADIO NOW").expect("the readings title");
+        assert_eq!(
+            radio,
+            // The border, the left column, the gap, then the row's own indent.
+            1 + super::ALIGN_COL_LEFT_W as usize + 1 + 2,
+            "the readings open the right column: {wide:#?}"
+        );
+        assert_eq!(col("CELLS SEEN"), Some(radio), "{wide:#?}");
+        // Side by side, not one under the other.
+        let first = wide
+            .iter()
+            .find(|l| l.contains("VERDICT ·"))
+            .expect("the verdict title row");
+        assert!(first.contains("RADIO NOW"), "{first}");
+        // The gap column is blank on every body row, so no left row reaches
+        // into the right column and nothing is cut to make room.
+        let last = wide.len() - 1;
+        for row in &wide[1..last] {
+            let chars: Vec<char> = row.chars().collect();
+            assert_eq!(
+                chars[1 + super::ALIGN_COL_LEFT_W as usize],
+                ' ',
+                "the columns do not touch: {row}"
+            );
+        }
+        // The sentence that was clipped by a narrower column is whole.
+        assert!(
+            wide.iter().any(|l| l.contains("peak this session")),
+            "{wide:#?}"
+        );
+
+        // Below the threshold the body is one column: the readings keep their
+        // place under the aim.
+        let narrow = sweep_lines(120, 34, 46);
+        let col = |needle: &str| -> Option<usize> {
+            narrow
+                .iter()
+                .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
+        };
+        assert_eq!(col("VERDICT ·"), Some(3), "{narrow:#?}");
+        assert_eq!(col("RADIO NOW"), Some(3), "{narrow:#?}");
     }
 
     #[test]
