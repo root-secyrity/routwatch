@@ -55,7 +55,7 @@
 # routwatch-git recipe) instead.
 
 pkgname=routwatch
-pkgver=0.10.3
+pkgver=0.10.4
 pkgrel=1
 pkgdesc="Huawei LTE/5G CPE manager in the terminal - live signal, traffic, clients, bands and DNS"
 arch=('x86_64' 'aarch64')
@@ -67,7 +67,7 @@ provides=('routwatch')
 conflicts=('routwatch-git')
 options=('!lto' '!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('528a79d95bef2b924ec05145e341dde420e2aa125bf48182202884d1adaf6ecc')
+sha256sums=('2125c91d35006e750fdd99a137163cd3b0f24092c02f098316e8d8b0e1bb6870')
 
 build() {
 	cd "$pkgname-$pkgver"
