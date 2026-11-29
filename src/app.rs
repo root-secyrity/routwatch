@@ -111,8 +111,7 @@ impl Tab {
             Tab::Device => "x dump json · b restart · W renew · R extras",
             Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
             Tab::Signal => "v view · e report",
-            // No key of its own: the tab is read, not driven.
-            Tab::Align => "r refresh · P pause",
+            Tab::Align => "h scale · r refresh · P pause",
         }
     }
 
@@ -713,6 +712,11 @@ pub struct App {
     /// The detail box over the feed: one entry, its whole message, never cut.
     /// It is a state of the feed, so closing the feed closes it too.
     pub detail_open: bool,
+    /// Whether the Align strip is drawn against the whole SINR range instead
+    /// of the window's own two ends. The window's ends read a small move at
+    /// full height, which is what aiming needs; the fixed range says where the
+    /// reads sit in the band the modem can report at all.
+    pub align_scale_absolute: bool,
     pub events_paused: bool,
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
@@ -886,6 +890,7 @@ impl App {
             event_log: VecDeque::new(),
             events_open: false,
             detail_open: false,
+            align_scale_absolute: false,
             events_paused: false,
             events_back: 0,
             settings_open: false,

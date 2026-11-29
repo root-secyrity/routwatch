@@ -2850,8 +2850,11 @@ mod tests {
         let text = help_frame(60, 20, false);
         assert!(text.contains("quit"), "the q row must survive\n{text}");
         assert!(text.contains("this help"), "the ? row must survive\n{text}");
+        // The total is the key list's own length, so a new row never leaves a
+        // hand-written number behind.
+        let total = crate::ui::help::rows().len();
         assert!(
-            text.contains("rows 1-15 of 45"),
+            text.contains(&format!("rows 1-15 of {total}")),
             "the window must say where it is\n{text}"
         );
     }
@@ -3031,16 +3034,22 @@ mod tests {
     /// fits it, one row less windows it. This is what holds the count in the
     /// panel-height arithmetic.
     #[test]
-    fn the_panel_is_tall_enough_for_the_wrapped_list_at_120x56() {
-        let fits = help_frame(120, 56, false);
-        assert!(
-            !fits.contains("rows 1-"),
-            "56 rows must hold the whole wrapped list\n{fits}"
-        );
-        let short = help_frame(120, 55, false);
+    fn the_panel_is_tall_enough_for_the_wrapped_list() {
+        // The height the whole list needs is the list's own length plus the
+        // rows that wrap at this width, so it is measured here rather than
+        // written down: what the panel owes the reader is the boundary, that
+        // one row less says where the window is instead of dropping rows.
+        let fit = (20..90u16)
+            .find(|h| !help_frame(120, *h, false).contains("rows 1-"))
+            .expect("some height holds the whole list");
+        let short = help_frame(120, fit - 1, false);
         assert!(
             short.contains("rows 1-"),
             "one row less must window the list\n{short}"
+        );
+        assert!(
+            fit <= 64,
+            "the whole list stays within a tall terminal: {fit} rows"
         );
     }
 
@@ -3064,7 +3073,11 @@ mod tests {
         app.help_off = u16::MAX;
         let end = render_to_string(&app, 60, 20);
         assert!(end.contains("DNS (Tab 8)"), "{end}");
-        assert!(end.contains("rows 30-45 of 45"), "{end}");
+        let total = crate::ui::help::rows().len();
+        assert!(
+            end.contains(&format!("rows {}-{total} of {total}", total - 15)),
+            "{end}"
+        );
         assert!(!end.contains("GLOBAL KEYS"), "{end}");
     }
 

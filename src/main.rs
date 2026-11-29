@@ -4026,6 +4026,19 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 if app.settings_open { " · w saves" } else { "" }
             ));
         }
+        // The strip is the only thing the Align tab draws to a scale, so the
+        // key belongs to that tab and answers nowhere else.
+        KeyCode::Char('h') if app.tab == Tab::Align => {
+            app.align_scale_absolute = !app.align_scale_absolute;
+            app.note(
+                if app.align_scale_absolute {
+                    "strip scale · the whole SINR range"
+                } else {
+                    "strip scale · the window's own reads"
+                }
+                .to_string(),
+            );
+        }
         KeyCode::Char('?') => {
             app.help = !app.help;
             if app.help {
@@ -4866,6 +4879,50 @@ mod key_tests {
         // Esc closes the feed, not the help panel.
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.events_open);
+    }
+
+    /// The scale key answers on the Align tab and nowhere else, and it says which
+    /// scale the strip is now drawn against so the reader is not left guessing why
+    /// the ink changed height.
+    #[test]
+    fn the_scale_key_flips_the_strip() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.tab = Tab::Traffic;
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(
+            !app.align_scale_absolute,
+            "the key belongs to the Align tab"
+        );
+
+        app.tab = Tab::Align;
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(app.align_scale_absolute, "the key flips the scale");
+        let said = |app: &App| app.notice.as_ref().map(|(msg, _)| msg.clone());
+        let msg = said(&app).expect("the flip is said in words");
+        assert!(
+            msg.contains("strip scale") && msg.contains("SINR range"),
+            "{msg}"
+        );
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(!app.align_scale_absolute, "the same key flips it back");
+        let msg = said(&app).expect("the flip back is said too");
+        assert!(msg.contains("the window's own reads"), "{msg}");
+        // The row is in the help, under a heading of its own.
+        let rows = routwatch::ui::help::rows();
+        let at = rows
+            .iter()
+            .position(|r| matches!(r, routwatch::ui::help::HelpRow::Key(k) if k.keys == "h"))
+            .expect("the scale row");
+        let heading = rows[..at]
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                routwatch::ui::help::HelpRow::Heading(h) => Some(*h),
+                _ => None,
+            })
+            .expect("a heading above the row");
+        assert_eq!(heading, "ALIGN (Tab 10)", "the row sits under its section");
     }
 
     /// Enter inside the feed opens the entry the cursor is on, and the same key

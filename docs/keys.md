@@ -47,6 +47,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 
 | Key | Where | Action |
 |---|---|---|
+| `h` | Align | strip scale: the window's own two reads, or the whole SINR range |
 | `space` | Bands | tick a band (in the event feed, the same key pauses) |
 | `a` then `y` | Bands | apply the ticked merge · `y` confirms, `n` or `Esc` cancels |
 | `u` | Bands | put the mask the last apply replaced back in the tick list (says so when there is nothing to undo) |

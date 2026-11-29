@@ -596,7 +596,8 @@ fn align_face_of(
         // The strip's title carries the scale the ink is drawn against, so the
         // two numbers at the ends of the block are not the only way to read it.
         if let Some(text) = zone_title(AlignZone::Strip, inner_h) {
-            let span = strip_span(&align_strip(app, strip_width(inner_w)));
+            let slots = align_strip(app, strip_width(inner_w));
+            let span = strip_scale(app, &slots);
             let text = match span {
                 Some((lo, hi)) => format!("{text} · {lo:.1} → {hi:.1} dB"),
                 None => text,
@@ -709,14 +710,14 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
     }
     let strip_w = strip_width(inner_w);
     let slots = align_strip(app, strip_w);
-    let span = strip_span(&slots);
+    let span = strip_scale(app, &slots);
     // One ink row has no vertical scale to name, so it names its two ends in
     // time on the row itself, which is all a short panel has room for.
     if rows == 1 || !axis {
         let mut out = Vec::with_capacity(rows);
         for row in 0..rows {
             let band = rows - 1 - row;
-            let ink = align_bars(&slots, strip_w, rows, band);
+            let ink = align_bars(&slots, strip_w, rows, band, span);
             if band == 0 {
                 out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
             } else {
@@ -733,7 +734,7 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         // The bottom row is the window's floor, so the bands are counted up
         // from the last row of the block.
         let band = rows - 1 - row;
-        let ink = align_bars(&slots, strip_w, rows, band);
+        let ink = align_bars(&slots, strip_w, rows, band, span);
         // The two numbers the scale is read against sit at the ends of the
         // block, so a reader can say what a bar is worth without counting
         // glyphs. The rows between them carry the axis and no number.
@@ -766,8 +767,19 @@ fn strip_width(inner_w: usize) -> usize {
         .min(ALIGN_STRIP_COLS)
 }
 
-/// The lowest and highest read the window holds, which is the scale the ink is
-/// drawn against. None where the window has no read at all.
+/// The two reads the strip's ink is drawn against. The window's own ends are
+/// the default because aiming is a comparison with the last half minute; the
+/// fixed range answers the other question, where those reads sit in the band
+/// the modem can report at all.
+fn strip_scale(app: &App, slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
+    if app.align_scale_absolute {
+        return Some((f64::from(SINR_RANGE.0), f64::from(SINR_RANGE.1)));
+    }
+    strip_span(slots)
+}
+
+/// The lowest and highest read the window holds. None where the window has no
+/// read at all.
 fn strip_span(slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
@@ -1165,18 +1177,16 @@ fn align_bars(
     width: usize,
     rows: usize,
     band: usize,
+    scale: Option<(f64, f64)>,
 ) -> String {
     const GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     if width == 0 || rows == 0 {
         return String::new();
     }
     let levels = rows * GLYPHS.len();
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for v in slots.iter().filter(|v| !v.is_nan()) {
-        lo = lo.min(*v);
-        hi = hi.max(*v);
-    }
+    // The scale is the caller's: the same two numbers the block prints at its
+    // ends, so a bar's height and the label beside it cannot disagree.
+    let (lo, hi) = scale.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
     let flat = !lo.is_finite() || hi - lo < 0.2;
     let span = (hi - lo).max(f64::EPSILON);
     let floor = band * GLYPHS.len();
