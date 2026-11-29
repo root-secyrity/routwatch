@@ -2870,6 +2870,31 @@ mod tests {
         assert_eq!(after, ' ', "the key column collided: {line}");
     }
 
+    /// The overlay names the build it belongs to: the key list is the first
+    /// place a lost user opens, and the version is read from its border rather
+    /// than from a flag. The number sits in the border row, so the row count
+    /// and the wrapped descriptions below it are untouched.
+    #[test]
+    fn the_help_title_prints_the_version() {
+        let want = format!("v{}", env!("CARGO_PKG_VERSION"));
+        for (w, h) in [(60u16, 20u16), (120, 30)] {
+            let text = help_frame(w, h, false);
+            let border = text
+                .lines()
+                .find(|l| l.contains("keys"))
+                .expect("the border row of the overlay")
+                .to_string();
+            assert!(
+                border.contains(&want),
+                "the overlay border hid the version at {w}x{h}: {border}"
+            );
+            assert!(
+                border.contains('─'),
+                "the version must sit in the border row, not in a key row: {border}"
+            );
+        }
+    }
+
     #[test]
     fn help_says_what_this_build_can_do() {
         let read_only = help_frame(120, 30, false);

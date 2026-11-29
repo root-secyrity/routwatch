@@ -402,7 +402,7 @@ pub fn draw(
         Paragraph::new(lines).block(
             Block::bordered()
                 .title(Span::styled(
-                    " keys ",
+                    format!(" keys · v{} ", env!("CARGO_PKG_VERSION")),
                     Style::default()
                         .fg(theme.title)
                         .add_modifier(Modifier::BOLD),
