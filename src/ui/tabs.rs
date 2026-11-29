@@ -293,7 +293,7 @@ fn align_face(
     inner_h: usize,
 ) -> Vec<(AlignRow, String)> {
     let verdict = verdict_rows(view, inner_w);
-    let context = context_rows(sig, inner_w, inner_h);
+    let context = context_rows(sig, inner_w);
     let gauge = hold_band_row(view, inner_w);
 
     let mut free = inner_h;
@@ -424,13 +424,15 @@ fn strip_block_rows(inner_h: usize) -> usize {
 }
 
 /// The context readings, as many rows as the width needs: one line where the
-/// three groups fit side by side, and nothing where they would be cut, because
-/// a clipped fact row is worse than the average without it.
-fn context_rows(sig: &crate::model::Signal, inner_w: usize, inner_h: usize) -> Vec<String> {
-    if inner_w + 2 >= ALIGN_CONTEXT_MIN_W as usize && inner_h + 2 >= 20 {
-        vec![footer_groups(sig)]
+/// three groups fit side by side, and one line each where they do not. They are
+/// never dropped and never cut, because a reader aiming an antenna reads the
+/// average against them.
+fn context_rows(sig: &crate::model::Signal, inner_w: usize) -> Vec<String> {
+    let (rsrp, rsrq, tm) = context_groups(sig);
+    if inner_w + 2 >= ALIGN_CONTEXT_MIN_W as usize {
+        vec![format!("  {rsrp}   {rsrq}   {tm}")]
     } else {
-        Vec::new()
+        vec![format!("  {rsrp}"), format!("  {rsrq}"), format!("  {tm}")]
     }
 }
 
@@ -565,14 +567,15 @@ fn verdict_rows(view: &AlignView, inner_w: usize) -> Vec<(AlignRow, String)> {
     ]
 }
 
-/// The one context row, in the three groups the sketch draws: each reading with
-/// its own unit, then the word that says what it means. RSRP is the only group
+/// The three context groups the sketch draws: each reading with its own unit,
+/// then the word that says what it means, returned separately because the width
+/// decides whether they share a row or take one each. RSRP is the only group
 /// with a verdict, and it comes from the advisor's own fair threshold so the tab
 /// and the advisor cannot disagree about a link. RSRQ is named as the cell load
 /// it measures, because a loaded cell is not a fault; CQI goes through the
 /// panel's own label, so six and below still says weak and a missing value still
 /// prints a dash.
-fn footer_groups(sig: &crate::model::Signal) -> String {
+fn context_groups(sig: &crate::model::Signal) -> (String, String, String) {
     let rsrp = match sig.rsrp_dbm {
         Some(v) => format!(
             "RSRP {v:.0} dBm · {}",
@@ -589,7 +592,7 @@ fn footer_groups(sig: &crate::model::Signal) -> String {
         None => "RSRQ - · n/a".to_string(),
     };
     let tm = sig.tm.clone().unwrap_or_else(|| "-".into());
-    format!("  {rsrp}   {rsrq}   {tm} · CQI {}", cqi_label(sig.cqi))
+    (rsrp, rsrq, format!("{tm} · CQI {}", cqi_label(sig.cqi)))
 }
 
 /// The last half minute as blocks: the strip's own slots, two to a column,
@@ -4828,19 +4831,33 @@ mod tests {
     }
 
     #[test]
-    fn the_align_tab_drops_the_context_row_below_one_hundred() {
+    fn the_context_rows_survive_a_narrow_panel() {
         let wide = sweep_screen(120, 34, 35);
         assert!(wide.contains("RSRP"), "{wide}");
         assert!(wide.contains("RSRQ"), "{wide}");
+        // Wide enough, so the three groups share one row.
+        let shared = wide
+            .lines()
+            .find(|l| l.contains("RSRP"))
+            .expect("the context row");
+        assert!(shared.contains("RSRQ"), "{shared}");
+        assert!(shared.contains("CQI"), "{shared}");
 
-        // Under a hundred columns the fact row is cut, and the body it sits
-        // under is not: the state and the strip are what the narrow panel keeps.
-        let narrow = sweep_screen(80, 24, 35);
-        assert!(!narrow.contains("RSRP"), "{narrow}");
-        assert!(!narrow.contains("RSRQ"), "{narrow}");
-        assert!(narrow.contains("HOLD HERE"), "{narrow}");
-        assert!(narrow.contains("30 s "), "{narrow}");
-        assert!(narrow.contains("┤ now"), "{narrow}");
+        // Narrow, so the readings take a row each rather than being dropped:
+        // the reader aiming an antenna needs them at every width.
+        for (w, h) in [(80, 24), (60, 16)] {
+            let narrow = sweep_screen(w, h, 35);
+            assert!(narrow.contains("RSRP"), "{w}x{h}: {narrow}");
+            assert!(narrow.contains("RSRQ"), "{w}x{h}: {narrow}");
+            assert!(narrow.contains("CQI"), "{w}x{h}: {narrow}");
+            let row = narrow
+                .lines()
+                .find(|l| l.contains("RSRP"))
+                .expect("the RSRP row");
+            assert!(!row.contains("RSRQ"), "{w}x{h} shares a row: {row}");
+            assert!(narrow.contains("HOLD HERE"), "{w}x{h}: {narrow}");
+            assert!(narrow.contains("┤ now"), "{w}x{h}: {narrow}");
+        }
     }
 
     fn braille_ink(line: &str) -> bool {
