@@ -2093,7 +2093,12 @@ fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> 
 
 /// Region 6: settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
-fn log_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+/// `rows` is the lines the caller can actually draw, footer included: the
+/// newest write may spend the rows its verdict needs, and only what is left
+/// after the older rows and that footer. A wrap wider than the budget would be
+/// cut again by the panel, which drops the footer first and leaves the log
+/// unable to say what it is.
+fn log_lines(app: &App, width: usize, rows: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let mut out: Vec<Line<'static>> = Vec::new();
     if app.band_log.is_empty() {
@@ -2102,25 +2107,37 @@ fn log_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             Style::default().fg(t.dim),
         )));
     } else {
-        for entry in app.band_log.iter() {
+        // One row for the footer, one for every older write, and at most three
+        // for the newest.
+        let spare = rows
+            .saturating_sub(1)
+            .saturating_sub(app.band_log.len().saturating_sub(1));
+        let newest_rows = spare.clamp(1, 3);
+        for (i, entry) in app.band_log.iter().enumerate() {
             let style = if entry.ok {
                 Style::default().fg(t.ok)
             } else {
                 Style::default().fg(t.danger)
             };
-            out.push(Line::from(vec![
-                Span::styled(
-                    format!("{:>5} ", dur(entry.at.elapsed().as_secs())),
-                    Style::default().fg(t.dim),
-                ),
-                Span::styled(
-                    truncate(
-                        &format!("{} · {}", entry.what, entry.verdict),
-                        width.saturating_sub(6),
+            let text = format!("{} · {}", entry.what, entry.verdict);
+            let budget = width.saturating_sub(6);
+            let allowed = if i == 0 { newest_rows } else { 1 };
+            for (row, part) in wrap_to_cells(&text, budget, allowed)
+                .into_iter()
+                .enumerate()
+            {
+                out.push(Line::from(vec![
+                    Span::styled(
+                        if row == 0 {
+                            format!("{:>5} ", dur(entry.at.elapsed().as_secs()))
+                        } else {
+                            " ".repeat(6)
+                        },
+                        Style::default().fg(t.dim),
                     ),
-                    style,
-                ),
-            ]));
+                    Span::styled(part, style),
+                ]));
+            }
         }
     }
     out.push(Line::from(Span::styled(
@@ -2233,7 +2250,11 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
         f,
         log,
         "6 WRITE LOG",
-        log_lines(app, log.width as usize - 2),
+        log_lines(
+            app,
+            log.width as usize - 2,
+            log.height.saturating_sub(2) as usize,
+        ),
         t,
     );
     draw_panel(
@@ -2305,7 +2326,11 @@ fn bands_stacked(f: &mut Frame, area: Rect, app: &App) {
         f,
         log,
         "6 WRITE LOG",
-        log_lines(app, area.width as usize),
+        log_lines(
+            app,
+            area.width as usize,
+            log.height.saturating_sub(1) as usize,
+        ),
         t,
     );
 }

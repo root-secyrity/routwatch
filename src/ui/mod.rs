@@ -3771,6 +3771,65 @@ mod tests {
         );
     }
 
+    /// The write log is where a refusal is read, so the newest row may spend
+    /// the rows its verdict needs. The panel's own footer survives it: a log
+    /// that cannot say it is session only has no business showing rows.
+    #[test]
+    fn the_newest_write_row_wraps_and_keeps_the_footer() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B1+B3+B7".into(),
+            "refused by the router: error 100006 while the session was still \
+             authenticating"
+                .into(),
+            false,
+        );
+        let text = render_to_string(&app, 160, 44);
+        // The tail is the word a cut row used to lose; a wrap may put it on a
+        // row of its own, so the frame is read for the word, not the phrase.
+        assert!(
+            text.contains("authenticating"),
+            "the verdict lost its tail\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| {
+                l.contains("lock B1+B3+B7") || l.contains("100006") || l.contains("authenticating")
+            })
+            .count();
+        assert!(rows >= 2, "the verdict takes the rows it needs\n{text}");
+        assert!(
+            text.contains("session only · not persisted"),
+            "the wrap ate the footer\n{text}"
+        );
+    }
+
+    /// Only the newest row buys extra rows: the panel's height is fixed, and an
+    /// older row that wrapped would push the newer ones out of the log.
+    #[test]
+    fn an_older_write_row_keeps_one_row() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.note_band_op(
+            "lock B20".into(),
+            "older verdict: this sentence is far wider than the write log will ever be".into(),
+            false,
+        );
+        app.note_band_op("lock B3".into(), "accepted".into(), true);
+        let text = render_to_string(&app, 160, 44);
+        let rows = text.lines().filter(|l| l.contains("older verdict")).count();
+        assert_eq!(rows, 1, "an older row keeps one row\n{text}");
+        assert!(
+            !text.contains("will ever be"),
+            "an older row does not spend a second row\n{text}"
+        );
+        assert!(
+            text.contains("session only · not persisted"),
+            "the footer still names the log\n{text}"
+        );
+    }
+
     #[test]
     fn bands_presets_show_two_rows_each_and_the_device_note() {
         let mut app = fixture_app();
