@@ -665,7 +665,9 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize) -> Vec<String> {
     if rows == 0 {
         return Vec::new();
     }
-    let strip_w = inner_w.saturating_sub(11);
+    let strip_w = inner_w
+        .saturating_sub(ALIGN_STRIP_LABEL_W)
+        .min(ALIGN_STRIP_COLS);
     let slots = align_strip(app, strip_w);
     let mut out = Vec::with_capacity(rows);
     for row in 0..rows {
@@ -676,11 +678,22 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize) -> Vec<String> {
         if band == 0 {
             out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
         } else {
-            out.push(format!("     {ink}"));
+            out.push(format!("{}{ink}", " ".repeat(ALIGN_STRIP_HEAD_W)));
         }
     }
     out
 }
+
+/// The ink the strip draws at most, one column per second of the window. The
+/// modem answers every 600 ms at best, so a wider strip spends its columns on
+/// the same value held forward: measured at 150 columns, the old width gave a
+/// column 219 ms and over eight in ten of them were repetition.
+const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
+
+/// The cells the labels take around the ink: the window length before it and
+/// the mark that names the newest read after it.
+const ALIGN_STRIP_LABEL_W: usize = 11;
+const ALIGN_STRIP_HEAD_W: usize = 5;
 
 /// How many rows the strip draws at this inner height. A taller panel buys the
 /// strip vertical resolution rather than blank space under it, and the ladder
@@ -6266,21 +6279,33 @@ mod tests {
             .position(|r| r.contains("┤ now"))
             .expect("the strip row");
         let strip = &rows[at];
-        let cells: Vec<char> = strip.chars().collect();
-        let last = cells
-            .iter()
-            .rposition(|c| *c != ' ' && *c != '\u{2502}')
-            .expect("ink");
-        // The strip spans the panel's inner width, so the only cell after its
-        // last column is the border: the newest read is the strip's right edge.
+        // The ink is capped, so the strip no longer runs to the border: its
+        // right end is the mark that names the newest read, and nothing but
+        // blank panel follows it.
+        let (_, tail) = strip.split_once("┤ now").expect("the right end");
         assert!(
-            last + 2 >= cells.len(),
-            "the strip reaches its right edge: {strip}"
+            tail.trim_end_matches('│').trim().is_empty(),
+            "the newest read is the strip's right end: {strip}"
         );
-        assert!(
-            strip.contains("┤ now"),
-            "the strip's right edge is named: {strip}"
-        );
+    }
+
+    #[test]
+    fn the_strip_caps_its_width() {
+        // One column per second of the window, at every panel width: the modem
+        // cannot fill more, and a wider strip only repeats the held value.
+        for (w, h) in [(150, 44), (120, 34), (80, 24), (60, 16)] {
+            let rows = align_screen(w, h, 120);
+            let strip = rows
+                .iter()
+                .find(|r| r.contains("┤ now"))
+                .expect("the strip row");
+            let ink = strip
+                .split_once("30 s ")
+                .and_then(|(_, rest)| rest.split_once(" ┤ now"))
+                .map(|(ink, _)| ink.chars().count())
+                .expect("the ink between the labels");
+            assert_eq!(ink, super::ALIGN_STRIP_COLS, "{w}x{h}: {strip}");
+        }
     }
 
     #[test]
