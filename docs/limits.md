@@ -589,6 +589,18 @@ why each one is stated instead of hidden.
   level, the age and the whole text. Each budget is the panel's inner width less the
   prefix that row actually prints, so no row is charged for cells it never uses, and the
   wrap counts display cells, which is why a message of wide glyphs stays inside its panel.
+- **The dashboard's events pane takes the body width when the bottom band can afford it**:
+  at 13 rows or more the band splits into a clients pane of at least 6 rows above an events
+  panel of at least 7, both as wide as the body, so a message reads across the whole
+  terminal instead of a side column of about a third of it. Under 13 rows the band keeps
+  the older side by side split, because a clients pane squeezed into 6 rows of a short
+  terminal would lose the rows the events panel gained.
+- **The Bands write log takes the body width when the body can afford it**: at 29 rows or
+  more the tab takes a 6 row band off the bottom for the log and leaves the columns above
+  it, so the router's own verdict reads on one row rather than wrapped in a 46 cell column.
+  Under 29 rows, and on the stacked tier below 100 columns, the log stays inside the left
+  column: a short body cannot spend six of its rows on a panel that is empty until a write
+  is attempted.
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is
