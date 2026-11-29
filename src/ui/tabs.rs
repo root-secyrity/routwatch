@@ -124,14 +124,16 @@ enum AlignZone {
     Strip,
     Context,
     Gauge,
+    Reads,
     StripExtra,
 }
 
-const ALIGN_ZONE_ORDER: [AlignZone; 5] = [
+const ALIGN_ZONE_ORDER: [AlignZone; 6] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Context,
     AlignZone::Gauge,
+    AlignZone::Reads,
     AlignZone::StripExtra,
 ];
 
@@ -295,6 +297,7 @@ fn align_face(
     let verdict = verdict_rows(view, inner_w);
     let context = context_rows(sig, inner_w);
     let gauge = hold_band_row(view, inner_w);
+    let reads = reads_row(app, inner_w);
 
     let mut free = inner_h;
     let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
@@ -304,6 +307,7 @@ fn align_face(
             AlignZone::Strip => 1,
             AlignZone::Context => context.len(),
             AlignZone::Gauge => 1,
+            AlignZone::Reads => reads.len(),
             AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
         };
         if want <= free {
@@ -340,6 +344,12 @@ fn align_face(
     if rows_of(AlignZone::Gauge) > 0 {
         out.push((AlignRow::Gauge, gauge));
     }
+    out.extend(
+        reads
+            .into_iter()
+            .take(rows_of(AlignZone::Reads))
+            .map(|text| (AlignRow::Fact, text)),
+    );
     out
 }
 
@@ -421,6 +431,53 @@ fn strip_block_rows(inner_h: usize) -> usize {
         30..=37 => 3,
         _ => ALIGN_STRIP_ROWS_MAX,
     }
+}
+
+/// The newest reads as numbers, oldest first so the row is read left to right
+/// the way the strip is, with the newest marked. The strip carries the shape and
+/// this row carries the values, which is what a reader writes down when he wants
+/// to compare two antenna positions by hand.
+///
+/// The width governs the count, never the text: eight values need six cells
+/// each, and a narrower panel drops the oldest value rather than cutting a
+/// number in half. Under twenty cells the row is not drawn at all.
+fn reads_row(app: &App, inner_w: usize) -> Vec<String> {
+    const CELL: usize = 6;
+    const MOST: usize = 8;
+    const LEAST: usize = 3;
+    let budget = inner_w.saturating_sub(ALIGN_LEFT_COL);
+    if budget < LEAST * CELL + 2 {
+        return Vec::new();
+    }
+    let want = (budget / CELL).clamp(LEAST, MOST);
+    let have: Vec<f64> = app
+        .align_samples
+        .iter()
+        .rev()
+        .take(want)
+        .map(|s| s.sinr_db)
+        .collect();
+    if have.is_empty() {
+        return Vec::new();
+    }
+    let mut cells: Vec<String> = have
+        .iter()
+        .rev()
+        .map(|v| format!("{:>5.1}", v))
+        .collect::<Vec<_>>();
+    if let Some(last) = cells.last_mut() {
+        last.push('*');
+    }
+    let tail = if have.len() == 1 {
+        " · one read so far"
+    } else {
+        ""
+    };
+    vec![format!(
+        "{}{}{tail}",
+        " ".repeat(ALIGN_LEFT_COL),
+        cells.join(" ")
+    )]
 }
 
 /// The context readings, as many rows as the width needs: one line where the
@@ -5031,6 +5088,81 @@ mod tests {
         let row = hold_band_row(&view, 60);
         assert!(row.chars().count() <= 60, "{row}");
         assert_eq!(row.matches('◆').count(), 1, "{row}");
+    }
+
+    #[test]
+    fn the_reads_row_prints_the_newest_values_newest_last() {
+        let face = sweep_face(118, 44, 46);
+        let row = face
+            .iter()
+            .map(|(_, t)| t.clone())
+            .find(|t| t.contains('*'))
+            .expect("the reads row");
+        let values: Vec<f64> = row
+            .replace('*', "")
+            .split_whitespace()
+            .map(|c| c.parse::<f64>().expect("a number per cell"))
+            .collect();
+        assert_eq!(values.len(), 8, "eight values at this width: {row}");
+        // Every cell carries one decimal, and the row is as wide as the rule
+        // says rather than as wide as the numbers happen to be.
+        for cell in row.trim_start().replace('*', "").split(' ') {
+            if !cell.is_empty() {
+                assert!(cell.contains('.'), "one decimal per value: {row}");
+            }
+        }
+        assert!(
+            row.trim_end().ends_with('*'),
+            "the newest read is the marked one, on the right: {row}"
+        );
+
+        // The last eight of the sweep, in the order the strip reads.
+        let all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        let tail: Vec<f64> = all[..46]
+            .iter()
+            .rev()
+            .take(8)
+            .rev()
+            .map(|s| (s.sinr_db * 10.0).round() / 10.0)
+            .collect();
+        assert_eq!(values, tail, "{row}");
+
+        // A narrow panel drops the oldest values rather than cutting one in
+        // half, and a panel too narrow for three drops the row.
+        let narrow = sweep_face(38, 44, 46)
+            .iter()
+            .map(|(_, t)| t.clone())
+            .find(|t| t.contains('*'))
+            .expect("the reads row at 38");
+        assert_eq!(
+            narrow.replace('*', "").split_whitespace().count(),
+            5,
+            "{narrow}"
+        );
+        assert!(narrow.chars().count() <= 38, "{narrow}");
+        assert!(
+            !sweep_face(24, 44, 46).iter().any(|(_, t)| t.contains('*')),
+            "no room for three values, so no row"
+        );
+    }
+
+    #[test]
+    fn the_reads_row_says_so_when_there_is_one_read() {
+        let face = sweep_face(118, 44, 1);
+        let row = face
+            .iter()
+            .map(|(_, t)| t.clone())
+            .find(|t| t.contains('*'))
+            .expect("the reads row");
+        assert_eq!(
+            row.replace('*', "")
+                .replace("· one read so far", "")
+                .split_whitespace()
+                .count(),
+            1,
+            "one read is printed as one value, not padded: {row}"
+        );
+        assert!(row.contains("one read so far"), "{row}");
     }
 
     /// The face the builder returns for one sweep phase, with no frame and no
