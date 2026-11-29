@@ -182,6 +182,7 @@ enum AlignRow {
     Strip,
     Context,
     Gauge,
+    Title,
 }
 
 /// The zones of the face, in the order they earn the panel's free rows: the
@@ -216,6 +217,41 @@ const ALIGN_ZONE_ORDER: [AlignZone; 8] = [
 /// How many cells the hold band axis draws. An odd span puts zero on the middle
 /// cell exactly, so a move of nothing cannot read as a move to one side.
 const GAUGE_SPAN: usize = 21;
+
+/// What each zone's title says. A title carries the instruction, not only the
+/// name: a reader aiming an antenna is told what the block under it is for.
+const ALIGN_ZONE_TITLES: [(AlignZone, &str); 5] = [
+    (AlignZone::Verdict, "VERDICT · what to do now"),
+    (AlignZone::Gauge, "HOLD BAND · distance from steady"),
+    (AlignZone::Strip, "LAST 30 s · SINR"),
+    (
+        AlignZone::Context,
+        "RADIO NOW · the readings that constrain the aim",
+    ),
+    (
+        AlignZone::Ledger,
+        "CELLS SEEN · every cell this machine has read",
+    ),
+];
+
+/// The inner height a titled face needs. Under it every title is dropped and
+/// the rows go to the readings instead, because a panel that can show only the
+/// verdict is read by someone who already knows what it is.
+const ALIGN_TITLE_MIN_H: usize = 12;
+
+/// The title of a zone at this height, or none where the panel is too short to
+/// spend a row on naming a block. A title is counted inside its own zone's
+/// request, so a dropped zone takes its title with it and no title is ever
+/// drawn over nothing.
+fn zone_title(zone: AlignZone, inner_h: usize) -> Option<String> {
+    if inner_h < ALIGN_TITLE_MIN_H {
+        return None;
+    }
+    ALIGN_ZONE_TITLES
+        .iter()
+        .find(|(z, _)| *z == zone)
+        .map(|(_, text)| format!("  {text}"))
+}
 
 /// The tallest the strip may grow. Past four rows the extra resolution says
 /// less than the room it takes from the facts under it.
@@ -270,6 +306,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             let style = match kind {
                 AlignRow::State => Style::default().fg(colour),
                 AlignRow::Rule => dim,
+                AlignRow::Title => Style::default().fg(t.title).add_modifier(Modifier::BOLD),
                 AlignRow::Strip => Style::default().fg(t.accent),
                 AlignRow::Gauge => dim,
                 AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
@@ -385,18 +422,22 @@ fn align_face(
 
     let mut free = inner_h;
     let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
+    // A zone's title is part of what the zone asks for, so a zone that does
+    // not fit loses its title with its body and no title is left naming rows
+    // that were never drawn.
+    let title_h = |zone: AlignZone| zone_title(zone, inner_h).is_some() as usize;
     for (slot, zone) in ALIGN_ZONE_ORDER.iter().enumerate() {
         let want = match zone {
-            AlignZone::Verdict => verdict.len(),
-            AlignZone::Strip => 1,
-            AlignZone::Context => context.len(),
-            AlignZone::Gauge => 1,
+            AlignZone::Verdict => verdict.len() + title_h(AlignZone::Verdict),
+            AlignZone::Strip => 1 + title_h(AlignZone::Strip),
+            AlignZone::Context => context.len() + title_h(AlignZone::Context),
+            AlignZone::Gauge => 1 + title_h(AlignZone::Gauge),
             AlignZone::Reads => reads.len(),
             // The table is drawn whole or not at all, and its least is a header
             // with room for three cells, so a short store leaves the unused
             // rows blank rather than shrinking the zone below what a reader can
             // use.
-            AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS,
+            AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS + title_h(AlignZone::Ledger),
             AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
             // The rest of the table, and the only zone granted in part: a table
             // that prints some of its rows and names the remainder is still a
@@ -416,34 +457,54 @@ fn align_face(
             .map(|(slot, _)| granted[slot])
             .sum()
     };
+    // The rows a zone has left for its own text once its title is paid for.
+    let body_of = |zone: AlignZone| -> usize {
+        let rows = rows_of(zone);
+        if rows == 0 {
+            0
+        } else {
+            rows - title_h(zone)
+        }
+    };
+    let titled = |out: &mut Vec<(AlignRow, String)>, zone: AlignZone| {
+        if rows_of(zone) > 0 {
+            if let Some(text) = zone_title(zone, inner_h) {
+                out.push((AlignRow::Title, text));
+            }
+        }
+    };
 
-    let mut out: Vec<(AlignRow, String)> = verdict
-        .into_iter()
-        .take(rows_of(AlignZone::Verdict))
-        .collect();
-    for text in strip_lines(
-        app,
-        inner_w,
-        rows_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra),
-    ) {
+    let mut out: Vec<(AlignRow, String)> = Vec::new();
+    titled(&mut out, AlignZone::Verdict);
+    out.extend(verdict.into_iter().take(body_of(AlignZone::Verdict)));
+    let strip_rows = body_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra);
+    if strip_rows > 0 {
+        titled(&mut out, AlignZone::Strip);
+    }
+    for text in strip_lines(app, inner_w, strip_rows) {
         out.push((AlignRow::Strip, text));
     }
+    titled(&mut out, AlignZone::Context);
     out.extend(
         context
             .into_iter()
-            .take(rows_of(AlignZone::Context))
+            .take(body_of(AlignZone::Context))
             .map(|text| (AlignRow::Context, text)),
     );
-    if rows_of(AlignZone::Gauge) > 0 {
+    if body_of(AlignZone::Gauge) > 0 {
+        titled(&mut out, AlignZone::Gauge);
         out.push((AlignRow::Gauge, gauge));
     }
     out.extend(
         reads
             .into_iter()
-            .take(rows_of(AlignZone::Reads))
+            .take(body_of(AlignZone::Reads))
             .map(|text| (AlignRow::Fact, text)),
     );
-    let ledger_rows = rows_of(AlignZone::Ledger) + rows_of(AlignZone::LedgerRest);
+    let ledger_rows = body_of(AlignZone::Ledger) + rows_of(AlignZone::LedgerRest);
+    if ledger_rows > 0 {
+        titled(&mut out, AlignZone::Ledger);
+    }
     for (i, text) in ledger_table_rows(
         app,
         sig,
@@ -5648,13 +5709,72 @@ mod tests {
         align_face(&view, &app, &sig, inner_w, inner_h)
     }
 
+    /// Every drawn zone names itself and says what it is for, and a zone that
+    /// was dropped takes its title with it: a title over nothing is worse than
+    /// no title, because it promises a block the panel never drew.
+    #[test]
+    fn every_align_zone_has_a_title() {
+        let titles = |face: &[(AlignRow, String)]| -> Vec<String> {
+            face.iter()
+                .filter(|(k, _)| *k == AlignRow::Title)
+                .map(|(_, t)| t.trim().to_string())
+                .collect()
+        };
+
+        let tall = sweep_face(118, 44, 46);
+        let seen = titles(&tall);
+        assert_eq!(
+            seen.len(),
+            super::ALIGN_ZONE_TITLES.len(),
+            "a tall panel draws every zone, so every title: {seen:?}"
+        );
+        for (_, text) in super::ALIGN_ZONE_TITLES {
+            assert_eq!(
+                seen.iter().filter(|t| t.starts_with(text)).count(),
+                1,
+                "`{text}` must be drawn once, saw {seen:?}"
+            );
+        }
+        // A title is a label for the rows under it, so it is never the last
+        // row of the face and never follows another title.
+        for (i, (kind, text)) in tall.iter().enumerate() {
+            if *kind == AlignRow::Title {
+                let next = tall.get(i + 1).map(|(k, _)| *k);
+                assert!(
+                    next.is_some() && next != Some(AlignRow::Title),
+                    "`{text}` names no rows: {tall:?}"
+                );
+            }
+        }
+
+        // The ledger is dropped on a fourteen row body, and its title goes
+        // with it.
+        let short = sweep_face(118, 14, 46);
+        let seen = titles(&short);
+        assert!(
+            !seen.iter().any(|t| t.starts_with("CELLS SEEN")),
+            "the dropped table kept its title: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|t| t.starts_with("VERDICT")),
+            "the verdict is drawn, so it is named: {seen:?}"
+        );
+
+        // Under the threshold the rows go to the readings: the verdict block
+        // is seven rows and none of them is a title.
+        let tight = sweep_face(118, 7, 46);
+        assert_eq!(tight.len(), 7, "{tight:?}");
+        assert!(titles(&tight).is_empty(), "{tight:?}");
+    }
+
     #[test]
     fn the_align_face_keeps_the_verdict_rows_and_adds_the_delta() {
         let face = sweep_face(118, 32, 46);
-        let kinds: Vec<AlignRow> = face.iter().take(7).map(|(k, _)| *k).collect();
+        let kinds: Vec<AlignRow> = face.iter().take(8).map(|(k, _)| *k).collect();
         assert_eq!(
             kinds,
             vec![
+                AlignRow::Title,
                 AlignRow::Blank,
                 AlignRow::State,
                 AlignRow::Rule,
@@ -5663,29 +5783,29 @@ mod tests {
                 AlignRow::Fact,
                 AlignRow::Fact,
             ],
-            "the verdict block is seven rows: {face:?}"
+            "the verdict block is seven rows under its title: {face:?}"
         );
         let text: Vec<&str> = face.iter().map(|(_, t)| t.as_str()).collect();
         assert!(
-            text[4].contains("before it") && text[4].contains("dB"),
+            text[5].contains("before it") && text[5].contains("dB"),
             "the delta row names the window before this one: {}",
-            text[4]
+            text[5]
         );
         assert!(
-            text[4].contains('+') || text[4].contains('-'),
+            text[5].contains('+') || text[5].contains('-'),
             "the move carries its sign: {}",
-            text[4]
+            text[5]
         );
         assert!(
-            text[6].contains("holding"),
+            text[7].contains("holding"),
             "the hold time sits under the state: {}",
-            text[6]
+            text[7]
         );
         let state = text
             .iter()
             .position(|t| t.contains("DEGRADING"))
             .expect("the state row");
-        assert!(state < 6, "the state row leads the block: {face:?}");
+        assert!(state < 7, "the state row leads the block: {face:?}");
     }
 
     #[test]
@@ -5700,12 +5820,18 @@ mod tests {
             out
         };
 
-        // Seven rows is the verdict block exactly: nothing else is drawn.
+        // Seven rows is the verdict block exactly: nothing else is drawn, and
+        // no title either, because a title over the only block on the panel
+        // costs a row of the verdict it names.
         let tight = sweep_face(118, 7, 46);
         assert_eq!(tight.len(), 7, "{tight:?}");
         assert!(
             !kinds(&tight).contains(&AlignRow::Strip),
             "the strip is dropped whole: {tight:?}"
+        );
+        assert!(
+            !kinds(&tight).contains(&AlignRow::Title),
+            "a panel this short spends no row on a title: {tight:?}"
         );
 
         // The eighth row goes to the strip, before any fact row.
@@ -5723,6 +5849,7 @@ mod tests {
         assert_eq!(
             kinds(&full),
             vec![
+                AlignRow::Title,
                 AlignRow::Blank,
                 AlignRow::State,
                 AlignRow::Rule,
@@ -5742,8 +5869,9 @@ mod tests {
     #[test]
     fn the_align_tab_matches_the_reference_rows() {
         // The panel takes the whole test area, so its top border is row 0 and
-        // the body starts at row 1. The verdict block is the first seven rows
-        // in both branches, and the strip is the row under it.
+        // the body starts at row 1. The verdict zone leads with its own title,
+        // then its seven rows, and the strip zone follows with its title above
+        // the ink.
         let inner = |r: &String| -> String {
             let text: String = r
                 .chars()
@@ -5754,8 +5882,9 @@ mod tests {
         };
 
         let rows = sweep_lines(120, 34, 35);
-        let body: Vec<String> = rows[1..8].iter().map(inner).collect();
+        let body: Vec<String> = rows[1..9].iter().map(inner).collect();
         let expected = [
+            "VERDICT · what to do now",
             "",
             "-  HOLD HERE             12.0 dB",
             "──────────────           ────────",
@@ -5767,21 +5896,30 @@ mod tests {
         for (i, want) in expected.iter().enumerate() {
             assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
         }
-        // The strip block follows the verdict block, and its bottom row is the
-        // one that names both ends of the window.
+        // The strip block follows the verdict block under its own title, and
+        // its bottom row is the one that names both ends of the window: one
+        // border row, one verdict title, seven verdict rows and one strip
+        // title sit above the ink.
         let strip_rows = super::strip_block_rows(32);
         assert_eq!(strip_rows, 3, "a 34 row terminal buys three strip rows");
+        assert_eq!(
+            inner(&rows[9]),
+            "LAST 30 s · SINR",
+            "the strip wears its title: {}",
+            rows[9]
+        );
         assert!(
-            inner(&rows[7 + strip_rows]).starts_with("30 s"),
+            inner(&rows[9 + strip_rows]).starts_with("30 s"),
             "the labelled row is the last of the block: {}",
-            rows[7 + strip_rows]
+            rows[9 + strip_rows]
         );
 
         // A window with nothing to compare against keeps its own two rows and
         // leaves the hold time blank, because no state has held yet.
         let partial = sweep_lines(120, 34, 3);
-        let body: Vec<String> = partial[1..8].iter().map(inner).collect();
+        let body: Vec<String> = partial[1..9].iter().map(inner).collect();
         let expected = [
+            "VERDICT · what to do now",
             "",
             "·  NOT COMPARABLE YET    2.0 dB now",
             "──────────────           ────────",
