@@ -884,25 +884,44 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
     let inner = h.saturating_sub(2) as usize;
     let visible = inner.saturating_sub(2);
     let selected = app.events_back;
+    // The box is where a long entry is read, so this is the one place that must
+    // not clip: the marker and the stamp take nine cells, the rest is the
+    // message, and the selected entry may spend up to three rows on it. The
+    // window is counted in rendered rows, not in entries, or a wrap would push
+    // the footer off the bottom edge.
+    let msg_w = (w as usize).saturating_sub(2).saturating_sub(9);
     let mut lines: Vec<Line> = Vec::new();
-    for (i, entry) in app
-        .event_log
-        .iter()
-        .skip(selected)
-        .take(visible)
-        .enumerate()
-    {
+    let mut left = visible;
+    let mut first = true;
+    for entry in app.event_log.iter().skip(selected) {
+        if left == 0 {
+            break;
+        }
         let colour = match entry.level {
             crate::app::LogLevel::Error => t.danger,
             crate::app::LogLevel::Warn => t.warn,
             crate::app::LogLevel::Info => t.fg,
         };
-        let marker = if i == 0 { "›" } else { " " };
-        lines.push(Line::from(vec![
-            Span::styled(marker, Style::default().fg(t.accent)),
-            Span::styled(format!(" {:>5}s ", entry.at), Style::default().fg(t.dim)),
-            Span::styled(entry.msg.clone(), Style::default().fg(colour)),
-        ]));
+        let rows = if first { left.min(3) } else { 1 };
+        for (row, part) in crate::ui::tabs::wrap_to_cells(&entry.msg, msg_w, rows)
+            .into_iter()
+            .enumerate()
+        {
+            // The cursor stays on the first row of the entry it selects.
+            let marker = if first && row == 0 { "›" } else { " " };
+            let stamp = if row == 0 {
+                format!(" {:>5}s ", entry.at)
+            } else {
+                " ".repeat(8)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, Style::default().fg(t.accent)),
+                Span::styled(stamp, Style::default().fg(t.dim)),
+                Span::styled(part, Style::default().fg(colour)),
+            ]));
+            left -= 1;
+        }
+        first = false;
     }
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -1469,6 +1488,54 @@ mod tests {
             );
         }
         assert!(text.contains("events"), "the feed did not render:\n{text}");
+    }
+
+    /// The feed is the detail view of the log: every other panel may cut a row,
+    /// this one wrapped nothing and clipped at the box border with no ellipsis
+    /// at all, so the tail of a refusal was lost in silence.
+    #[test]
+    fn the_feed_wraps_a_long_entry_instead_of_clipping_it() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock rejected while the session \
+             was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 100, 30);
+        assert!(
+            text.contains("authenticating"),
+            "the box clipped the tail\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| l.contains("write refused") || l.contains("authenticating"))
+            .count();
+        assert!(rows >= 2, "the entry takes the rows it needs\n{text}");
+    }
+
+    /// The window is counted in rendered rows, not in entries: a wrap that
+    /// forgot that pushed the footer and its keys off the bottom edge.
+    #[test]
+    fn the_feed_keeps_its_footer_when_an_entry_wraps() {
+        let mut app = fixture_app();
+        app.events_open = true;
+        for i in 0..12 {
+            app.log(
+                crate::app::LogLevel::Warn,
+                format!(
+                    "entry {i}: a verdict far wider than the feed box will ever \
+                     be, so every row of it has to be accounted for"
+                ),
+            );
+        }
+        let text = render_to_string(&app, 100, 30);
+        assert!(text.contains("i close"), "the footer lost its keys\n{text}");
+        assert!(
+            text.contains("› "),
+            "the cursor sits on the first row of the selected entry\n{text}"
+        );
     }
 
     #[test]
