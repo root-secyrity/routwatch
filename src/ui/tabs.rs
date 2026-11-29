@@ -114,28 +114,34 @@ enum AlignRow {
 
 /// The zones of the face, in the order they earn the panel's free rows: the
 /// verdict block is what the tab exists for, the strip earns its first row
-/// before any fact, the context readings come next, and the gauge draws the
-/// same move the delta row names. A zone that does not fit is dropped whole
-/// rather than clipped, so the order is the contract a short panel is read
-/// against.
+/// before any fact, the context readings come next, the gauge draws the same
+/// move the delta row names, and the strip spends what is left on vertical
+/// resolution. A zone that does not fit is dropped whole rather than clipped,
+/// so the order is the contract a short panel is read against.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AlignZone {
     Verdict,
     Strip,
     Context,
     Gauge,
+    StripExtra,
 }
 
-const ALIGN_ZONE_ORDER: [AlignZone; 4] = [
+const ALIGN_ZONE_ORDER: [AlignZone; 5] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Context,
     AlignZone::Gauge,
+    AlignZone::StripExtra,
 ];
 
 /// How many cells the hold band axis draws. An odd span puts zero on the middle
 /// cell exactly, so a move of nothing cannot read as a move to one side.
 const GAUGE_SPAN: usize = 21;
+
+/// The tallest the strip may grow. Past four rows the extra resolution says
+/// less than the room it takes from the facts under it.
+const ALIGN_STRIP_ROWS_MAX: usize = 4;
 
 /// The alignment tab: one state, its number, the session peak, the last half
 /// minute as a strip, and the readings that constrain it. Everything here is
@@ -298,6 +304,7 @@ fn align_face(
             AlignZone::Strip => 1,
             AlignZone::Context => context.len(),
             AlignZone::Gauge => 1,
+            AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
         };
         if want <= free {
             granted[slot] = want;
@@ -317,7 +324,11 @@ fn align_face(
         .into_iter()
         .take(rows_of(AlignZone::Verdict))
         .collect();
-    for text in strip_lines(app, inner_w, rows_of(AlignZone::Strip)) {
+    for text in strip_lines(
+        app,
+        inner_w,
+        rows_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra),
+    ) {
         out.push((AlignRow::Strip, text));
     }
     out.extend(
@@ -374,18 +385,42 @@ fn hold_band_row(view: &AlignView, inner_w: usize) -> String {
 }
 
 /// The strip rows: the last half minute as ink, with both of its ends named in
-/// the row it is drawn on. The left end is the start of the window, the right
-/// end is the newest read, and the shape between them is the half minute.
+/// the bottom row. The left end is the start of the window, the right end is
+/// the newest read, and the shape between them is the half minute. The rows
+/// above the bottom one are the same window at a finer vertical resolution, so
+/// they carry ink and no labels.
 fn strip_lines(app: &App, inner_w: usize, rows: usize) -> Vec<String> {
     if rows == 0 {
         return Vec::new();
     }
     let strip_w = inner_w.saturating_sub(11);
     let slots = align_strip(app, strip_w);
-    vec![format!(
-        "{ALIGN_STRIP_SECS} s {} ┤ now",
-        align_bars(&slots, strip_w)
-    )]
+    let mut out = Vec::with_capacity(rows);
+    for row in 0..rows {
+        // The bottom row is the window's floor, so the bands are counted up
+        // from the last row of the block.
+        let band = rows - 1 - row;
+        let ink = align_bars(&slots, strip_w, rows, band);
+        if band == 0 {
+            out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
+        } else {
+            out.push(format!("     {ink}"));
+        }
+    }
+    out
+}
+
+/// How many rows the strip draws at this inner height. A taller panel buys the
+/// strip vertical resolution rather than blank space under it, and the ladder
+/// is a table so no size is left to a reader's guess: one row on a short
+/// panel, then one more row per eight rows of height up to the maximum.
+fn strip_block_rows(inner_h: usize) -> usize {
+    match inner_h {
+        0..=21 => 1,
+        22..=29 => 2,
+        30..=37 => 3,
+        _ => ALIGN_STRIP_ROWS_MAX,
+    }
 }
 
 /// The context readings, as many rows as the width needs: one line where the
@@ -557,19 +592,27 @@ fn footer_groups(sig: &crate::model::Signal) -> String {
     format!("  {rsrp}   {rsrq}   {tm} · CQI {}", cqi_label(sig.cqi))
 }
 
-/// The last half minute as eight levels of block: the strip's own slots, two to
-/// a column, paired by the higher of the two so a peak is not lost between
-/// columns. The scale is the range inside the window, not the whole SINR domain,
-/// because this row asks about shape: a move from 2 to 12 dB is drawn as a climb
-/// rather than as two levels near the floor. A window whose readings span less
-/// than a fifth of a decibel is drawn flat, so the rounding of one reading
-/// cannot become a mountain. The Align strip does not follow the global
-/// graph_style setting, and docs/limits.md says so.
-fn align_bars(slots: &std::collections::VecDeque<f64>, width: usize) -> String {
+/// The last half minute as blocks: the strip's own slots, two to a column,
+/// paired by the higher of the two so a peak is not lost between columns. The
+/// scale is the range inside the window, not the whole SINR domain, because the
+/// strip asks about shape: a move from 2 to 12 dB is drawn as a climb rather
+/// than as two levels near the floor. A window whose readings span less than a
+/// fifth of a decibel is drawn flat, so the rounding of one reading cannot
+/// become a mountain. A strip of several rows is one bar chart that tall: the
+/// slots do not change and the resolution becomes eight levels per row, with
+/// `band` counted from the bottom row. The Align strip does not follow the
+/// global graph_style setting, and docs/limits.md says so.
+fn align_bars(
+    slots: &std::collections::VecDeque<f64>,
+    width: usize,
+    rows: usize,
+    band: usize,
+) -> String {
     const GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    if width == 0 {
+    if width == 0 || rows == 0 {
         return String::new();
     }
+    let levels = rows * GLYPHS.len();
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for v in slots.iter().filter(|v| !v.is_nan()) {
@@ -578,6 +621,7 @@ fn align_bars(slots: &std::collections::VecDeque<f64>, width: usize) -> String {
     }
     let flat = !lo.is_finite() || hi - lo < 0.2;
     let span = (hi - lo).max(f64::EPSILON);
+    let floor = band * GLYPHS.len();
     let mut out = String::with_capacity(width);
     for col in 0..width {
         let a = slots.get(col * 2).copied().unwrap_or(f64::NAN);
@@ -593,11 +637,18 @@ fn align_bars(slots: &std::collections::VecDeque<f64>, width: usize) -> String {
             continue;
         }
         let level = if flat {
-            3
+            levels / 2 - 1
         } else {
-            (((v - lo) / span) * 7.0).round().clamp(0.0, 7.0) as usize
+            (((v - lo) / span) * (levels - 1) as f64)
+                .round()
+                .clamp(0.0, (levels - 1) as f64) as usize
         };
-        out.push(GLYPHS[level]);
+        if level < floor {
+            // The bar stops below this row, so the row is air.
+            out.push(' ');
+        } else {
+            out.push(GLYPHS[(level - floor).min(GLYPHS.len() - 1)]);
+        }
     }
     out
 }
@@ -4799,6 +4850,54 @@ mod tests {
     /// The block the Align strip draws with, low level first.
     const BAR_GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
+    /// The strip block as its own rows, bottom row last: the labelled row and
+    /// the rows of finer resolution above it.
+    fn strip_block(rows: &[String]) -> Vec<String> {
+        let at = rows
+            .iter()
+            .position(|r| r.contains("\u{2524} now"))
+            .expect("the labelled strip row");
+        let mut block: Vec<String> = Vec::new();
+        for row in rows[..=at].iter().rev() {
+            let ink: String = row.chars().skip(1).collect();
+            if block.is_empty()
+                || ink
+                    .trim_start()
+                    .starts_with(|c: char| BAR_GLYPHS.contains(&c))
+            {
+                block.push(row.clone());
+            } else {
+                break;
+            }
+        }
+        block.reverse();
+        block
+    }
+
+    /// How tall each column of a strip block stands, in levels, counted from
+    /// the bottom row: eight levels per row of the block.
+    fn column_heights(block: &[String]) -> Vec<usize> {
+        let width = block
+            .iter()
+            .map(|r| r.chars().count())
+            .min()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for col in 0..width {
+            let mut total = 0usize;
+            for (up, row) in block.iter().rev().enumerate() {
+                let c = row.chars().nth(col).unwrap_or(' ');
+                if let Some(level) = BAR_GLYPHS.iter().position(|g| *g == c) {
+                    total = up * 8 + level + 1;
+                }
+            }
+            if total > 0 {
+                out.push(total);
+            }
+        }
+        out
+    }
+
     fn bars_in(rows: &[String]) -> &String {
         rows.iter()
             .find(|r| r.contains("┤ now"))
@@ -5054,10 +5153,14 @@ mod tests {
         for (i, want) in expected.iter().enumerate() {
             assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
         }
+        // The strip block follows the verdict block, and its bottom row is the
+        // one that names both ends of the window.
+        let strip_rows = super::strip_block_rows(32);
+        assert_eq!(strip_rows, 3, "a 34 row terminal buys three strip rows");
         assert!(
-            inner(&rows[8]).starts_with("30 s"),
-            "the strip is the row under the block: {}",
-            rows[8]
+            inner(&rows[7 + strip_rows]).starts_with("30 s"),
+            "the labelled row is the last of the block: {}",
+            rows[7 + strip_rows]
         );
 
         // A window with nothing to compare against keeps its own two rows and
@@ -5136,33 +5239,89 @@ mod tests {
     #[test]
     fn the_strip_draws_eight_levels_of_blocks() {
         let rows = sweep_lines(120, 34, 46);
-        let strip = bars_in(&rows);
-        assert!(
-            !braille_ink(strip),
-            "no braille in the align strip: {strip}"
-        );
-        let mut seen: Vec<char> = Vec::new();
-        for c in strip.chars() {
-            if BAR_GLYPHS.contains(&c) && !seen.contains(&c) {
-                seen.push(c);
+        let block = strip_block(&rows);
+        assert_eq!(block.len(), 3, "a 34 row terminal buys three strip rows");
+        for row in &block {
+            assert!(!braille_ink(row), "no braille in the align strip: {row}");
+        }
+
+        // The block is one bar chart as tall as the rows it was granted, so a
+        // column's height is read across the block: eight levels per row.
+        let heights = column_heights(&block);
+        let mut seen: Vec<usize> = Vec::new();
+        for h in &heights {
+            if !seen.contains(h) {
+                seen.push(*h);
             }
         }
         assert!(
             seen.len() >= 4,
-            "the sweep draws at least four levels, saw {seen:?}: {strip}"
+            "the sweep draws at least four heights, saw {seen:?}"
         );
+        assert!(
+            seen.iter().any(|h| *h > 8),
+            "the extra rows are used, so a column stands above one row: {seen:?}"
+        );
+        assert!(
+            *heights.iter().max().expect("ink") <= block.len() * 8,
+            "no column stands taller than the block: {heights:?}"
+        );
+
         // Height is the shape: the first third of the falling sweep stands
         // above its last third.
-        let bars: Vec<char> = strip.chars().filter(|c| BAR_GLYPHS.contains(c)).collect();
-        let level = |c: char| BAR_GLYPHS.iter().position(|g| *g == c).unwrap_or(0);
-        let head = bars.iter().take(bars.len() / 3).map(|c| level(*c)).max();
-        let tail = bars
-            .iter()
-            .rev()
-            .take(bars.len() / 3)
-            .map(|c| level(*c))
-            .max();
-        assert!(head > tail, "falling from {head:?} to {tail:?}: {strip}");
+        let head = heights.iter().take(heights.len() / 3).max();
+        let tail = heights.iter().rev().take(heights.len() / 3).max();
+        assert!(head > tail, "falling from {head:?} to {tail:?}");
+    }
+
+    #[test]
+    fn the_strip_grows_with_the_panel_and_stays_blocks() {
+        // The ladder is a table, and each step buys one more row of vertical
+        // resolution for the same half minute.
+        assert_eq!(super::strip_block_rows(19), 1);
+        assert_eq!(super::strip_block_rows(21), 1);
+        assert_eq!(super::strip_block_rows(22), 2);
+        assert_eq!(super::strip_block_rows(29), 2);
+        assert_eq!(super::strip_block_rows(30), 3);
+        assert_eq!(super::strip_block_rows(37), 3);
+        assert_eq!(super::strip_block_rows(38), super::ALIGN_STRIP_ROWS_MAX);
+        assert_eq!(super::strip_block_rows(400), super::ALIGN_STRIP_ROWS_MAX);
+
+        let tall = sweep_lines(120, 46, 46);
+        let block = strip_block(&tall);
+        assert_eq!(block.len(), super::ALIGN_STRIP_ROWS_MAX, "{block:?}");
+        for row in &block {
+            assert!(!braille_ink(row), "no braille in the align strip: {row}");
+        }
+        // The window does not change with the height: the strip keeps the same
+        // number of columns and only its levels multiply.
+        let short = sweep_lines(120, 24, 46);
+        let one = strip_block(&short);
+        assert_eq!(one.len(), 2, "{one:?}");
+        assert_eq!(
+            column_heights(&one).len(),
+            column_heights(&block).len(),
+            "the same slots at both heights"
+        );
+        assert!(
+            *column_heights(&block).iter().max().expect("ink")
+                > *column_heights(&one).iter().max().expect("ink"),
+            "the taller block reads in finer levels"
+        );
+    }
+
+    #[test]
+    fn the_strip_is_one_row_on_a_short_panel() {
+        let rows = sweep_lines(120, 16, 46);
+        let block = strip_block(&rows);
+        assert_eq!(block.len(), 1, "{block:?}");
+        assert!(block[0].contains("30 s "), "{}", block[0]);
+        assert!(block[0].contains("┤ now"), "{}", block[0]);
+        let heights = column_heights(&block);
+        assert!(
+            *heights.iter().max().expect("ink") <= 8,
+            "one row is eight levels: {heights:?}"
+        );
     }
 
     #[test]

@@ -581,9 +581,12 @@ why each one is stated instead of hidden.
   needs instead of inventing a direction. The peak is the best rolling 15 s average of the
   current serving cell, not a record, and a PCI change clears it and says so on screen.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
-  30 s are drawn as eight levels of block glyphs, one glyph per two time slots of that
+  30 s are drawn as block glyphs, one glyph per two time slots of that
   window and the higher read of the two, with a read holding its slots until the next one
-  arrives. The scale is the smallest and largest read inside the window
+  arrives. The strip's height follows the panel, up to four rows, and the rows are one
+  bar chart that tall: eight levels per row on the same slots and the same window, so a
+  taller panel buys vertical resolution and never a second slice of time. The scale is the
+  smallest and largest read inside the window
   rather than a dB domain. A one dB ramp and a ten dB ramp therefore draw the same height,
   so the strip reads as a shape and the number beside it is what carries the dB unit and
   the wording what carries the 3.6 dB band. A window whose readings move less than 0.2 dB
