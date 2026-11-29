@@ -414,11 +414,25 @@ fn cell_line(sig: &crate::model::Signal, sample_pci: Option<u32>) -> String {
     )
 }
 
-/// The last half minute as the strip's own resolution: a braille cell holds two
-/// samples side by side, so the window is split into twice the columns the panel
-/// has. A read holds its column until the next one arrives, the same rule the
-/// plots use, and the columns before the oldest read stay NaN: a gap is not a
-/// reading at the floor.
+/// The glyph the floor row draws where no read reached the window. Air above a
+/// bar is blank, so a blank floor cell would read as a value below the row's
+/// own scale: a read that never arrived is said in a mark of its own.
+const ALIGN_GAP_GLYPH: char = '·';
+
+/// How long a read may be carried forward before the strip calls it missing.
+/// It is derived from the poll interval the session is running at, never
+/// written by hand: three polls with nothing in them is an outage, and the
+/// floor of two seconds is the same floor the stall notice uses, so a fast
+/// refresh cannot turn one late answer into a gap.
+fn align_held_max_ms(app: &App) -> u64 {
+    app.refresh_ms.max(2_000) * 3
+}
+
+/// The last half minute at the strip's own resolution: a column holds two slots
+/// side by side, so the window is split into twice the columns the panel has. A
+/// read holds its column until the next one arrives or until it is older than
+/// the session's maximum hold, and the columns before the oldest read stay NaN:
+/// a gap is not a reading at the floor.
 fn align_strip(app: &App, cols: usize) -> std::collections::VecDeque<f64> {
     use crate::ui::chart::slot_of;
     let slots = cols * 2;
@@ -446,12 +460,21 @@ fn align_strip(app: &App, cols: usize) -> std::collections::VecDeque<f64> {
             landed[slot] = s.sinr_db;
         }
     }
+    // A read is carried forward so the window reads as a line and not as a
+    // row of dots, but only while it is still the modem's last word: past
+    // that the strip says nothing rather than repeating a stale value.
+    let slot_ms = (window_ms / slots as u64).max(1);
+    let max_slots = (align_held_max_ms(app) / slot_ms) as usize;
     let mut held = f64::NAN;
+    let mut age = 0usize;
     for (slot, value) in landed.iter().enumerate() {
-        if !value.is_nan() {
+        if value.is_nan() {
+            age += 1;
+        } else {
             held = *value;
+            age = 0;
         }
-        out[slot] = held;
+        out[slot] = if age > max_slots { f64::NAN } else { held };
     }
     out
 }
@@ -1168,7 +1191,9 @@ fn align_bars(
             (false, false) => a.max(b),
         };
         if v.is_nan() {
-            out.push(' ');
+            // The floor row carries the whole window, so it is the row that
+            // says a read is missing; the rows above it are air.
+            out.push(if band == 0 { ALIGN_GAP_GLYPH } else { ' ' });
             continue;
         }
         let level = if flat {
@@ -5342,6 +5367,10 @@ mod tests {
     }
 
     const SWEEP: &str = include_str!("../../fixtures/align-sweep.csv");
+    /// A window with a twelve second outage in the middle of it: the reads
+    /// stop at 20 s and come back at 32 s, so the strip has to say that the
+    /// modem answered nothing in between.
+    const GAP: &str = include_str!("../../fixtures/align-gap.csv");
 
     /// The same frame as sweep_screen, one entry per terminal row, for tests
     /// that read a row rather than search the whole frame.
@@ -6426,6 +6455,57 @@ mod tests {
         assert!(
             tail.trim_end_matches('│').trim().is_empty(),
             "the newest read is the strip's right end: {strip}"
+        );
+    }
+
+    #[test]
+    fn the_strip_says_when_a_read_is_missing() {
+        // An outage is not a reading: a column with no read behind it carries
+        // the gap mark, and the strip stops repeating the last value once it
+        // is older than the session's maximum hold.
+        let mut all = crate::align::sweep_from_csv(GAP).expect("the fixture parses");
+        all.truncate(64);
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.set_align_samples(all);
+        assert_eq!(super::align_held_max_ms(&app), 6_000, "three polls of 2 s");
+        let rows = panel_rows(150, 44, |f, a| align_body(f, a, &app))
+            .iter()
+            .map(String::from)
+            .collect::<Vec<String>>();
+        let block = strip_block(&rows);
+        let floor = block.last().expect("the floor row").clone();
+        let gaps = floor
+            .chars()
+            .filter(|c| *c == super::ALIGN_GAP_GLYPH)
+            .count();
+        assert!(gaps >= 3, "the outage is marked on the floor row: {floor}");
+        // The mark sits inside the window, not at its end: reads came back.
+        let last_gap = floor
+            .rfind(super::ALIGN_GAP_GLYPH)
+            .expect("the gap on the floor row");
+        let tail = &floor[last_gap + super::ALIGN_GAP_GLYPH.len_utf8()..];
+        assert!(
+            tail.chars().any(|c| BAR_GLYPHS.contains(&c)),
+            "the reads come back after the outage: {floor}"
+        );
+        // A window the modem kept answering carries no mark inside its ink:
+        // a four second step is held forward, not called an outage. The
+        // column before the oldest read may still be marked, because the
+        // window starts before that read arrived.
+        let full = sweep_lines(150, 44, 46);
+        let kept = strip_block(&full);
+        let floor = kept.last().expect("the floor row").clone();
+        let first_ink = floor
+            .chars()
+            .position(|c| BAR_GLYPHS.contains(&c))
+            .expect("the ink on the floor row");
+        assert!(
+            !floor
+                .chars()
+                .skip(first_ink)
+                .any(|c| c == super::ALIGN_GAP_GLYPH),
+            "a four second step is held, not a gap: {floor}"
         );
     }
 
