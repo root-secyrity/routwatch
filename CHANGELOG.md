@@ -2,6 +2,38 @@
 
 Newest first. Each section lists what changed, in the words the release uses.
 
+## 0.10.4
+
+**The Align tab reads as zones with titles, and no log message is cut in half**
+
+- **The Align tab is drawn as titled zones**: the verdict, the hold band, the last 30 s, the
+  radio readings and the cells this machine has seen each carry a title that says what the zone
+  is for, the gauge sits under the verdict number it plots, and from 130 columns up the body
+  splits into two columns instead of leaving most of a tall terminal blank. A title is the first
+  thing dropped when the panel is short.
+- **The strip says what it draws**: it is capped at one column per second of its window, prints
+  two axis numbers with the range in its title, marks a second it had no read with its own glyph
+  instead of carrying the last value forward as ink, names a flat window in words, and says in
+  the title when the poll is slower than a column. `h` flips it between the window scale and the
+  whole SINR range.
+- **No log message is cut in half**: the dashboard events panel and the Bands write log take the
+  body width when the bottom band can afford it, the newest entry wraps inside its own row budget
+  instead of losing its tail, and `Enter` on the event feed opens the selected entry in a box that
+  prints all of it.
+- **The running build names itself**: the header carries the version after the brand from 70
+  columns up, and the help overlay title carries it too.
+- **The README is the page a newcomer needs**: every fact it carried now lives in the file that
+  owns it under `docs/`, the ten frames are redrawn from this tree with a new one for the Align
+  tab, `docs/screenshots/README.md` indexes them, and the four architecture and sequence maps are
+  re-aimed at this tree and name the Align surfaces.
+- **The packaging recipes read their own version**: the `routwatch-git` recipe derives its seed
+  from the manifest beside it, the generated `.SRCINFO` is no longer tracked, and
+  `scripts/publish.sh check` witnesses both recipes and names the tree as it is.
+- **A stand-in router drains a request before it answers**: the CLI suite closed a socket with
+  request bytes still unread, which the kernel turns into a reset, so a session test failed in CI
+  with `read body: io: Peer disconnected` on a machine loaded enough to split the request into two
+  segments.
+
 ## 0.10.3
 
 **`--redact` covers every family the router sends, and the recording survives a torn byte**
