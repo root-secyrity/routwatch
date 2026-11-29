@@ -3897,6 +3897,36 @@ mod tests {
         );
     }
 
+    /// The device log reads the same way the other two do: the newest line is
+    /// the one being read, so it keeps its tail instead of ending at the panel
+    /// border, and the session rows below it stay where they are.
+    #[test]
+    fn the_device_log_wraps_its_newest_line() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Device);
+        app.log(
+            crate::app::LogLevel::Error,
+            "write refused by the router: band lock B1+B3+B7 rejected at the \
+             second attempt because the modem reported error 100006 while the \
+             session was still authenticating"
+                .to_string(),
+        );
+        let text = render_to_string(&app, 120, 36);
+        assert!(
+            text.contains("authenticating"),
+            "the device log cut its newest line\n{text}"
+        );
+        let rows = text
+            .lines()
+            .filter(|l| l.contains("write refused") || l.contains("authenticating"))
+            .count();
+        assert!(rows >= 2, "the newest line takes the rows it needs\n{text}");
+        assert!(
+            text.contains("session live"),
+            "the wrap pushed the session rows out\n{text}"
+        );
+    }
+
     #[test]
     fn bands_presets_show_two_rows_each_and_the_device_note() {
         let mut app = fixture_app();

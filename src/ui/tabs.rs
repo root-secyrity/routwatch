@@ -3644,26 +3644,40 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(t.dim),
         )));
     }
-    for e in app
-        .event_log
-        .iter()
-        .take(log_area.height.saturating_sub(2) as usize)
-    {
+    // The stamp takes eight cells plus the panel's own two, and the rows are
+    // counted as they are drawn: the newest entry may spend up to three on its
+    // tail, every older one keeps a single row, so a long message never pushes
+    // the rest of the session out of the panel.
+    let mut left = log_area.height.saturating_sub(2) as usize;
+    let mut newest = true;
+    for e in app.event_log.iter() {
+        if left == 0 {
+            break;
+        }
         let colour = match e.level {
             crate::app::LogLevel::Info => t.fg,
             crate::app::LogLevel::Warn => t.warn,
             crate::app::LogLevel::Error => t.danger,
         };
-        log_lines.push(Line::from(vec![
-            Span::styled(
-                format!("{:<8}", format!("+{}s", e.at)),
-                Style::default().fg(t.dim),
-            ),
-            Span::styled(
-                truncate(&e.msg, log_area.width.saturating_sub(10) as usize),
-                Style::default().fg(colour),
-            ),
-        ]));
+        let rows = if newest { left.min(3) } else { 1 };
+        newest = false;
+        for (row, part) in wrap_to_cells(&e.msg, log_area.width.saturating_sub(10) as usize, rows)
+            .into_iter()
+            .enumerate()
+        {
+            log_lines.push(Line::from(vec![
+                Span::styled(
+                    if row == 0 {
+                        format!("{:<8}", format!("+{}s", e.at))
+                    } else {
+                        " ".repeat(8)
+                    },
+                    Style::default().fg(t.dim),
+                ),
+                Span::styled(part, Style::default().fg(colour)),
+            ]));
+            left -= 1;
+        }
     }
     f.render_widget(
         Paragraph::new(log_lines).block(panel(format!("EVENTS · {}", app.event_log.len()), t)),
