@@ -251,9 +251,9 @@ why each one is stated instead of hidden.
 - **An unmeasured field stays empty in a saved run**: the loaded ping competes with
   the transfer it is measuring, so the rate it sits beside is a floor, not a
   ceiling. The `SPEED` panel lists that loaded ping next to the ping measured
-  before the transfer started, so the delay the load itself adds is readable
-  beside the rate instead of being left to the reader to infer. A run that spent
-  bytes and then failed is saved with `status: partial`
+  before the transfer started, so the bufferbloat the load itself adds is
+  readable beside the rate instead of being left to the reader to infer. A run
+  that spent bytes and then failed is saved with `status: partial`
   and marked `*` in the panel: the numbers are real, the window is short. A row
   from the CLI has no ping columns (`-`), and no row is written for a run that
   spent nothing. The panel shows ten rows and the file keeps two hundred; at
