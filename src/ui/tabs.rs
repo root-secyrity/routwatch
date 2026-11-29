@@ -598,13 +598,20 @@ fn align_face_of(
         if let Some(text) = zone_title(AlignZone::Strip, inner_h) {
             let slots = align_strip(app, strip_width(inner_w));
             let span = strip_scale(app, &slots);
-            let text = match span {
+            let mut text = match span {
                 Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS => {
                     format!("{text} · flat at {lo:.1} dB")
                 }
                 Some((lo, hi)) => format!("{text} · {lo:.1} → {hi:.1} dB"),
                 None => text,
             };
+            // The note is a luxury of width: a narrow column keeps the scale
+            // and loses the poll, because a clipped title says neither.
+            if let Some(note) = strip_poll_note(app, strip_width(inner_w)) {
+                if text.chars().count() + 3 + note.chars().count() <= inner_w {
+                    text.push_str(&format!(" · {note}"));
+                }
+            }
             out.push((AlignRow::Title, text));
         }
     }
@@ -851,6 +858,25 @@ fn strip_flat_row(
         }
     }
     Some(out)
+}
+
+/// What the title says when the modem answers slower than a column is wide: a
+/// column is a second at the cap, so a slower poll means neighbouring columns
+/// repeat one read. The reader is told rather than left to read repetition as
+/// a steady signal.
+fn strip_poll_note(app: &App, strip_w: usize) -> Option<String> {
+    if strip_w == 0 {
+        return None;
+    }
+    let per_col_ms = (ALIGN_STRIP_SECS * 1000) / strip_w as u64;
+    if app.refresh_ms <= per_col_ms {
+        return None;
+    }
+    Some(format!(
+        "poll {:.1} s · {:.0} s per column",
+        app.refresh_ms as f64 / 1000.0,
+        per_col_ms as f64 / 1000.0
+    ))
 }
 
 /// The time axis under the ink: the start of the window, its middle, and the
@@ -6612,6 +6638,45 @@ mod tests {
             !word.contains("no move over"),
             "the tolerance clause is the first to go: {word}"
         );
+    }
+
+    #[test]
+    fn the_strip_title_names_a_slow_poll() {
+        // A column is a second at the cap, so a two second refresh means every
+        // other column is a repeat. The title says so instead of leaving the
+        // repetition to be read as a steady signal.
+        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        all.truncate(26);
+        let frame = |refresh_ms: u64, w: u16, h: u16| -> Vec<String> {
+            let mut app = fixture_app();
+            app.tab = Tab::Align;
+            app.refresh_ms = refresh_ms;
+            app.set_align_samples(all.clone());
+            panel_rows(w, h, |f, a| align_body(f, a, &app))
+                .iter()
+                .map(String::from)
+                .collect()
+        };
+        let title_of = |rows: &[String]| -> String {
+            rows.iter()
+                .find(|r| r.contains("LAST 30 s"))
+                .expect("the strip title")
+                .clone()
+        };
+        let slow = title_of(&frame(2_000, 150, 44));
+        assert!(
+            slow.contains("poll 2.0 s · 1 s per column"),
+            "a slow poll is named: {slow}"
+        );
+        let fast = title_of(&frame(600, 150, 44));
+        assert!(
+            !fast.contains("poll"),
+            "a poll faster than a column says nothing: {fast}"
+        );
+        // The note is a luxury of width: a narrow column keeps the scale.
+        let tight = title_of(&frame(2_000, 60, 16));
+        assert!(!tight.contains("poll"), "a narrow title drops it: {tight}");
+        assert!(tight.chars().count() <= 60, "no title is clipped: {tight}");
     }
 
     #[test]

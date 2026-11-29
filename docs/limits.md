@@ -652,7 +652,10 @@ why each one is stated instead of hidden.
   range, -10 to 30 dB, which answers the other question, where those reads sit in the
   band the modem can report at all; the notice says which scale is drawn. A block of one
   row has no vertical scale to name, so it keeps the window's two ends in time on the ink
-  row itself and spends no row on an axis.
+  row itself and spends no row on an axis. When the session polls slower than a column is
+  wide, the title says the refresh and the seconds a column stands for, because otherwise
+  the repetition between columns reads as a signal that held steady. The note is added
+  only while the title fits, so a narrow column keeps the scale and loses the poll.
 - **A window with no range is named, not drawn**: reads that span less than
   0.2 dB across the half minute have no shape, and a bar at half the block's
   height would claim a level the reads never reached, so the strip prints the
