@@ -599,6 +599,9 @@ fn align_face_of(
             let slots = align_strip(app, strip_width(inner_w));
             let span = strip_scale(app, &slots);
             let text = match span {
+                Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS => {
+                    format!("{text} · flat at {lo:.1} dB")
+                }
                 Some((lo, hi)) => format!("{text} · {lo:.1} → {hi:.1} dB"),
                 None => text,
             };
@@ -711,6 +714,30 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
     let strip_w = strip_width(inner_w);
     let slots = align_strip(app, strip_w);
     let span = strip_scale(app, &slots);
+    // A window with no range to draw is said in words: a bar at half the
+    // block's height would read as a level the reads never reached. The row
+    // still carries the window's right end, so the strip is anchored in time
+    // whether or not it has a shape.
+    let tail = " ┤ now";
+    let flat_budget = if axis && rows >= 2 {
+        inner_w
+    } else {
+        inner_w.saturating_sub(tail.chars().count())
+    };
+    if let Some(word) = strip_flat_row(&slots, span, flat_budget) {
+        if axis && rows >= 2 {
+            return vec![
+                word,
+                format!(
+                    "{:>width$} └{} ┤ now",
+                    "",
+                    strip_marks(strip_w),
+                    width = ALIGN_STRIP_LABEL_W - 2
+                ),
+            ];
+        }
+        return vec![format!("{word}{tail}")];
+    }
     // One ink row has no vertical scale to name, so it names its two ends in
     // time on the row itself, which is all a short panel has room for.
     if rows == 1 || !axis {
@@ -790,6 +817,42 @@ fn strip_span(slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
     lo.is_finite().then_some((lo, hi))
 }
 
+/// The word a window with no range is drawn as, instead of a bar at half the
+/// block's height. A window whose reads span less than a fifth of a decibel
+/// has no shape to show: the number is the fact, and the slots the modem never
+/// answered are named in the same row so they are not lost with the ink.
+fn strip_flat_row(
+    slots: &std::collections::VecDeque<f64>,
+    span: Option<(f64, f64)>,
+    budget: usize,
+) -> Option<String> {
+    let (lo, hi) = span?;
+    if hi - lo >= ALIGN_FLAT_EPS {
+        return None;
+    }
+    // The value is the whole fact, so it is never dropped; the clauses after
+    // it are added while the row fits, the outage before the tolerance,
+    // because a reader needs to know what was not measured first.
+    let mut out = format!("  flat at {lo:.1} dB");
+    let missing = slots.iter().filter(|v| v.is_nan()).count();
+    let secs = if slots.is_empty() {
+        0
+    } else {
+        missing * ALIGN_STRIP_SECS as usize / slots.len()
+    };
+    let mut clauses = Vec::new();
+    if secs > 0 {
+        clauses.push(format!(" · {secs} s with no read"));
+    }
+    clauses.push(format!(" · no move over {ALIGN_FLAT_EPS:.1} dB"));
+    for clause in clauses {
+        if out.chars().count() + clause.chars().count() <= budget {
+            out.push_str(&clause);
+        }
+    }
+    Some(out)
+}
+
 /// The time axis under the ink: the start of the window, its middle, and the
 /// newest read at the right end, so a column can be read as a moment.
 fn strip_marks(strip_w: usize) -> String {
@@ -817,6 +880,11 @@ fn strip_axis_h(inner_h: usize) -> usize {
 /// the same value held forward: measured at 150 columns, the old width gave a
 /// column 219 ms and over eight in ten of them were repetition.
 const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
+
+/// The range below which a window is called flat rather than drawn. A fifth of
+/// a decibel is under the rounding of one reading, so a span this small is
+/// noise and a shape drawn from it would be invented.
+const ALIGN_FLAT_EPS: f64 = 0.2;
 
 /// The cells the labels take around the ink: the window length before it and
 /// the mark that names the newest read after it.
@@ -1187,7 +1255,7 @@ fn align_bars(
     // The scale is the caller's: the same two numbers the block prints at its
     // ends, so a bar's height and the label beside it cannot disagree.
     let (lo, hi) = scale.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
-    let flat = !lo.is_finite() || hi - lo < 0.2;
+    let flat = !lo.is_finite() || hi - lo < ALIGN_FLAT_EPS;
     let span = (hi - lo).max(f64::EPSILON);
     let floor = band * GLYPHS.len();
     let mut out = String::with_capacity(width);
@@ -6245,17 +6313,41 @@ mod tests {
         assert_eq!(strip_rows, 3, "a 34 row terminal buys three strip rows");
         let title = inner(&rows[12]);
         assert!(
-            title.starts_with("LAST 30 s · SINR · ") && title.ends_with(" dB"),
+            title.starts_with("LAST 30 s · SINR · ") && title.contains(" dB"),
             "the strip wears its title and the scale it is drawn against: {title}"
         );
-        // The top row of the block carries the high read, and the row under
-        // the block is the time axis.
+        // This read sits on the plateau, so the window has no range: the title
+        // and the row under it say so in words instead of drawing a shape, and
+        // the time axis still closes the block.
         assert!(
-            inner(&rows[13]).contains(" dB ┤"),
-            "the block opens with its scale: {}",
+            title.contains("flat at 12.0 dB"),
+            "a plateau is named, not drawn: {title}"
+        );
+        assert!(
+            inner(&rows[13]).starts_with("flat at 12.0 dB"),
+            "the flat window is a word row: {}",
             rows[13]
         );
-        let axis = inner(&rows[13 + strip_rows]);
+        let axis = inner(&rows[14]);
+        assert!(
+            axis.contains("└30 s") && axis.ends_with("┤ now"),
+            "the time axis closes the flat block: {axis}"
+        );
+
+        // A read inside the ramp has a range, so the same rows are the block:
+        // its top row carries the high read and the axis closes it.
+        let ramp = sweep_lines(120, 34, 26);
+        let title = inner(&ramp[12]);
+        assert!(
+            title.starts_with("LAST 30 s · SINR · ") && title.contains(" → "),
+            "a moving window names both of its ends: {title}"
+        );
+        assert!(
+            inner(&ramp[13]).contains(" dB ┤"),
+            "the block opens with its scale: {}",
+            ramp[13]
+        );
+        let axis = inner(&ramp[13 + strip_rows]);
         assert!(
             axis.contains("└30 s") && axis.ends_with("┤ now"),
             "the time axis closes the block: {axis}"
@@ -6465,6 +6557,60 @@ mod tests {
         assert!(
             tail.trim_end_matches('│').trim().is_empty(),
             "the newest read is the strip's right end: {strip}"
+        );
+    }
+
+    #[test]
+    fn the_strip_names_a_flat_window() {
+        // The plateau: every read inside the window is 12.0 dB, so there is no
+        // shape to draw and a bar at half the block's height would claim a
+        // level the reads never reached. The window is named instead.
+        let rows = sweep_lines(150, 44, 35);
+        let word = rows
+            .iter()
+            .find(|r| r.contains("flat at 12.0 dB") && !r.contains("LAST 30 s"))
+            .expect("the flat row");
+        assert!(
+            !word.chars().any(|c| BAR_GLYPHS.contains(&c)),
+            "a flat window draws no bar: {word}"
+        );
+        assert!(
+            strip_block(&rows).is_empty(),
+            "there is no block to read on a flat window: {}",
+            rows.join("\n")
+        );
+        let title = rows
+            .iter()
+            .find(|r| r.contains("LAST 30 s"))
+            .expect("the strip title");
+        assert!(
+            title.contains("flat at 12.0 dB") && !title.contains('→'),
+            "the title says flat rather than a range between equals: {title}"
+        );
+
+        // A window that moves keeps its block and says nothing about flatness.
+        let ramp = sweep_lines(150, 44, 26);
+        assert!(
+            !ramp.iter().any(|r| r.contains("flat at")),
+            "a moving window is drawn, not named: {}",
+            ramp.join("\n")
+        );
+        assert!(!strip_block(&ramp).is_empty(), "the ramp keeps its block");
+
+        // A narrow panel drops the tolerance clause before it drops the
+        // value or the window's right end, so the row is never clipped.
+        let narrow = sweep_lines(60, 16, 35);
+        let word = narrow
+            .iter()
+            .find(|r| r.contains("flat at 12.0 dB") && !r.contains("LAST 30 s"))
+            .expect("the flat row at 60 columns");
+        assert!(
+            word.contains("┤ now"),
+            "the flat row keeps the window's right end: {word}"
+        );
+        assert!(
+            !word.contains("no move over"),
+            "the tolerance clause is the first to go: {word}"
         );
     }
 

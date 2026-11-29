@@ -653,6 +653,12 @@ why each one is stated instead of hidden.
   band the modem can report at all; the notice says which scale is drawn. A block of one
   row has no vertical scale to name, so it keeps the window's two ends in time on the ink
   row itself and spends no row on an axis.
+- **A window with no range is named, not drawn**: reads that span less than
+  0.2 dB across the half minute have no shape, and a bar at half the block's
+  height would claim a level the reads never reached, so the strip prints the
+  value in words with the window's right end still marked, and the title says
+  flat instead of an arrow between two equal numbers. A narrow panel drops the
+  tolerance clause before the value, so the row is never clipped.
 - **A read is held forward for three poll intervals, then the strip says it is missing**:
   the bound is derived from the refresh the session is running at, with a floor of two
   seconds, so a fast refresh cannot turn one late answer into a gap. Past it the floor row
