@@ -37,6 +37,10 @@ unattended.
 | Quitting the TUI closes the router session | `stopping_the_worker_logs_out_before_acknowledging` | `src/worker.rs` |
 | The selected client row stays readable in every palette | `every_rgb_theme_keeps_body_and_muted_text_legible` | `src/theme.rs` |
 | The ask-for-a-model document carries no identity | `the_shared_document_has_no_identity_and_keeps_the_shapes` | `src/share.rs` |
+| The Align face loses whole zones, never half of one | `the_align_face_degrades_in_a_fixed_order` | `src/ui/tabs.rs` |
+| The Align context readings are drawn at every width | `the_context_rows_survive_a_narrow_panel` | `src/ui/tabs.rs` |
+| The Align strip stays one chart of blocks however tall it grows | `the_strip_grows_with_the_panel_and_stays_blocks` | `src/ui/tabs.rs` |
+| The cells ledger renders a field and opens no file | `the_ledger_never_reads_a_file_while_rendering` | `src/ui/tabs.rs` |
 
 ## Adding a contract
 

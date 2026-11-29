@@ -572,6 +572,14 @@ why each one is stated instead of hidden.
   measurement: 8 reads at a 2000 ms refresh and 25 at 600 ms. The right edge of the strip
   is the newest read, never the wall clock, and the tab prints no "instant" or "real-time"
   figure because no reading is one.
+- **The Align face is zones against a height budget, in a fixed order**: the verdict
+  block comes first, then the strip's labelled row, the context readings, the hold band,
+  the row of recent values, the cells ledger, the strip's extra rows and the rest of the
+  ledger. A panel that cannot hold a zone drops that zone whole: the tab never draws half
+  a gauge or a cut table, and the ledger is the one zone granted in part, because a table
+  that prints some of its rows and names the remainder is still a table. The cells ledger
+  is memory read once at start-up, never while a frame is drawn, so the rows can be older
+  than the session and no keystroke costs a file read.
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is
