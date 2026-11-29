@@ -109,21 +109,33 @@ enum AlignRow {
     Fact,
     Strip,
     Context,
+    Gauge,
 }
 
 /// The zones of the face, in the order they earn the panel's free rows: the
 /// verdict block is what the tab exists for, the strip earns its first row
-/// before any fact, and the context readings come next. A zone that does not
-/// fit is dropped whole rather than clipped, so the order is the contract a
-/// short panel is read against.
+/// before any fact, the context readings come next, and the gauge draws the
+/// same move the delta row names. A zone that does not fit is dropped whole
+/// rather than clipped, so the order is the contract a short panel is read
+/// against.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AlignZone {
     Verdict,
     Strip,
     Context,
+    Gauge,
 }
 
-const ALIGN_ZONE_ORDER: [AlignZone; 3] = [AlignZone::Verdict, AlignZone::Strip, AlignZone::Context];
+const ALIGN_ZONE_ORDER: [AlignZone; 4] = [
+    AlignZone::Verdict,
+    AlignZone::Strip,
+    AlignZone::Context,
+    AlignZone::Gauge,
+];
+
+/// How many cells the hold band axis draws. An odd span puts zero on the middle
+/// cell exactly, so a move of nothing cannot read as a move to one side.
+const GAUGE_SPAN: usize = 21;
 
 /// The alignment tab: one state, its number, the session peak, the last half
 /// minute as a strip, and the readings that constrain it. Everything here is
@@ -175,6 +187,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
                 AlignRow::State => Style::default().fg(colour),
                 AlignRow::Rule => dim,
                 AlignRow::Strip => Style::default().fg(t.accent),
+                AlignRow::Gauge => dim,
                 AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
             };
             Line::from(Span::styled(text, style))
@@ -275,6 +288,7 @@ fn align_face(
 ) -> Vec<(AlignRow, String)> {
     let verdict = verdict_rows(view, inner_w);
     let context = context_rows(sig, inner_w, inner_h);
+    let gauge = hold_band_row(view, inner_w);
 
     let mut free = inner_h;
     let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
@@ -283,6 +297,7 @@ fn align_face(
             AlignZone::Verdict => verdict.len(),
             AlignZone::Strip => 1,
             AlignZone::Context => context.len(),
+            AlignZone::Gauge => 1,
         };
         if want <= free {
             granted[slot] = want;
@@ -311,7 +326,51 @@ fn align_face(
             .take(rows_of(AlignZone::Context))
             .map(|text| (AlignRow::Context, text)),
     );
+    if rows_of(AlignZone::Gauge) > 0 {
+        out.push((AlignRow::Gauge, gauge));
+    }
     out
+}
+
+/// The hold band as an axis the move is plotted on: the band is what the tab
+/// calls steady, so a reader aiming an antenna wants to see how far the last
+/// comparison sits from its edge, not only which word won. The quantity is the
+/// current average minus the window before it, the same number the delta row
+/// prints, mapped linearly across the span with zero on the middle cell. A move
+/// past the band is pinned to the end cell, so the row never grows with the
+/// number. A window with nothing to compare draws the axis with no marker at
+/// all, because there is no position to claim.
+fn hold_band_row(view: &AlignView, inner_w: usize) -> String {
+    let band = crate::align::SINR_DEADBAND_DB;
+    let mut cells = vec!['─'; GAUGE_SPAN];
+    let last = GAUGE_SPAN - 1;
+    cells[last / 2] = '┼';
+    let delta = match (view.direction, view.average, view.previous) {
+        (Direction::NotComparable, _, _) => None,
+        (_, Some(a), Some(p)) => Some(a - p),
+        _ => None,
+    };
+    let verdict = match delta {
+        None => String::new(),
+        Some(d) => {
+            let at = ((last as f64) * (d + band) / (2.0 * band)).round();
+            cells[at.clamp(0.0, last as f64) as usize] = '◆';
+            if d > band {
+                "above the band"
+            } else if d < -band {
+                "below the band"
+            } else {
+                "inside the band"
+            }
+            .to_string()
+        }
+    };
+    let axis: String = cells.into_iter().collect();
+    align_place(
+        inner_w,
+        &format!("-{band:.1} {axis} +{band:.1} dB"),
+        &verdict,
+    )
 }
 
 /// The strip rows: the last half minute as ink, with both of its ends named in
@@ -4026,9 +4085,10 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, split, throughput_panel, visible_rows,
-        AlignRow,
+        align_body, align_face, cqi_label, graphs_panel, hold_band_row, split, throughput_panel,
+        visible_rows, AlignRow, GAUGE_SPAN,
     };
+    use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
     use crate::theme::{GraphStyle, Theme};
 
@@ -4771,6 +4831,92 @@ mod tests {
         );
     }
 
+    /// Where the marker sits on the axis, counted from the axis's first cell,
+    /// and the word beside it. None when the row draws no marker.
+    fn gauge_at(
+        average: Option<f64>,
+        previous: Option<f64>,
+        direction: Direction,
+    ) -> (Option<usize>, String) {
+        let view = AlignView {
+            average,
+            previous,
+            direction,
+            peak: None,
+            cleared_at: None,
+            newest_ms: 60_000,
+            window_reads: 6,
+            covered_ms: 15_000,
+            held_ms: 4_000,
+            prev_pci: None,
+        };
+        let row = hold_band_row(&view, 118);
+        let chars: Vec<char> = row.chars().collect();
+        let start = chars
+            .iter()
+            .position(|c| ['─', '┼', '◆'].contains(c))
+            .expect("the axis");
+        let at = chars.iter().position(|c| *c == '◆').map(|i| i - start);
+        let word = row
+            .split(" dB")
+            .nth(1)
+            .map(|tail| tail.trim().to_string())
+            .unwrap_or_default();
+        (at, word)
+    }
+
+    #[test]
+    fn the_gauge_places_the_delta_inside_the_band() {
+        // A move of nothing sits on the middle cell of an odd span, so zero is
+        // a position and not a rounding.
+        let (at, word) = gauge_at(Some(9.0), Some(9.0), Direction::Steady);
+        assert_eq!(at, Some(GAUGE_SPAN / 2), "{word}");
+        assert_eq!(word, "inside the band");
+
+        // Half the band to the good side lands halfway to the right end.
+        let band = crate::align::SINR_DEADBAND_DB;
+        let (at, word) = gauge_at(Some(9.0 + band / 2.0), Some(9.0), Direction::Steady);
+        assert_eq!(at, Some(15), "{word}");
+        assert_eq!(word, "inside the band");
+
+        let (at, word) = gauge_at(Some(9.0 - band / 2.0), Some(9.0), Direction::Steady);
+        assert_eq!(at, Some(5), "{word}");
+        assert_eq!(word, "inside the band");
+
+        // A window with nothing to compare claims no position at all.
+        let (at, word) = gauge_at(Some(9.0), None, Direction::NotComparable);
+        assert_eq!(at, None, "{word}");
+        assert_eq!(word, "");
+    }
+
+    #[test]
+    fn the_gauge_pins_a_delta_past_the_band_at_its_end() {
+        let (at, word) = gauge_at(Some(20.0), Some(2.0), Direction::Rising);
+        assert_eq!(at, Some(GAUGE_SPAN - 1), "{word}");
+        assert_eq!(word, "above the band");
+
+        let (at, word) = gauge_at(Some(2.0), Some(20.0), Direction::Falling);
+        assert_eq!(at, Some(0), "{word}");
+        assert_eq!(word, "below the band");
+
+        // The row is a row: a move of eighty decibels cannot widen it.
+        let view = AlignView {
+            average: Some(80.0),
+            previous: Some(0.0),
+            direction: Direction::Rising,
+            peak: None,
+            cleared_at: None,
+            newest_ms: 60_000,
+            window_reads: 6,
+            covered_ms: 15_000,
+            held_ms: 4_000,
+            prev_pci: None,
+        };
+        let row = hold_band_row(&view, 60);
+        assert!(row.chars().count() <= 60, "{row}");
+        assert_eq!(row.matches('◆').count(), 1, "{row}");
+    }
+
     /// The face the builder returns for one sweep phase, with no frame and no
     /// theme in the way: the rows it would draw inside a panel of that size.
     fn sweep_face(inner_w: usize, inner_h: usize, rows: usize) -> Vec<(AlignRow, String)> {
@@ -4870,6 +5016,7 @@ mod tests {
                 AlignRow::Fact,
                 AlignRow::Strip,
                 AlignRow::Context,
+                AlignRow::Gauge,
             ],
             "{full:?}"
         );
