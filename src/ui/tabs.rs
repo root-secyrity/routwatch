@@ -125,16 +125,20 @@ enum AlignZone {
     Context,
     Gauge,
     Reads,
+    Ledger,
     StripExtra,
+    LedgerRest,
 }
 
-const ALIGN_ZONE_ORDER: [AlignZone; 6] = [
+const ALIGN_ZONE_ORDER: [AlignZone; 8] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Context,
     AlignZone::Gauge,
     AlignZone::Reads,
+    AlignZone::Ledger,
     AlignZone::StripExtra,
+    AlignZone::LedgerRest,
 ];
 
 /// How many cells the hold band axis draws. An odd span puts zero on the middle
@@ -298,6 +302,14 @@ fn align_face(
     let context = context_rows(sig, inner_w);
     let gauge = hold_band_row(view, inner_w);
     let reads = reads_row(app, inner_w);
+    // The table wants a row per cell on file plus its header, and says in one
+    // line what it had no room for, so its appetite is named here and the budget
+    // decides how much of it is met.
+    let ledger_want = if app.cells_seen.is_empty() {
+        ALIGN_LEDGER_MIN_ROWS
+    } else {
+        app.cells_seen.len() + 1
+    };
 
     let mut free = inner_h;
     let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
@@ -308,7 +320,16 @@ fn align_face(
             AlignZone::Context => context.len(),
             AlignZone::Gauge => 1,
             AlignZone::Reads => reads.len(),
+            // The table is drawn whole or not at all, and its least is a header
+            // with room for three cells, so a short store leaves the unused
+            // rows blank rather than shrinking the zone below what a reader can
+            // use.
+            AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS,
             AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
+            // The rest of the table, and the only zone granted in part: a table
+            // that prints some of its rows and names the remainder is still a
+            // table, where half a strip or half a gauge is not.
+            AlignZone::LedgerRest => ledger_want.saturating_sub(ALIGN_LEDGER_MIN_ROWS).min(free),
         };
         if want <= free {
             granted[slot] = want;
@@ -350,6 +371,29 @@ fn align_face(
             .take(rows_of(AlignZone::Reads))
             .map(|text| (AlignRow::Fact, text)),
     );
+    let ledger_rows = rows_of(AlignZone::Ledger) + rows_of(AlignZone::LedgerRest);
+    for (i, text) in ledger_table_rows(
+        app,
+        sig,
+        app.align_samples.back().and_then(|s| s.pci),
+        crate::app::unix_now(),
+        ledger_rows,
+    )
+    .into_iter()
+    .take(ledger_rows)
+    .enumerate()
+    {
+        // The header is a label, so it carries the dim of a rule and the cells
+        // under it read as facts.
+        out.push((
+            if i == 0 {
+                AlignRow::Rule
+            } else {
+                AlignRow::Fact
+            },
+            text,
+        ));
+    }
     out
 }
 
@@ -431,6 +475,111 @@ fn strip_block_rows(inner_h: usize) -> usize {
         30..=37 => 3,
         _ => ALIGN_STRIP_ROWS_MAX,
     }
+}
+
+/// The least the ledger is worth drawing with: a header and three cells. Fewer
+/// rows than that is a table nobody can read, so the zone takes nothing.
+const ALIGN_LEDGER_MIN_ROWS: usize = 4;
+
+/// The age of a unix stamp in words. The ledger's stamps are unix seconds from
+/// the store on disk, not the align ring's monotonic milliseconds, so it has its
+/// own formatter and the two clocks are never mixed in one row. A stamp in the
+/// future is a clock that moved, not an age, and reads as `now`.
+fn unix_age_text(now: u64, then: u64) -> String {
+    if then > now {
+        return "now".to_string();
+    }
+    let secs = now - then;
+    if secs < 90 {
+        format!("{secs} s ago")
+    } else if secs < 5400 {
+        format!("{} m ago", secs / 60)
+    } else if secs < 172_800 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86_400)
+    }
+}
+
+/// The cells this machine has seen, as a table inside the tab: band, PCI,
+/// carrier, the best SINR ever recorded on that cell and how long ago it was
+/// last read, with the cell being served now marked.
+///
+/// The rows come from the field the app loaded at start, so drawing a frame
+/// opens no file. The height governs how many are printed and the rest are
+/// announced in one line, in the wording the command line table already uses for
+/// a full catalog, rather than a second phrasing for the same idea.
+fn ledger_table_rows(
+    app: &App,
+    sig: &crate::model::Signal,
+    sample_pci: Option<u32>,
+    now: u64,
+    rows: usize,
+) -> Vec<String> {
+    if rows < ALIGN_LEDGER_MIN_ROWS {
+        return Vec::new();
+    }
+    let header = "  band   pci    earfcn   best sinr   last seen".to_string();
+    if app.cells_seen.is_empty() {
+        return vec![
+            header,
+            "  no cell on file yet · the catalog fills as the modem reads".to_string(),
+        ];
+    }
+    let (dl, _) = sig
+        .earfcn
+        .as_deref()
+        .map(crate::signal_history::parse_earfcn)
+        .unwrap_or((None, None));
+    let pci = sample_pci.or(sig.pci).and_then(|p| u16::try_from(p).ok());
+    let serving = pci.and_then(|pci| match dl {
+        Some(earfcn_dl) => Some(crate::cells::CellKey::Carrier { earfcn_dl, pci }),
+        None => sig
+            .band
+            .clone()
+            .map(|band| crate::cells::CellKey::Unkeyed { band, pci }),
+    });
+    let mut out = vec![header];
+    // One row of the table is the header and one is the line that says what was
+    // left out, so the cells printed are what remains between them.
+    let room = rows - 1;
+    let printed = if app.cells_seen.len() > room {
+        room.saturating_sub(1)
+    } else {
+        app.cells_seen.len()
+    };
+    for record in app.cells_seen.iter().take(printed) {
+        let key = match record.earfcn_dl {
+            Some(earfcn_dl) => crate::cells::CellKey::Carrier {
+                earfcn_dl,
+                pci: record.pci,
+            },
+            None => crate::cells::CellKey::Unkeyed {
+                band: record.band.clone(),
+                pci: record.pci,
+            },
+        };
+        let mark = if serving.as_ref() == Some(&key) {
+            "\u{25b8}"
+        } else {
+            " "
+        };
+        out.push(format!(
+            " {mark}{:<6} {:<6} {:<8} {:>9}   {}",
+            record.band,
+            record.pci,
+            record.earfcn_dl.map_or("-".to_string(), |v| v.to_string()),
+            record
+                .best_sinr
+                .map_or("-".to_string(), |v| format!("{v} dB")),
+            unix_age_text(now, record.last_seen),
+        ));
+    }
+    let left = app.cells_seen.len() - printed;
+    if left > 0 {
+        out.push(format!("  {left} more on file · no room at this height"));
+    }
+    out
 }
 
 /// The newest reads as numbers, oldest first so the row is read left to right
@@ -4201,6 +4350,7 @@ mod tests {
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
+    use crate::cells::CellRecord;
     use crate::theme::{GraphStyle, Theme};
 
     fn fixture_app() -> App {
@@ -5163,6 +5313,174 @@ mod tests {
             "one read is printed as one value, not padded: {row}"
         );
         assert!(row.contains("one read so far"), "{row}");
+    }
+
+    /// A synthetic cell, as the store would have kept it: no reading from this
+    /// machine's own catalog ever reaches a test.
+    fn fixture_cell(band: &str, pci: u16, earfcn: Option<u32>, sinr: i32, last: u64) -> CellRecord {
+        CellRecord {
+            band: band.to_string(),
+            pci,
+            earfcn_dl: earfcn,
+            earfcn_ul: None,
+            tac: None,
+            first_seen: 1_700_000_000,
+            last_seen: last,
+            rows: 12,
+            best_sinr: Some(sinr),
+            best_sinr_at: Some(last),
+            earfcn_unknown: earfcn.is_none(),
+        }
+    }
+
+    fn ledger_app(cells: Vec<CellRecord>) -> App {
+        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        all.truncate(46);
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.set_align_samples(all);
+        app.cells_seen = cells;
+        app
+    }
+
+    #[test]
+    fn the_ledger_names_the_cells_it_has_seen() {
+        let now = 1_700_100_000;
+        let app = ledger_app(vec![
+            fixture_cell("B1", 100, Some(100), 14, now - 30),
+            fixture_cell("B3", 221, Some(1300), -2, now - 7200),
+            fixture_cell("B7", 55, None, 9, now - 400_000),
+        ]);
+        let sig = app
+            .snap
+            .as_ref()
+            .expect("the fixture snapshot")
+            .signal
+            .clone();
+        let rows = super::ledger_table_rows(&app, &sig, Some(100), now, 10);
+        assert_eq!(rows.len(), 4, "a header and three cells: {rows:?}");
+        assert!(rows[0].contains("band"), "{}", rows[0]);
+        assert!(rows[0].contains("pci"), "{}", rows[0]);
+        assert!(rows[0].contains("best sinr"), "{}", rows[0]);
+        assert!(rows[0].contains("last seen"), "{}", rows[0]);
+
+        // The serving cell is the one the samples name, matched on the carrier
+        // and the PCI together rather than the PCI alone.
+        assert!(rows[1].contains('\u{25b8}'), "{}", rows[1]);
+        assert!(rows[1].contains("B1"), "{}", rows[1]);
+        assert!(rows[1].contains("14 dB"), "{}", rows[1]);
+        assert!(rows[1].contains("30 s ago"), "{}", rows[1]);
+        assert!(!rows[2].contains('\u{25b8}'), "{}", rows[2]);
+        assert!(rows[2].contains("2 h ago"), "{}", rows[2]);
+        assert!(rows[3].contains("4 d ago"), "{}", rows[3]);
+        // A cell whose firmware gave no carrier still prints, with a dash.
+        assert!(rows[3].contains(" - "), "{}", rows[3]);
+
+        // A PCI alone does not name a cell: the same 221 read on the snapshot's
+        // own carrier is not the B3 row, so nothing is marked.
+        let elsewhere = super::ledger_table_rows(&app, &sig, Some(221), now, 10);
+        assert!(
+            !elsewhere.iter().any(|r| r.contains('\u{25b8}')),
+            "{elsewhere:?}"
+        );
+
+        // The unix stamps go through the ledger's own formatter: the align
+        // ring's monotonic ages never reach this table.
+        assert_eq!(super::unix_age_text(now, now + 5), "now");
+        assert_eq!(super::unix_age_text(now, now - 89), "89 s ago");
+        assert_eq!(super::unix_age_text(now, now - 90), "1 m ago");
+        assert_eq!(super::unix_age_text(now, now - 5400), "1 h ago");
+        assert_eq!(super::unix_age_text(now, now - 172_800), "2 d ago");
+    }
+
+    #[test]
+    fn an_empty_ledger_says_it_is_empty() {
+        let app = ledger_app(Vec::new());
+        let sig = app
+            .snap
+            .as_ref()
+            .expect("the fixture snapshot")
+            .signal
+            .clone();
+        let rows = super::ledger_table_rows(&app, &sig, Some(100), 1_700_100_000, 10);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[1].contains("no cell on file yet"), "{}", rows[1]);
+        for row in &rows {
+            assert!(
+                !row.contains('0'),
+                "no zeroes for a store nobody wrote yet: {row}"
+            );
+        }
+
+        // Too few rows for a table is no table, not a cut one.
+        for rows in 0..super::ALIGN_LEDGER_MIN_ROWS {
+            assert!(
+                super::ledger_table_rows(&app, &sig, Some(100), 1_700_100_000, rows).is_empty(),
+                "{rows} rows is not a table"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ledger_never_reads_a_file_while_rendering() {
+        // A fresh app has read nothing, and drawing the tab does not change
+        // that: the table renders the field the start-up read filled, so a
+        // frame opens no catalog and a test never touches the owner's own.
+        let app = ledger_app(Vec::new());
+        assert!(app.cells_seen.is_empty());
+        let before = sweep_face(118, 44, 46);
+        assert!(
+            before
+                .iter()
+                .any(|(_, t)| t.contains("no cell on file yet")),
+            "{before:?}"
+        );
+        let app = ledger_app(vec![fixture_cell("B20", 7, Some(6300), 3, 1_700_099_000)]);
+        let view = app.align_view();
+        let sig = app
+            .snap
+            .as_ref()
+            .expect("the fixture snapshot")
+            .signal
+            .clone();
+        let face = align_face(&view, &app, &sig, 118, 44);
+        assert!(
+            face.iter().any(|(_, t)| t.contains("B20")),
+            "the assigned record is what the frame draws: {face:?}"
+        );
+        assert!(app.cells_seen.len() == 1, "rendering added no record");
+    }
+
+    #[test]
+    fn the_ledger_caps_its_rows_and_says_how_many_are_left() {
+        let now = 1_700_100_000;
+        let cells: Vec<CellRecord> = (0..crate::cells::CELL_CAP)
+            .map(|i| fixture_cell("B1", i as u16, Some(100 + i as u32), 10, now - i as u64))
+            .collect();
+        let app = ledger_app(cells);
+        let sig = app
+            .snap
+            .as_ref()
+            .expect("the fixture snapshot")
+            .signal
+            .clone();
+        let rows = super::ledger_table_rows(&app, &sig, Some(0), now, 6);
+        assert_eq!(rows.len(), 6, "the budget is the cap: {rows:?}");
+        let last = rows.last().expect("the remainder line");
+        assert!(last.contains("60 more on file"), "{last}");
+        assert!(last.contains("no room at this height"), "{last}");
+
+        // Given the height for all of them, nothing is left to announce.
+        let rows = super::ledger_table_rows(&app, &sig, Some(0), now, 80);
+        assert_eq!(rows.len(), crate::cells::CELL_CAP + 1, "{}", rows.len());
+        assert!(
+            !rows.iter().any(|r| r.contains("more on file")),
+            "nothing was left out"
+        );
+
+        // The tab itself never draws past its panel.
+        let face = sweep_face(118, 39, 46);
+        assert!(face.len() <= 39, "{} rows in 39", face.len());
     }
 
     /// The face the builder returns for one sweep phase, with no frame and no

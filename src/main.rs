@@ -3447,6 +3447,9 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     // Incidents are a reading of the logs, so they are re-derived on a slow
     // timer rather than on every snapshot.
     app.load_incidents();
+    // The cells catalog is a store on disk, read once: the Align ledger renders
+    // the field and never a file, so there is no timer to copy here.
+    app.load_cells();
     let mut incidents_at = std::time::Instant::now();
     // The guard is a reading of the signal log too, and that log gains at most
     // one row a minute (SIGNAL_SAMPLE_SECS), so five minutes is enough to notice

@@ -632,6 +632,10 @@ pub struct App {
     /// Incidents derived from the logs on disk. Read at start and on a slow
     /// timer, never per snapshot: they are a reading of history, not live state.
     pub incidents: Vec<crate::incidents::Incident>,
+    /// The cells catalog as it stood when the app started, newest first. A
+    /// reading of the store on disk, like incidents: the Align ledger renders
+    /// this field and never opens a file while drawing a frame.
+    pub cells_seen: Vec<crate::cells::CellRecord>,
     /// The drift guard's reading of the signal log. Like incidents, a reading of
     /// history: loaded at start and on a slow timer, never per snapshot.
     pub guard: crate::advisor::GuardAdvice,
@@ -835,6 +839,7 @@ impl App {
             client_sel: 0,
             error_log: VecDeque::new(),
             incidents: Vec::new(),
+            cells_seen: Vec::new(),
             guard: crate::advisor::GuardAdvice::default(),
             guard_alerted: None,
             budget_gb: budget_gb as f64,
@@ -2201,6 +2206,25 @@ impl App {
     /// reads files and writes nothing, so calling it while the TUI runs is safe.
     pub fn load_incidents(&mut self) {
         self.incidents = crate::incidents::detect(&crate::incidents::Source::load());
+    }
+
+    /// Read the cells catalog from disk, once. The Align ledger is a reading of
+    /// the store, not live state, so it is loaded at start and never on a timer
+    /// and never while a frame is drawn: a tab that reads a file to render would
+    /// pay for that read on every keystroke.
+    ///
+    /// A platform with no data dir and a damaged document both leave the ledger
+    /// empty, and the reason is noted rather than drawn as "no cell was ever
+    /// seen".
+    pub fn load_cells(&mut self) {
+        let Some(path) = crate::cells::cells_path() else {
+            return;
+        };
+        let (records, warning) = crate::cells::read_records(&path);
+        self.cells_seen = records;
+        if let Some(warning) = warning {
+            self.note(warning);
+        }
     }
 
     /// Re-derive the drift guard from the signal log. A read of history: the one
