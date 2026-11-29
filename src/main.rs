@@ -3447,6 +3447,9 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     // Incidents are a reading of the logs, so they are re-derived on a slow
     // timer rather than on every snapshot.
     app.load_incidents();
+    // The cells catalog is a store on disk, read once: the Align ledger renders
+    // the field and never a file, so there is no timer to copy here.
+    app.load_cells();
     let mut incidents_at = std::time::Instant::now();
     // The guard is a reading of the signal log too, and that log gains at most
     // one row a minute (SIGNAL_SAMPLE_SECS), so five minutes is enough to notice
@@ -3918,7 +3921,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
         return;
     }
-    if app.write.is_settled() {
+    // A settled write holds the next key so its banner is dismissed on purpose,
+    // but the feed is a reader on top of that banner: while it is open it keeps
+    // its own Enter, Esc and space, or opening it over a finished write would
+    // silently take the keys that move and close it.
+    if app.write.is_settled() && !app.events_open {
         if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')) {
             app.settle_write(WriteState::Idle);
         }
@@ -3938,8 +3945,18 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // in both directions, and everything else (q, digits, Tab) still works.
     if app.events_open {
         match code {
+            // The detail box is a layer over the feed: the same keys that close
+            // the feed close the box first, so one press never leaves the tab.
             KeyCode::Char('i') | KeyCode::Esc => {
-                app.events_open = false;
+                if app.detail_open {
+                    app.detail_open = false;
+                } else {
+                    app.events_open = false;
+                }
+                return;
+            }
+            KeyCode::Enter => {
+                app.detail_open = !app.detail_open;
                 return;
             }
             KeyCode::Char(' ') => {
@@ -3991,6 +4008,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('i') => {
             app.events_open = true;
+            app.detail_open = false;
             app.events_paused = false;
             app.events_back = 0;
         }
@@ -4007,6 +4025,19 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 app.theme.id,
                 if app.settings_open { " · w saves" } else { "" }
             ));
+        }
+        // The strip is the only thing the Align tab draws to a scale, so the
+        // key belongs to that tab and answers nowhere else.
+        KeyCode::Char('h') if app.tab == Tab::Align => {
+            app.align_scale_absolute = !app.align_scale_absolute;
+            app.note(
+                if app.align_scale_absolute {
+                    "strip scale · the whole SINR range"
+                } else {
+                    "strip scale · the window's own reads"
+                }
+                .to_string(),
+            );
         }
         KeyCode::Char('?') => {
             app.help = !app.help;
@@ -4848,6 +4879,113 @@ mod key_tests {
         // Esc closes the feed, not the help panel.
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.events_open);
+    }
+
+    /// The scale key answers on the Align tab and nowhere else, and it says which
+    /// scale the strip is now drawn against so the reader is not left guessing why
+    /// the ink changed height.
+    #[test]
+    fn the_scale_key_flips_the_strip() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.tab = Tab::Traffic;
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(
+            !app.align_scale_absolute,
+            "the key belongs to the Align tab"
+        );
+
+        app.tab = Tab::Align;
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(app.align_scale_absolute, "the key flips the scale");
+        let said = |app: &App| app.notice.as_ref().map(|(msg, _)| msg.clone());
+        let msg = said(&app).expect("the flip is said in words");
+        assert!(
+            msg.contains("strip scale") && msg.contains("SINR range"),
+            "{msg}"
+        );
+        handle_key(&mut app, key(KeyCode::Char('h')), &tx);
+        assert!(!app.align_scale_absolute, "the same key flips it back");
+        let msg = said(&app).expect("the flip back is said too");
+        assert!(msg.contains("the window's own reads"), "{msg}");
+        // The row is in the help, under a heading of its own.
+        let rows = routwatch::ui::help::rows();
+        let at = rows
+            .iter()
+            .position(|r| matches!(r, routwatch::ui::help::HelpRow::Key(k) if k.keys == "h"))
+            .expect("the scale row");
+        let heading = rows[..at]
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                routwatch::ui::help::HelpRow::Heading(h) => Some(*h),
+                _ => None,
+            })
+            .expect("a heading above the row");
+        assert_eq!(heading, "ALIGN (Tab 10)", "the row sits under its section");
+    }
+
+    /// Enter inside the feed opens the entry the cursor is on, and the same key
+    /// closes it again: the detail box is a layer over the feed, so one press
+    /// never drops the reader back to the tab.
+    #[test]
+    fn enter_opens_the_detail_of_the_selected_entry() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        for i in 0..3 {
+            app.log(routwatch::app::LogLevel::Info, format!("line {i}"));
+        }
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(!app.detail_open, "the feed opens on the list");
+        handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+        assert_eq!(app.event_cursor(), Some(1));
+
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(app.detail_open, "Enter opened the entry");
+        assert_eq!(app.event_cursor(), Some(1), "on the selected entry");
+
+        // Esc closes the box and leaves the feed open; a second Esc closes the
+        // feed.
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.detail_open);
+        assert!(app.events_open, "Esc did not fall through to the tab");
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.events_open);
+
+        // Reopening the feed starts on the list again.
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(!app.detail_open);
+    }
+
+    /// A settled write holds the next key to dismiss its banner, and that arm
+    /// returns before the feed is consulted: with the feed open over a finished
+    /// write, Enter, Esc and space were swallowed and the reader could neither
+    /// move nor close it.
+    #[test]
+    fn a_settled_write_does_not_take_the_keys_of_an_open_feed() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        for i in 0..3 {
+            app.log(routwatch::app::LogLevel::Info, format!("line {i}"));
+        }
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(app.events_open, "i opens the feed");
+        app.settle_write(WriteState::Failed {
+            intent: WriteIntent::ResetDns,
+            err: "error 100006".into(),
+        });
+        assert!(app.write.is_settled(), "the banner is up");
+
+        // space still pauses the feed, and the banner is still up to be read.
+        handle_key(&mut app, key(KeyCode::Char(' ')), &tx);
+        assert!(app.events_paused, "space reached the feed");
+        assert!(app.write.is_settled(), "the banner was not dismissed");
+
+        // Esc closes the feed, and only then does the banner answer the keys.
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.events_open, "Esc closed the feed");
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(!app.write.is_settled(), "Enter dismissed the banner");
     }
 
     /// The overlay's window is a contract between the renderer and the keys: the

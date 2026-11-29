@@ -24,6 +24,9 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/worker.rs", include_str!("worker.rs")),
     ("src/ui/mod.rs", include_str!("ui/mod.rs")),
     ("src/ui/tiles.rs", include_str!("ui/tiles.rs")),
+    ("src/ui/tabs.rs", include_str!("ui/tabs.rs")),
+    ("src/ui/dash_tests.rs", include_str!("ui/dash_tests.rs")),
+    ("src/main.rs", include_str!("main.rs")),
 ];
 
 /// The 1-based line that starts `fn name(`, or None when the file has no such

@@ -28,6 +28,21 @@ returns to the starting mask at the end or on `Ctrl-C`. It ranks by measurement,
 never by a guess from the numbers, and a failed set is reported and skipped rather
 than ending the run.
 
+A band change drops the link for 10 to 30 seconds. The UI says so before the
+write goes out, because the terminal you are typing in may be on that link.
+
+Both the scan and a watched write cut the link and spend data. `--dry-run`
+prints the set list with the time and data ceilings and sends nothing, and
+`--settle` is a cap on the wait for an address, not a duration that is always
+waited out.
+
+`--watch` holds the session open after the write lands and reads the link every
+five seconds, and the TUI keeps the same offer in its status bar. The `u` it
+offers there is not the `u` of the tick grid: in a watched write it sends the
+four values the device carried before the apply back to the router, forced,
+while in the grid `u` only puts the previous mask back in the tick list and
+sends nothing.
+
 A band write can answer with an undefined code even when it lands. How the tool
 reads the verdict in that case is the second bullet of [limits.md](limits.md).
 

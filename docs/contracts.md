@@ -37,6 +37,16 @@ unattended.
 | Quitting the TUI closes the router session | `stopping_the_worker_logs_out_before_acknowledging` | `src/worker.rs` |
 | The selected client row stays readable in every palette | `every_rgb_theme_keeps_body_and_muted_text_legible` | `src/theme.rs` |
 | The ask-for-a-model document carries no identity | `the_shared_document_has_no_identity_and_keeps_the_shapes` | `src/share.rs` |
+| The Align face loses whole zones, never half of one | `the_align_face_degrades_in_a_fixed_order` | `src/ui/tabs.rs` |
+| The Align context readings are drawn at every width | `the_context_rows_survive_a_narrow_panel` | `src/ui/tabs.rs` |
+| The Align strip stays one chart of blocks however tall it grows | `the_strip_grows_with_the_panel_and_stays_blocks` | `src/ui/tabs.rs` |
+| The cells ledger renders a field and opens no file | `the_ledger_never_reads_a_file_while_rendering` | `src/ui/tabs.rs` |
+| The newest event keeps its tail instead of ending at the pane border | `the_newest_event_wraps_instead_of_losing_its_tail` | `src/ui/dash_tests.rs` |
+| An older event keeps one row and its ellipsis | `an_older_event_keeps_one_row` | `src/ui/dash_tests.rs` |
+| The event feed wraps an entry rather than clipping it at the border | `the_feed_wraps_a_long_entry_instead_of_clipping_it` | `src/ui/mod.rs` |
+| The feed keeps its footer when an entry wraps | `the_feed_keeps_its_footer_when_an_entry_wraps` | `src/ui/mod.rs` |
+| The detail box prints the whole message of one entry | `the_detail_box_prints_the_whole_message` | `src/ui/mod.rs` |
+| A settled write leaves the open feed its keys | `a_settled_write_does_not_take_the_keys_of_an_open_feed` | `src/main.rs` |
 
 ## Adding a contract
 

@@ -33,7 +33,7 @@
 //! `a_wrapped_row_continues_under_the_description_column`, and the band by
 //! `a_heading_is_a_filled_bar_and_a_key_row_is_not`, all in this module;
 //! `the_help_never_cuts_a_description_it_can_wrap` and
-//! `the_panel_is_tall_enough_for_the_wrapped_list_at_120x56` in `ui::tests` hold the
+//! `the_panel_is_tall_enough_for_the_wrapped_list` in `ui::tests` hold the
 //! same facts through a rendered frame, and
 //! `inverse_reads_on_the_title_slot_in_every_palette` in `theme::tests` holds the
 //! band readable on every palette this build ships.
@@ -72,7 +72,7 @@ pub enum HelpRow {
 /// group it. Global keys come first: a user who is lost needs `t`, `p`, `P` and
 /// `?` before anything else.
 ///
-/// The list is grouped under a heading per section: 45 source rows in all. How
+/// The list is grouped under a heading per section. How
 /// many terminal lines that needs depends on the width, because a description is
 /// wrapped rather than cut, so the widest panel draws some rows on two lines. A
 /// terminal shorter than the drawn list scrolls.
@@ -253,6 +253,12 @@ pub fn rows() -> Vec<HelpRow> {
             short: "renew the WAN address",
             full: "renew: the data connection drops for a few seconds and the ISP may keep the lease",
         }),
+        Heading("ALIGN (Tab 10)"),
+        Key(KeyRow {
+            keys: "h",
+            short: "strip scale: window / fixed",
+            full: "draw the strip against the window's own two reads or the whole SINR range",
+        }),
         Heading("DNS (Tab 8)"),
         Key(KeyRow {
             keys: "Enter",
@@ -402,7 +408,7 @@ pub fn draw(
         Paragraph::new(lines).block(
             Block::bordered()
                 .title(Span::styled(
-                    " keys ",
+                    format!(" keys · v{} ", env!("CARGO_PKG_VERSION")),
                     Style::default()
                         .fg(theme.title)
                         .add_modifier(Modifier::BOLD),

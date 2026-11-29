@@ -203,6 +203,41 @@ was measured. `--no-save` leaves that run out of the file, and
 file, so it works offline and needs no `--allow-data`; with `--json` it prints
 the rows in the shape the file holds instead of the text table.
 
+The inbox has a headless form too, and reading it writes nothing: no read
+receipt, no POST.
+
+```sh
+routwatch sms list                 # inbox, page by page, full text per row
+routwatch sms list --folder draft --json --limit 50
+routwatch sms read 4001            # the body on stdout, uncut
+routwatch sms delete 4001 --allow-write --yes
+routwatch sms delete --all --allow-write        # prints the plan, sends nothing
+```
+
+A delete needs indexes or `--all`: an empty list is refused rather than read as
+"the whole inbox", and the plan is printed even with `--yes`, so the rows about
+to go are on screen in every case.
+
+Incidents and the document built from one need no router session at all:
+
+```sh
+routwatch incidents list              # id, window, rows, confidence, no cause
+routwatch incidents show wan-1795139583
+routwatch report --incident wan-1795139583 --redact   # a pasteable document
+```
+
+What the firmware answers, what it refuses and what the logs support are three
+separate records, and none of them changes the device:
+
+```sh
+routwatch capabilities --json            # the matrix, as recorded
+routwatch capabilities --probe           # read it once, on one session
+routwatch config snapshot                # fingerprints, never values
+routwatch config diff                    # two reads, five change classes
+routwatch bands advise --window 86400    # served bands, and what is missing
+routwatch bands advise --scans scan.json # set advice, only from a measured scan
+```
+
 If you are publishing the output of `dump` somewhere else, prefer
 `dump --redact` over editing a raw file by hand; see
 [`../CONTRIBUTING.md`](../CONTRIBUTING.md) for what a public issue may contain.
