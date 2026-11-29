@@ -99,10 +99,31 @@ const ALIGN_MIN_H: u16 = 12;
 /// single line; under it the row is dropped rather than wrapped into the strip.
 const ALIGN_CONTEXT_MIN_W: u16 = 100;
 
-/// The row the last half minute is drawn on, and the row the context facts sit
-/// on, inside the ten rows the tab lays out.
-const ALIGN_STRIP_ROW: usize = 6;
-const ALIGN_FOOTER_ROW: usize = 8;
+/// What a row of the face is, so the theme follows the meaning of a row and
+/// never its position in the vector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AlignRow {
+    Blank,
+    State,
+    Rule,
+    Fact,
+    Strip,
+    Context,
+}
+
+/// The zones of the face, in the order they earn the panel's free rows: the
+/// verdict block is what the tab exists for, the strip earns its first row
+/// before any fact, and the context readings come next. A zone that does not
+/// fit is dropped whole rather than clipped, so the order is the contract a
+/// short panel is read against.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AlignZone {
+    Verdict,
+    Strip,
+    Context,
+}
+
+const ALIGN_ZONE_ORDER: [AlignZone; 3] = [AlignZone::Verdict, AlignZone::Strip, AlignZone::Context];
 
 /// The alignment tab: one state, its number, the session peak, the last half
 /// minute as a strip, and the readings that constrain it. Everything here is
@@ -139,31 +160,22 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
         .map(|v| t.sinr_color(v as f32))
         .unwrap_or(t.dim);
 
-    let mut rows = align_columns(&view, inner_w);
+    let face = align_face(
+        &view,
+        app,
+        sig,
+        inner_w,
+        area.height.saturating_sub(2) as usize,
+    );
 
-    // The strip names both of its ends in the same row it draws on: the left
-    // end is the start of the window, the right end is the newest read, and the
-    // ink between them is the shape of the half minute.
-    let strip_w = inner_w.saturating_sub(11);
-    let slots = align_strip(app, strip_w);
-    rows[ALIGN_STRIP_ROW] = format!("30 s {} ┤ now", align_bars(&slots, strip_w));
-
-    // One context row, and only where the panel has the room for it: below
-    // 100 columns the readings are cut, and a clipped fact row is worse than
-    // the average without it.
-    if area.width >= ALIGN_CONTEXT_MIN_W && area.height >= 20 {
-        rows[ALIGN_FOOTER_ROW] = footer_groups(sig);
-    }
-
-    let lines: Vec<Line<'static>> = rows
+    let lines: Vec<Line<'static>> = face
         .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            let style = match i {
-                1 => Style::default().fg(colour),
-                2 => dim,
-                ALIGN_STRIP_ROW => Style::default().fg(t.accent),
-                _ => Style::default(),
+        .map(|(kind, text)| {
+            let style = match kind {
+                AlignRow::State => Style::default().fg(colour),
+                AlignRow::Rule => dim,
+                AlignRow::Strip => Style::default().fg(t.accent),
+                AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
             };
             Line::from(Span::styled(text, style))
         })
@@ -249,6 +261,85 @@ fn align_strip(app: &App, cols: usize) -> std::collections::VecDeque<f64> {
     out
 }
 
+/// The face as the rows it will actually draw, in screen order, built against
+/// the inner width and the inner height of the panel. The height is spent in
+/// the order `ALIGN_ZONE_ORDER` declares: every zone takes the rows it needs or
+/// none at all, so a short panel loses whole zones from the bottom of that
+/// order and never a clipped half of one.
+fn align_face(
+    view: &AlignView,
+    app: &App,
+    sig: &crate::model::Signal,
+    inner_w: usize,
+    inner_h: usize,
+) -> Vec<(AlignRow, String)> {
+    let verdict = verdict_rows(view, inner_w);
+    let context = context_rows(sig, inner_w, inner_h);
+
+    let mut free = inner_h;
+    let mut granted = [0usize; ALIGN_ZONE_ORDER.len()];
+    for (slot, zone) in ALIGN_ZONE_ORDER.iter().enumerate() {
+        let want = match zone {
+            AlignZone::Verdict => verdict.len(),
+            AlignZone::Strip => 1,
+            AlignZone::Context => context.len(),
+        };
+        if want <= free {
+            granted[slot] = want;
+            free -= want;
+        }
+    }
+    let rows_of = |zone: AlignZone| -> usize {
+        ALIGN_ZONE_ORDER
+            .iter()
+            .enumerate()
+            .filter(|(_, z)| **z == zone)
+            .map(|(slot, _)| granted[slot])
+            .sum()
+    };
+
+    let mut out: Vec<(AlignRow, String)> = verdict
+        .into_iter()
+        .take(rows_of(AlignZone::Verdict))
+        .collect();
+    for text in strip_lines(app, inner_w, rows_of(AlignZone::Strip)) {
+        out.push((AlignRow::Strip, text));
+    }
+    out.extend(
+        context
+            .into_iter()
+            .take(rows_of(AlignZone::Context))
+            .map(|text| (AlignRow::Context, text)),
+    );
+    out
+}
+
+/// The strip rows: the last half minute as ink, with both of its ends named in
+/// the row it is drawn on. The left end is the start of the window, the right
+/// end is the newest read, and the shape between them is the half minute.
+fn strip_lines(app: &App, inner_w: usize, rows: usize) -> Vec<String> {
+    if rows == 0 {
+        return Vec::new();
+    }
+    let strip_w = inner_w.saturating_sub(11);
+    let slots = align_strip(app, strip_w);
+    vec![format!(
+        "{ALIGN_STRIP_SECS} s {} ┤ now",
+        align_bars(&slots, strip_w)
+    )]
+}
+
+/// The context readings, as many rows as the width needs: one line where the
+/// three groups fit side by side, and nothing where they would be cut, because
+/// a clipped fact row is worse than the average without it.
+fn context_rows(sig: &crate::model::Signal, inner_w: usize, inner_h: usize) -> Vec<String> {
+    if inner_w + 2 >= ALIGN_CONTEXT_MIN_W as usize && inner_h + 2 >= 20 {
+        vec![footer_groups(sig)]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Where the reference sketch puts its two columns: the state word starts in the
 /// ninth column of the inner width and the facts column in the thirty-fourth, so
 /// the arrow is read first and the number sits under its own rule.
@@ -259,33 +350,48 @@ const ALIGN_RIGHT_COL: usize = 33;
 /// moves onto its state's line instead of beside it, so nothing is clipped.
 const ALIGN_TWO_COL_MIN: usize = 76;
 
-/// The body of the tab as ten plain rows, with no theme in sight: the state and
-/// its number on the second row, a rule under each column, the window beside
-/// what the average means, the hold band beside the session peak, and the rows
-/// the strip and the context facts land on left empty for the caller. The
-/// average always carries its unit, and a state that has nothing to compare
-/// against says so on the row where a direction would sit.
-fn align_columns(view: &AlignView, inner_w: usize) -> Vec<String> {
-    let place = |left: &str, right: &str| -> String {
-        if inner_w >= ALIGN_TWO_COL_MIN {
-            let mut line = " ".repeat(ALIGN_LEFT_COL);
-            line.push_str(left);
-            if !right.is_empty() {
-                // A left part longer than the right column keeps two spaces
-                // before the right one, so the two never run together.
-                let pad = ALIGN_RIGHT_COL.saturating_sub(line.chars().count()).max(2);
-                line.push_str(&" ".repeat(pad));
-                line.push_str(right);
-            }
-            line
-        } else if right.is_empty() {
-            format!("  {left}")
-        } else if left.is_empty() {
-            format!("  {right}")
-        } else {
-            format!("  {left} · {right}")
+/// One body row in the two columns the sketch draws, or both parts on one line
+/// where the panel is too narrow to hold them apart.
+fn align_place(inner_w: usize, left: &str, right: &str) -> String {
+    if inner_w >= ALIGN_TWO_COL_MIN {
+        let mut line = " ".repeat(ALIGN_LEFT_COL);
+        line.push_str(left);
+        if !right.is_empty() {
+            // A left part longer than the right column keeps two spaces
+            // before the right one, so the two never run together.
+            let pad = ALIGN_RIGHT_COL.saturating_sub(line.chars().count()).max(2);
+            line.push_str(&" ".repeat(pad));
+            line.push_str(right);
         }
-    };
+        line
+    } else if right.is_empty() {
+        format!("  {left}")
+    } else if left.is_empty() {
+        format!("  {right}")
+    } else {
+        format!("  {left} · {right}")
+    }
+}
+
+/// How long a direction has held, in the words a column has room for.
+fn held_text(held_ms: u64) -> String {
+    let secs = held_ms / 1000;
+    if secs < 60 {
+        format!("holding {secs} s")
+    } else {
+        format!("holding {} m {:02} s", secs / 60, secs % 60)
+    }
+}
+
+/// The verdict block: what the tab exists to answer, with no theme in sight.
+/// The state and its number lead, a rule sits under each column, the window
+/// says what the average was taken over, the delta row names the window before
+/// it, the peak row carries the hold band beside the session best, and the last
+/// row says how long the state has held and which cell the link came from. A
+/// state that has nothing to compare against says so on the rows where a
+/// comparison would sit.
+fn verdict_rows(view: &AlignView, inner_w: usize) -> Vec<(AlignRow, String)> {
+    let place = |left: &str, right: &str| align_place(inner_w, left, right);
     let unit = match (view.direction, view.average) {
         (Direction::NotComparable, Some(v)) => format!("{v:.1} dB now"),
         (_, Some(v)) => format!("{v:.1} dB"),
@@ -299,49 +405,70 @@ fn align_columns(view: &AlignView, inner_w: usize) -> Vec<String> {
         ),
         None => "no peak this session".to_string(),
     };
-    let mut rows = vec![String::new(); 10];
-    rows[1] = place(
+    let state = place(
         &format!("{}  {}", view.direction.arrow(), view.direction.as_str()),
         &unit,
     );
-    rows[2] = if inner_w >= ALIGN_TWO_COL_MIN {
+    let rule = if inner_w >= ALIGN_TWO_COL_MIN {
         place(&"─".repeat(14), &"─".repeat(8))
     } else {
         format!("  {}", "─".repeat(inner_w.saturating_sub(4).min(24)))
     };
-    rows[3] = place(
+    let window = place(
         &format!("over {ALIGN_WINDOW_SECS} s · {} reads", view.window_reads),
         &format!(
             "SINR average · {}",
             quality_label("SINR", view.average.map(|v| v as f32))
         ),
     );
-    if view.direction == Direction::NotComparable {
-        // The window is still filling: the row that would carry the peak names
-        // the missing comparison, and the row under the facts says how much of
-        // the window has arrived.
+    let partial = view.direction == Direction::NotComparable;
+    let delta = if partial {
+        // The window is still filling: the row that would carry the comparison
+        // names what is missing and how much of the window has arrived.
         let covered_s = view.covered_ms / 1000;
-        rows[4] = place(
+        place(
             &format!(
                 "need {} s more of reads · {covered_s} s so far",
                 ALIGN_WINDOW_SECS.saturating_sub(covered_s)
             ),
             "",
-        );
-        rows[5] = place(
-            &format!("hold band ±{:.1} dB", crate::align::SINR_DEADBAND_DB),
-            "no 15 s before it yet",
-        );
+        )
     } else {
-        if view.cleared_at.is_some() {
-            rows[4] = place("peak cleared at the cell change", "");
+        match (view.previous, view.average) {
+            (Some(p), Some(a)) => place(
+                &format!("before it {p:.1} dB"),
+                &format!("moved {:+.1} dB", a - p),
+            ),
+            _ => String::new(),
         }
-        rows[5] = place(
-            &format!("hold band ±{:.1} dB", crate::align::SINR_DEADBAND_DB),
-            &peak,
-        );
-    }
-    rows
+    };
+    let hold = place(
+        &format!("hold band ±{:.1} dB", crate::align::SINR_DEADBAND_DB),
+        if partial {
+            "no 15 s before it yet"
+        } else {
+            &peak
+        },
+    );
+    let held = if partial {
+        String::new()
+    } else {
+        let note = match (view.cleared_at.is_some(), view.prev_pci) {
+            (true, Some(pci)) => format!("peak cleared at the cell change · from pci {pci}"),
+            (true, None) => "peak cleared at the cell change".to_string(),
+            (false, _) => String::new(),
+        };
+        place(&held_text(view.held_ms), &note)
+    };
+    vec![
+        (AlignRow::Blank, String::new()),
+        (AlignRow::State, state),
+        (AlignRow::Rule, rule),
+        (AlignRow::Fact, window),
+        (AlignRow::Fact, delta),
+        (AlignRow::Fact, hold),
+        (AlignRow::Fact, held),
+    ]
 }
 
 /// The one context row, in the three groups the sketch draws: each reading with
@@ -3898,7 +4025,10 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{align_body, cqi_label, graphs_panel, split, throughput_panel, visible_rows};
+    use super::{
+        align_body, align_face, cqi_label, graphs_panel, split, throughput_panel, visible_rows,
+        AlignRow,
+    };
     use crate::app::{App, Tab};
     use crate::theme::{GraphStyle, Theme};
 
@@ -4641,32 +4771,163 @@ mod tests {
         );
     }
 
+    /// The face the builder returns for one sweep phase, with no frame and no
+    /// theme in the way: the rows it would draw inside a panel of that size.
+    fn sweep_face(inner_w: usize, inner_h: usize, rows: usize) -> Vec<(AlignRow, String)> {
+        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        all.truncate(rows);
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.set_align_samples(all);
+        let view = app.align_view();
+        let sig = app
+            .snap
+            .as_ref()
+            .expect("the fixture snapshot")
+            .signal
+            .clone();
+        align_face(&view, &app, &sig, inner_w, inner_h)
+    }
+
+    #[test]
+    fn the_align_face_keeps_the_verdict_rows_and_adds_the_delta() {
+        let face = sweep_face(118, 32, 46);
+        let kinds: Vec<AlignRow> = face.iter().take(7).map(|(k, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                AlignRow::Blank,
+                AlignRow::State,
+                AlignRow::Rule,
+                AlignRow::Fact,
+                AlignRow::Fact,
+                AlignRow::Fact,
+                AlignRow::Fact,
+            ],
+            "the verdict block is seven rows: {face:?}"
+        );
+        let text: Vec<&str> = face.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(
+            text[4].contains("before it") && text[4].contains("dB"),
+            "the delta row names the window before this one: {}",
+            text[4]
+        );
+        assert!(
+            text[4].contains('+') || text[4].contains('-'),
+            "the move carries its sign: {}",
+            text[4]
+        );
+        assert!(
+            text[6].contains("holding"),
+            "the hold time sits under the state: {}",
+            text[6]
+        );
+        let state = text
+            .iter()
+            .position(|t| t.contains("DEGRADING"))
+            .expect("the state row");
+        assert!(state < 6, "the state row leads the block: {face:?}");
+    }
+
+    #[test]
+    fn the_align_face_degrades_in_a_fixed_order() {
+        let kinds = |face: &[(AlignRow, String)]| -> Vec<AlignRow> {
+            let mut out: Vec<AlignRow> = Vec::new();
+            for (kind, _) in face {
+                if !out.contains(kind) {
+                    out.push(*kind);
+                }
+            }
+            out
+        };
+
+        // Seven rows is the verdict block exactly: nothing else is drawn.
+        let tight = sweep_face(118, 7, 46);
+        assert_eq!(tight.len(), 7, "{tight:?}");
+        assert!(
+            !kinds(&tight).contains(&AlignRow::Strip),
+            "the strip is dropped whole: {tight:?}"
+        );
+
+        // The eighth row goes to the strip, before any fact row.
+        let with_strip = sweep_face(118, 8, 46);
+        assert_eq!(with_strip.len(), 8, "{with_strip:?}");
+        assert_eq!(with_strip[7].0, AlignRow::Strip, "{with_strip:?}");
+        assert!(
+            !kinds(&with_strip).contains(&AlignRow::Context),
+            "the context readings wait for their own room: {with_strip:?}"
+        );
+
+        // With the room for all three the order on screen is the order of the
+        // zones: the block, the strip, then the readings.
+        let full = sweep_face(118, 18, 46);
+        assert_eq!(
+            kinds(&full),
+            vec![
+                AlignRow::Blank,
+                AlignRow::State,
+                AlignRow::Rule,
+                AlignRow::Fact,
+                AlignRow::Strip,
+                AlignRow::Context,
+            ],
+            "{full:?}"
+        );
+        assert!(
+            full.len() <= 18,
+            "the face never outgrows the panel: {full:?}"
+        );
+    }
+
     #[test]
     fn the_align_tab_matches_the_reference_rows() {
-        let rows = sweep_lines(120, 34, 35);
         // The panel takes the whole test area, so its top border is row 0 and
-        // the body starts at row 1.
-        let body: Vec<String> = rows[1..7]
-            .iter()
-            .map(|r| {
-                let inner: String = r
-                    .chars()
-                    .skip(1)
-                    .take(r.chars().count().saturating_sub(2))
-                    .collect();
-                inner.trim().to_string()
-            })
-            .collect();
+        // the body starts at row 1. The verdict block is the first seven rows
+        // in both branches, and the strip is the row under it.
+        let inner = |r: &String| -> String {
+            let text: String = r
+                .chars()
+                .skip(1)
+                .take(r.chars().count().saturating_sub(2))
+                .collect();
+            text.trim().to_string()
+        };
+
+        let rows = sweep_lines(120, 34, 35);
+        let body: Vec<String> = rows[1..8].iter().map(inner).collect();
         let expected = [
             "",
             "-  HOLD HERE             12.0 dB",
             "──────────────           ────────",
             "over 15 s · 4 reads      SINR average · fair",
-            "",
+            "before it 12.0 dB        moved +0.0 dB",
             "hold band ±3.6 dB        peak this session 12.0 dB · 28 s ago",
+            "holding 32 s",
         ];
         for (i, want) in expected.iter().enumerate() {
-            assert_eq!(&body[i], want, "row {}: {}", i + 2, body[i]);
+            assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
+        }
+        assert!(
+            inner(&rows[8]).starts_with("30 s"),
+            "the strip is the row under the block: {}",
+            rows[8]
+        );
+
+        // A window with nothing to compare against keeps its own two rows and
+        // leaves the hold time blank, because no state has held yet.
+        let partial = sweep_lines(120, 34, 3);
+        let body: Vec<String> = partial[1..8].iter().map(inner).collect();
+        let expected = [
+            "",
+            "·  NOT COMPARABLE YET    2.0 dB now",
+            "──────────────           ────────",
+            "over 15 s · 3 reads      SINR average · poor",
+            "need 7 s more of reads · 8 s so far",
+            "hold band ±3.6 dB        no 15 s before it yet",
+            "",
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
         }
     }
 
