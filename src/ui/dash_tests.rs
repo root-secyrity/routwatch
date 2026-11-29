@@ -731,8 +731,7 @@ fn an_older_event_keeps_one_row() {
     );
 }
 
-/// The reason the panel moved: the log reads like the Device tab's, so the
-/// border runs the whole body width instead of a column's.
+/// The panel's border closes in the body's last column.
 #[test]
 fn the_events_panel_spans_the_body_width() {
     let app = app(120);
@@ -755,8 +754,8 @@ fn the_events_panel_spans_the_body_width() {
     );
 }
 
-/// The clients pane did not shrink to make room, it moved: it keeps its rows
-/// above the log and still names every client the household has.
+/// The clients pane keeps its rows above the events panel and still names
+/// every client it is given.
 #[test]
 fn the_clients_pane_sits_above_the_events_panel() {
     let app = app(120);
@@ -787,8 +786,7 @@ fn the_clients_pane_sits_above_the_events_panel() {
     }
 }
 
-/// The complaint the round answers: a message that needed two rows in a column
-/// reads on one row when the panel owns the body width.
+/// A message wider than a side column reads on one row at body width.
 #[test]
 fn a_wide_events_panel_reads_a_long_message_on_one_row() {
     let mut app = app(120);
@@ -834,5 +832,40 @@ fn an_incident_line_keeps_its_no_cause_clause() {
     assert!(
         row.contains("· no cause"),
         "the clause the row exists for is cut: {row}"
+    );
+}
+
+/// The row threshold is a promise the docs state, so both sides of it are read:
+/// one row shorter and the band keeps the side by side shape.
+#[test]
+fn the_dashboard_band_splits_only_at_its_row_threshold() {
+    let app = app(120);
+    let wide = render_to_string(&app, 150, 44);
+    let events = wide
+        .lines()
+        .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
+        .expect("the events panel owns its row at the threshold");
+    let corners: Vec<usize> = events
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c == '┐')
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        corners,
+        vec![149],
+        "the events panel spans the body: {events}"
+    );
+
+    let short = render_to_string(&app, 150, 43);
+    assert!(
+        short.lines().all(|l| !l.starts_with("┌ EVENTS / ERRORS")),
+        "one row short of the threshold the panel shares the clients row\n{short}"
+    );
+    assert!(
+        short
+            .lines()
+            .any(|l| l.contains("┌ CLIENTS") && l.contains("┌ EVENTS / ERRORS")),
+        "below the threshold the two panels sit side by side\n{short}"
     );
 }

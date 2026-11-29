@@ -3969,8 +3969,8 @@ mod tests {
             false,
         );
         let text = render_to_string(&app, 160, 44);
-        // The tail is the word a cut row used to lose; a wrap may put it on a
-        // row of its own, so the frame is read for the word, not the phrase.
+        // The tail is what a cut row loses; a wrap may put it on a row of its
+        // own, so the frame is read for the word, not the phrase.
         assert!(
             text.contains("at all here"),
             "the verdict lost its tail\n{text}"
@@ -4016,8 +4016,7 @@ mod tests {
         );
     }
 
-    /// The log reads like the Device tab's: its border runs the body width
-    /// under both columns instead of sitting in the narrow left one.
+    /// The log's border closes in the body's last column.
     #[test]
     fn the_write_log_spans_the_body_width() {
         let mut app = fixture_app();
@@ -4043,8 +4042,8 @@ mod tests {
         );
     }
 
-    /// The footer rule is the panel's, not the column's: a body wide log still
-    /// ends with the sentence that says it is memory only.
+    /// The footer is the log's last row at any width: a log that cannot say it
+    /// is memory only has no business showing rows.
     #[test]
     fn the_write_log_keeps_its_footer_at_full_width() {
         let mut app = fixture_app();
@@ -4084,8 +4083,30 @@ mod tests {
         );
     }
 
-    /// The complaint the round answers: a verdict that needed two rows in the
-    /// left column reads on one row when the log owns the body width.
+    /// The row threshold is a promise the docs state, so both sides of it are
+    /// read: one row shorter and the log stays inside the left column.
+    #[test]
+    fn the_bands_log_leaves_the_column_only_at_its_row_threshold() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        for (height, expected) in [(32u16, 159usize), (31, 53)] {
+            let text = render_to_string(&app, 160, height);
+            let top = text
+                .lines()
+                .find(|l| l.starts_with("┌ 6 WRITE LOG"))
+                .expect("the write log is drawn at both heights");
+            let corner = top
+                .chars()
+                .position(|c| c == '┐')
+                .expect("the log panel closes");
+            assert_eq!(
+                corner, expected,
+                "at {height} rows the log closes in column {expected}: {top}"
+            );
+        }
+    }
+
+    /// A verdict wider than the left column reads on one row at body width.
     #[test]
     fn a_wide_write_log_reads_a_verdict_on_one_row() {
         let mut app = fixture_app();
@@ -4102,7 +4123,7 @@ mod tests {
             .lines()
             .filter(|l| l.contains("100006") || l.contains("authenticating"))
             .collect();
-        assert_eq!(rows.len(), 1, "a 75 cell verdict fits one row\n{text}");
+        assert_eq!(rows.len(), 1, "a 78 cell verdict fits one row\n{text}");
         assert!(
             !rows[0].contains('…'),
             "nothing is cut on a body wide row: {}",

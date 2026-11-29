@@ -955,7 +955,7 @@ const EVENT_PREFIX: usize = 14;
 /// blank, and the entry rows under them.
 const DASH_EVENTS_ROWS: u16 = 7;
 /// The rows the clients panel needs above it: two borders, the column header
-/// and the client rows the fixture-sized household shows.
+/// and three client rows, after which the panel prints a "+N more" row.
 const DASH_CLIENTS_ROWS: u16 = 6;
 /// The bottom band is split into two body wide panels only when it can pay for
 /// both; below this it keeps the side by side shape, which is narrower but
@@ -1101,8 +1101,8 @@ pub fn dashboard(f: &mut Frame, area: Rect, app: &App) {
         signal_map(f, map, app, mode);
         throughput(f, thr, app, mode);
         if bottom.height >= DASH_EVENTS_MIN_H {
-            // A message is read, not guessed: the log takes the body width the
-            // way the Device tab's does, and the clients pane sits above it.
+            // An event's message is the one text here nobody can paraphrase,
+            // so it takes the body width and the clients pane sits above it.
             let [c, e] = Layout::vertical([
                 Constraint::Min(DASH_CLIENTS_ROWS),
                 Constraint::Min(DASH_EVENTS_ROWS),
