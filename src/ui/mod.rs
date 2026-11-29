@@ -2990,7 +2990,7 @@ mod tests {
     /// order, directly above the keys it names.
     #[test]
     fn the_help_groups_the_keys_under_a_heading() {
-        // Wrapping makes the list taller than its 45 source rows, so the whole
+        // Wrapping makes the list taller than its source rows, so the whole
         // list needs the drawn height, not the row count.
         let text = help_frame(120, 60, false);
         assert!(

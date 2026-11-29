@@ -597,9 +597,9 @@ why each one is stated instead of hidden.
   width every panel test below that threshold is written against.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
-  answers it without a command. The header's right side keeps its 34 column reserve
-  untouched: the version grows the brand's span and the detail beside it is given that
-  much less room, so a narrow terminal drops the version and keeps the session state.
+  answers it without a command. The header keeps the 34 columns it reserves for its left
+  side: the version grows the brand's span and the detail beside it is given that much
+  less room, so a narrow terminal drops the version and keeps the session state.
 - **A long message is wrapped where it can be, cut only with a mark, and never clipped
   in silence**: in the dashboard's events pane, the Bands write log and the Device log,
   the newest entry takes up to three rows inside its panel's own row budget, so the panel
@@ -639,18 +639,19 @@ why each one is stated instead of hidden.
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
   because the plots above it are scaled to a value and this one is not.
 - **The strip is 30 columns wide at most, one per second of its window**: a wider panel
-  would buy columns the modem cannot fill, since it answers every 600 ms at best and
-  commonly every 2 s, so at 150 columns more than eight in ten columns were a repeat of
-  the value held before them. The cells the cap leaves free are left blank rather than
-  filled with held ink.
+  would buy columns no poll can fill: the fastest refresh the session runs at is 600 ms
+  and the default soak above uses 2 s, so at 150 columns a column would stand for 219 ms
+  and most of them would repeat the value held before them. The share of repeated columns
+  is unverified. The cells the cap leaves free are left blank rather than filled with
+  held ink.
 - **The strip names the scale its ink is drawn against**: the default scale is the
   smallest and largest read inside the window, so a one dB ramp and a ten dB ramp draw
   the same height and a small move is readable at all. From two ink rows up the block
   prints the high read at its top and the low read at its floor, repeats the pair in the
   zone's title, and spends one row on a time axis marking the start of the window, its
   middle and the newest read. `h` on the Align tab flips the scale to the whole SINR
-  range, -10 to 30 dB, which answers the other question, where those reads sit in the
-  band the modem can report at all; the notice says which scale is drawn. A block of one
+  range, -10 to 30 dB, the band `SINR_RANGE` names, which answers the other question,
+  where those reads sit in that band; the notice says which scale is drawn. A block of one
   row has no vertical scale to name, so it keeps the window's two ends in time on the ink
   row itself and spends no row on an axis. When the session polls slower than a column is
   wide, the title says the refresh and the seconds a column stands for, because otherwise

@@ -250,8 +250,8 @@ const ALIGN_SPLIT_MIN_W: u16 = 130;
 
 /// The cells the left column takes when the body splits. The widest row it has
 /// to hold is the hold time beside the note that the peak was cleared at a cell
-/// change, 67 cells with the indent, so a narrower column would clip the end of
-/// a sentence, which is the cut text this layout exists to remove.
+/// change, so a narrower column would clip the end of a sentence, which is the
+/// cut text this layout exists to remove.
 const ALIGN_COL_LEFT_W: u16 = 68;
 
 /// What each column spends its own height on when the body splits. The aim and
@@ -538,8 +538,6 @@ fn align_face_of(
             // use.
             AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS + title_h(AlignZone::Ledger),
             AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
-            // A one row block has no vertical scale to name, so the axis is
-            // only asked for when the block can be read against two ends.
             AlignZone::StripAxis => strip_axis_h(inner_h),
             // The rest of the table, and the only zone granted in part: a table
             // that prints some of its rows and names the remainder is still a
@@ -721,10 +719,9 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
     let strip_w = strip_width(inner_w);
     let slots = align_strip(app, strip_w);
     let span = strip_scale(app, &slots);
-    // A window with no range to draw is said in words: a bar at half the
-    // block's height would read as a level the reads never reached. The row
-    // still carries the window's right end, so the strip is anchored in time
-    // whether or not it has a shape.
+    // A window with no range to draw is said in words (see ALIGN_FLAT_EPS).
+    // The row still carries the window's right end, so the strip is anchored
+    // in time whether or not it has a shape.
     let tail = " ┤ now";
     let flat_budget = if axis && rows >= 2 {
         inner_w
@@ -745,8 +742,8 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         }
         return vec![format!("{word}{tail}")];
     }
-    // One ink row has no vertical scale to name, so it names its two ends in
-    // time on the row itself, which is all a short panel has room for.
+    // The shape a block without an axis row takes: the two ends in time on
+    // the ink row itself, which is all a short panel has room for.
     if rows == 1 || !axis {
         let mut out = Vec::with_capacity(rows);
         for row in 0..rows {
@@ -804,7 +801,7 @@ fn strip_width(inner_w: usize) -> usize {
 /// The two reads the strip's ink is drawn against. The window's own ends are
 /// the default because aiming is a comparison with the last half minute; the
 /// fixed range answers the other question, where those reads sit in the band
-/// the modem can report at all.
+/// `SINR_RANGE` names.
 fn strip_scale(app: &App, slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
     if app.align_scale_absolute {
         return Some((f64::from(SINR_RANGE.0), f64::from(SINR_RANGE.1)));
@@ -824,9 +821,8 @@ fn strip_span(slots: &std::collections::VecDeque<f64>) -> Option<(f64, f64)> {
     lo.is_finite().then_some((lo, hi))
 }
 
-/// The word a window with no range is drawn as, instead of a bar at half the
-/// block's height. A window whose reads span less than a fifth of a decibel
-/// has no shape to show: the number is the fact, and the slots the modem never
+/// The word a window with no range is drawn as (see ALIGN_FLAT_EPS for why a
+/// bar is wrong here): the number is the fact, and the slots the modem never
 /// answered are named in the same row so they are not lost with the ink.
 fn strip_flat_row(
     slots: &std::collections::VecDeque<f64>,
@@ -902,14 +898,15 @@ fn strip_axis_h(inner_h: usize) -> usize {
 }
 
 /// The ink the strip draws at most, one column per second of the window. The
-/// modem answers every 600 ms at best, so a wider strip spends its columns on
-/// the same value held forward: at 150 columns an uncapped strip stands for
-/// 219 ms a column, well under the fastest answer the modem gives.
+/// fastest poll the session runs at is 600 ms, so a wider strip spends its
+/// columns on the same value held forward: at 150 columns a column would stand
+/// for 219 ms, well under that floor.
 const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
 
-/// The range below which a window is called flat rather than drawn. A fifth of
-/// a decibel is under the rounding of one reading, so a span this small is
-/// noise and a shape drawn from it would be invented.
+/// The range below which a window is called flat rather than drawn. The strip
+/// has eight levels, so a fifth of a decibel cannot fill one of them: a bar
+/// drawn from a span this small would claim a level the reads never reached.
+/// Whether the modem's own reporting step is finer than that is unverified.
 const ALIGN_FLAT_EPS: f64 = 0.2;
 
 /// The cells the labels take around the ink: the window length before it and
@@ -6065,9 +6062,8 @@ mod tests {
         align_face(&view, &app, &sig, inner_w, inner_h)
     }
 
-    /// Every drawn zone names itself and says what it is for, and a zone that
-    /// was dropped takes its title with it: a title over nothing is worse than
-    /// no title, because it promises a block the panel never drew.
+    /// Every drawn zone names itself and says what it is for, and the title of
+    /// a zone the panel dropped is dropped with it.
     #[test]
     fn every_align_zone_has_a_title() {
         let titles = |face: &[(AlignRow, String)]| -> Vec<String> {
@@ -6284,7 +6280,7 @@ mod tests {
                 "the columns do not touch: {row}"
             );
         }
-        // The sentence that was clipped by a narrower column is whole.
+        // The widest left row fits its column, so no sentence is cut.
         assert!(
             wide.iter().any(|l| l.contains("peak this session")),
             "{wide:#?}"
@@ -6713,7 +6709,6 @@ mod tests {
             !fast.contains("poll"),
             "a poll faster than a column says nothing: {fast}"
         );
-        // The note is a luxury of width: a narrow column keeps the scale.
         let tight = title_of(&frame(2_000, 60, 16));
         assert!(!tight.contains("poll"), "a narrow title drops it: {tight}");
         assert!(tight.chars().count() <= 60, "no title is clipped: {tight}");
