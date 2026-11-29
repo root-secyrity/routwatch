@@ -488,8 +488,8 @@ fn header_version_text() -> String {
 }
 
 /// The room the left side needs before the version may join the brand. Under
-/// it the header prints the brand alone, so a narrow terminal keeps the PLMN
-/// and the state word it had before the version existed.
+/// it the header prints the brand alone, so a narrow terminal spends its room
+/// on the PLMN and the state word instead.
 const HEADER_VERSION_MIN_W: u16 = 70;
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
@@ -2927,6 +2927,21 @@ mod tests {
         assert!(
             !short.contains(&want),
             "a 60 column header spent its room on the version: {short}"
+        );
+        // The threshold is a boundary, not a direction: one column below it the
+        // version is gone, and from it up it is drawn at every width.
+        let has = |w: u16| {
+            render_to_string(&fixture_app(), w, 20)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .contains(&want)
+        };
+        let fit = (40..160u16).find(|w| has(*w)).expect("some width names it");
+        assert!(!has(fit - 1), "the version appears below its threshold");
+        assert!(
+            (fit..160).all(has),
+            "the version comes and goes above its threshold"
         );
     }
 

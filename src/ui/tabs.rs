@@ -903,8 +903,8 @@ fn strip_axis_h(inner_h: usize) -> usize {
 
 /// The ink the strip draws at most, one column per second of the window. The
 /// modem answers every 600 ms at best, so a wider strip spends its columns on
-/// the same value held forward: measured at 150 columns, the old width gave a
-/// column 219 ms and over eight in ten of them were repetition.
+/// the same value held forward: at 150 columns an uncapped strip stands for
+/// 219 ms a column, well under the fastest answer the modem gives.
 const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
 
 /// The range below which a window is called flat rather than drawn. A fifth of
@@ -6121,6 +6121,21 @@ mod tests {
         let tight = sweep_face(118, 7, 46);
         assert_eq!(tight.len(), 7, "{tight:?}");
         assert!(titles(&tight).is_empty(), "{tight:?}");
+
+        // The boundary is the constant itself, found by measurement: the
+        // smallest body that names its zones is the threshold, so a budget
+        // that swallowed titles above it would be caught here.
+        let named = |h: usize| !titles(&sweep_face(118, h, 46)).is_empty();
+        let first = (1..30).find(|h| named(*h)).expect("some body is titled");
+        assert_eq!(
+            first,
+            super::ALIGN_TITLE_MIN_H,
+            "the titles start at {first} rows, not at the threshold"
+        );
+        assert!(
+            (first..30).all(named),
+            "a taller body dropped its titles again"
+        );
     }
 
     #[test]
@@ -6285,6 +6300,31 @@ mod tests {
         };
         assert_eq!(col("VERDICT ·"), Some(3), "{narrow:#?}");
         assert_eq!(col("RADIO NOW"), Some(3), "{narrow:#?}");
+
+        // The boundary is the constant itself, found by measurement: the
+        // narrowest terminal that draws the readings beside the aim is the
+        // threshold, and every wider one splits too.
+        let split_at = |w: u16| -> bool {
+            let lines = sweep_lines(w, 44, 46);
+            let find = |needle: &str| -> Option<usize> {
+                lines
+                    .iter()
+                    .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
+            };
+            find("VERDICT ·") != find("RADIO NOW")
+        };
+        let first = (100..200u16)
+            .find(|w| split_at(*w))
+            .expect("some width splits");
+        assert_eq!(
+            first,
+            super::ALIGN_SPLIT_MIN_W,
+            "the split starts at {first} columns, not at the threshold"
+        );
+        assert!(
+            (first..200).step_by(7).all(split_at),
+            "a wider terminal fell back to one column"
+        );
     }
 
     #[test]
@@ -6576,7 +6616,7 @@ mod tests {
             .position(|r| r.contains("┤ now"))
             .expect("the strip row");
         let strip = &rows[at];
-        // The ink is capped, so the strip no longer runs to the border: its
+        // The ink is capped, so it does not reach the border: the strip's
         // right end is the mark that names the newest read, and nothing but
         // blank panel follows it.
         let (_, tail) = strip.split_once("┤ now").expect("the right end");

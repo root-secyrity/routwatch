@@ -598,8 +598,8 @@ why each one is stated instead of hidden.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header's right side keeps its 34 column reserve
-  untouched: the version is spent out of the brand's own span, so a narrow terminal drops
-  the version and keeps the session state instead.
+  untouched: the version grows the brand's span and the detail beside it is given that
+  much less room, so a narrow terminal drops the version and keeps the session state.
 - **A long message is wrapped where it can be, cut only with a mark, and never clipped
   in silence**: in the dashboard's events pane, the Bands write log and the Device log,
   the newest entry takes up to three rows inside its panel's own row budget, so the panel
