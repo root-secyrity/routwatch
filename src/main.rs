@@ -3921,7 +3921,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
         return;
     }
-    if app.write.is_settled() {
+    // A settled write holds the next key so its banner is dismissed on purpose,
+    // but the feed is a reader on top of that banner: while it is open it keeps
+    // its own Enter, Esc and space, or opening it over a finished write would
+    // silently take the keys that move and close it.
+    if app.write.is_settled() && !app.events_open {
         if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')) {
             app.settle_write(WriteState::Idle);
         }
@@ -4851,6 +4855,37 @@ mod key_tests {
         // Esc closes the feed, not the help panel.
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.events_open);
+    }
+
+    /// A settled write holds the next key to dismiss its banner, and that arm
+    /// returns before the feed is consulted: with the feed open over a finished
+    /// write, Enter, Esc and space were swallowed and the reader could neither
+    /// move nor close it.
+    #[test]
+    fn a_settled_write_does_not_take_the_keys_of_an_open_feed() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        for i in 0..3 {
+            app.log(routwatch::app::LogLevel::Info, format!("line {i}"));
+        }
+        handle_key(&mut app, key(KeyCode::Char('i')), &tx);
+        assert!(app.events_open, "i opens the feed");
+        app.settle_write(WriteState::Failed {
+            intent: WriteIntent::ResetDns,
+            err: "error 100006".into(),
+        });
+        assert!(app.write.is_settled(), "the banner is up");
+
+        // space still pauses the feed, and the banner is still up to be read.
+        handle_key(&mut app, key(KeyCode::Char(' ')), &tx);
+        assert!(app.events_paused, "space reached the feed");
+        assert!(app.write.is_settled(), "the banner was not dismissed");
+
+        // Esc closes the feed, and only then does the banner answer the keys.
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(!app.events_open, "Esc closed the feed");
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(!app.write.is_settled(), "Enter dismissed the banner");
     }
 
     /// The overlay's window is a contract between the renderer and the keys: the
