@@ -12,15 +12,22 @@ use crate::ui::dash::{GAP_W, GUTTER_W, STATS_W};
 use crate::ui::{render_to_string, tab_from_key};
 use ratatui::style::Color;
 
-/// The three identity colours, fixed by the panel contract and never taken from
-/// the theme: a metric keeps its chip colour on every frame.
+/// The three identity hues of the panel contract. A palette that leaves the
+/// background to the terminal, which is the palette these tests draw with,
+/// gets them unchanged.
 const ID_RSRP: Color = Color::Rgb(0x6c, 0xb2, 0xff);
 const ID_RSRQ: Color = Color::Rgb(0x31, 0xc8, 0xde);
 const ID_SINR: Color = Color::Rgb(0xc4, 0x8f, 0xec);
-/// The state colours: green good, amber fair, red poor.
-const GOOD: Color = Color::Rgb(0x74, 0xdf, 0x7c);
-const FAIR: Color = Color::Rgb(0xf4, 0xb1, 0x3c);
-const POOR: Color = Color::Rgb(0xff, 0x6a, 0x5a);
+
+/// The state colour of one step in the palette the test app draws with: the
+/// cells take it from the theme, so the expectation has to come from the same
+/// place or it is a second table to keep in step.
+fn state_colour(step: u8) -> Color {
+    Theme::get(TEST_THEME).step_color(step)
+}
+
+/// The palette every test in this module renders with.
+const TEST_THEME: &str = "terminal";
 
 fn app(samples: usize) -> App {
     let snap: crate::model::Snapshot =
@@ -478,9 +485,9 @@ fn the_three_measured_readings_get_three_states_and_three_heights() {
     let frame = render_to_string(&a, 120, 42);
     let buf = buffer_of(&a, 120, 42);
     for (metric, bar, colour, state) in [
-        ("RSRP", '▄', FAIR, "now fair"),
-        ("RSRQ", '▇', GOOD, "now good"),
-        ("SINR", '▃', POOR, "now poor"),
+        ("RSRP", '▄', state_colour(1), "now fair"),
+        ("RSRQ", '▇', state_colour(2), "now good"),
+        ("SINR", '▃', state_colour(0), "now poor"),
     ] {
         let row = row_of(&frame, &format!("▍{metric}"));
         assert!(row.contains(state), "{metric} must name {state}: {row}");
@@ -496,6 +503,102 @@ fn the_three_measured_readings_get_three_states_and_three_heights() {
             colour,
             "{metric} state colour"
         );
+    }
+}
+
+/// The same app, drawn with another palette, so a colour claim can be measured
+/// on a theme that paints its own panel.
+fn themed(name: &str, rsrp: f64, rsrq: f64, sinr: f64) -> App {
+    let mut a = one_sample(rsrp, rsrq, sinr);
+    a.theme = Theme::get(name);
+    a
+}
+
+#[test]
+fn the_dashboard_state_colours_come_from_the_theme() {
+    // `paper` paints a light panel. The three state colours used to be RGB
+    // literals in this module, so they were drawn on paper unchanged and no
+    // palette could reach them.
+    let a = themed("paper", -96.0, -6.0, 1.0);
+    let paper = Theme::get("paper");
+    let frame = render_to_string(&a, 120, 42);
+    let buf = buffer_of(&a, 120, 42);
+    for (metric, step) in [("RSRP", 1u8), ("RSRQ", 2), ("SINR", 0)] {
+        assert_eq!(
+            newest_cell_colour(&frame, &buf, metric),
+            paper.step_color(step),
+            "{metric} must carry the palette's own state colour"
+        );
+    }
+
+    // The legend reads the same source as the cells, so the whole frame is
+    // searched: not one cell may carry the old literal.
+    const OLD: [Color; 3] = [
+        Color::Rgb(0x74, 0xdf, 0x7c),
+        Color::Rgb(0xf4, 0xb1, 0x3c),
+        Color::Rgb(0xff, 0x6a, 0x5a),
+    ];
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            assert!(
+                !OLD.contains(&buf[(x, y)].fg),
+                "a literal state colour survived at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_dashboard_identity_colours_come_from_the_theme() {
+    use crate::theme::{contrast, NONTEXT_FLOOR};
+    use crate::ui::dash::identity_color;
+
+    // A palette that leaves the background alone keeps the panel's own hues.
+    let terminal = Theme::get(TEST_THEME);
+    assert_eq!(identity_color(&terminal, ID_RSRP, terminal.accent), ID_RSRP);
+    assert_eq!(identity_color(&terminal, ID_RSRQ, terminal.value), ID_RSRQ);
+    assert_eq!(identity_color(&terminal, ID_SINR, terminal.title), ID_SINR);
+
+    // On a light painted panel the three hues measure 2.03:1, 1.84:1 and
+    // 2.27:1, under the floor for a colour that carries meaning, so each chip
+    // takes its own theme slot.
+    let a = themed("paper", -96.0, -6.0, 1.0);
+    let paper = Theme::get("paper");
+    let frame = render_to_string(&a, 120, 42);
+    let buf = buffer_of(&a, 120, 42);
+    for (metric, hue, slot) in [
+        ("RSRP", ID_RSRP, paper.accent),
+        ("RSRQ", ID_RSRQ, paper.value),
+        ("SINR", ID_SINR, paper.title),
+    ] {
+        let y = row_index(&frame, &format!("▍{metric}"));
+        assert_eq!(buf[(2, y)].symbol(), "▍", "{metric} chip exists");
+        assert_ne!(buf[(2, y)].fg, hue, "{metric} kept an unreadable chip");
+        assert_eq!(buf[(2, y)].fg, slot, "{metric} chip colour");
+        assert_eq!(buf[(3, y)].fg, slot, "{metric} label colour");
+    }
+
+    // Whatever the palette, the three chips stay three channels: a shared
+    // colour would merge two metrics into one row the eye cannot separate,
+    // and a chip below the floor on its own panel is not a channel either.
+    for name in crate::theme::names().iter().filter(|n| **n != "auto") {
+        let t = Theme::get(name);
+        let chips = [
+            identity_color(&t, ID_RSRP, t.accent),
+            identity_color(&t, ID_RSRQ, t.value),
+            identity_color(&t, ID_SINR, t.title),
+        ];
+        for (i, a) in chips.iter().enumerate() {
+            for b in chips.iter().skip(i + 1) {
+                assert_ne!(a, b, "{name}: two metrics share a chip colour");
+            }
+            if let Some(ratio) = contrast(*a, t.bg) {
+                assert!(
+                    ratio >= NONTEXT_FLOOR,
+                    "{name}: chip {i} measures {ratio:.2}:1 on its own panel"
+                );
+            }
+        }
     }
 }
 
@@ -522,7 +625,7 @@ fn one_normalised_value_colours_and_sizes_a_cell() {
     // 0.66 of the RSRP range is -76.64 dBm: -77 is still fair, -76 is good,
     // and both sit at the same bar height. A colour taken from a separate
     // threshold table would put the two on the same side of the line.
-    for (value, colour) in [(-77.0, FAIR), (-76.0, GOOD)] {
+    for (value, colour) in [(-77.0, state_colour(1)), (-76.0, state_colour(2))] {
         let a = one_sample(value, -6.0, 1.0);
         let frame = render_to_string(&a, 120, 42);
         let buf = buffer_of(&a, 120, 42);
@@ -613,7 +716,9 @@ fn the_signal_map_keeps_its_height_glyphs_and_its_three_channels() {
         .collect();
     states.dedup();
     assert!(
-        states.contains(&GOOD) || states.contains(&FAIR) || states.contains(&POOR),
+        states.contains(&state_colour(2))
+            || states.contains(&state_colour(1))
+            || states.contains(&state_colour(0)),
         "no state colour survived: {states:?}"
     );
 }

@@ -494,8 +494,13 @@ why each one is stated instead of hidden.
   connection state, errors and warnings), an identifier (`B1`, `n78`, an IMEI, a tab
   number) keeps the body colour in one piece, and every fact is stated in words, so a
   reader without colour loses nothing. `terminal` defers the slot to the user's
-  palette and no setting exists for it yet; every shipped palette clears AA contrast
-  against the background it is drawn on.
+  palette and no setting exists for it yet. Each slot of every shipped palette is
+  measured against the surface it is drawn on, against three stated floors: 4.5:1 for
+  body text and readings, 3.0:1 for a colour that carries meaning beside a word, and
+  1.5:1 for structure the eye follows rather than reads (a border, the fill of the
+  selected row). A slot the terminal owns has no channels to read, so it gets no
+  verdict at all rather than a false one, and the count of unmeasurable slots per
+  palette is itself asserted.
 
 - **The cells catalog stores, it does not judge**: `$XDG_DATA_HOME/routwatch/cells.json`
   holds one record per serving cell that a radio read has seen, and `routwatch cells

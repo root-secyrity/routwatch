@@ -36,7 +36,12 @@ unattended.
 | A redacted snapshot drops the serving cell and keeps the radio shape | `a_redacted_snapshot_hides_the_serving_cell` | `src/report.rs` |
 | A dump file is private and never overwrites another | `new_files_are_0600_and_existing_ones_are_refused` | `src/output.rs` |
 | Quitting the TUI closes the router session | `stopping_the_worker_logs_out_before_acknowledging` | `src/worker.rs` |
-| The selected client row stays readable in every palette | `every_rgb_theme_keeps_body_and_muted_text_legible` | `src/theme.rs` |
+| Every slot a palette loads clears the floor of the surface it is drawn on | `every_loaded_slot_clears_the_contrast_floor` | `src/theme.rs` |
+| A colour the terminal owns gets no contrast verdict, not a false one | `a_non_rgb_pair_reports_no_verdict` | `src/theme.rs` |
+| No derived slot resolves to the panel background | `no_derived_slot_resolves_to_the_background` | `src/theme.rs` |
+| A magenta value is refused whatever key carried it | `a_magenta_value_is_refused_whatever_key_carried_it` | `src/theme.rs` |
+| The dashboard state colours come from the theme | `the_dashboard_state_colours_come_from_the_theme` | `src/ui/dash_tests.rs` |
+| The dashboard identity chips stay three readable channels | `the_dashboard_identity_colours_come_from_the_theme` | `src/ui/dash_tests.rs` |
 | The ask-for-a-model document carries no identity | `the_shared_document_has_no_identity_and_keeps_the_shapes` | `src/share.rs` |
 | The Align face loses whole zones, never half of one | `the_align_face_degrades_in_a_fixed_order` | `src/ui/tabs.rs` |
 | The Align context readings are drawn at every width | `the_context_rows_survive_a_narrow_panel` | `src/ui/tabs.rs` |

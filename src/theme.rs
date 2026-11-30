@@ -187,11 +187,13 @@ pub fn next_name(current: &str) -> &'static str {
     THEME_NAMES[(i + 1) % THEME_NAMES.len()]
 }
 
-/// Relative luminance of an RGB colour; other slots have no measurable value.
-fn luminance(c: Color) -> f64 {
+/// Relative luminance of an RGB colour. A named or reset slot has none: the
+/// terminal owns that colour and the application never learns its channels,
+/// so there is no number to return and no honest default either.
+fn luminance(c: Color) -> Option<f64> {
     let (r, g, b) = match c {
         Color::Rgb(r, g, b) => (r, g, b),
-        _ => return 0.0,
+        _ => return None,
     };
     let ch = |v: u8| {
         let s = v as f64 / 255.0;
@@ -201,18 +203,67 @@ fn luminance(c: Color) -> f64 {
             ((s + 0.055) / 1.055).powf(2.4)
         }
     };
-    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    Some(0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b))
 }
 
-/// WCAG contrast ratio between two opaque colours (1.0 … 21.0).
-pub fn contrast(a: Color, b: Color) -> f64 {
-    let (la, lb) = (luminance(a), luminance(b));
+/// WCAG contrast ratio between two opaque colours (1.0 to 21.0), or no
+/// verdict when either side is not an RGB value. Treating an unknown colour
+/// as black reported 1.00:1 for pairs that were never measured, which reads
+/// as the worst possible result instead of as no result.
+pub fn contrast(a: Color, b: Color) -> Option<f64> {
+    let (la, lb) = (luminance(a)?, luminance(b)?);
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
+    Some((hi + 0.05) / (lo + 0.05))
 }
+
+/// Body text, and any slot that carries a reading the user must read: the
+/// WCAG AA ratio for normal text.
+pub const CONTRAST_FLOOR: f64 = 4.5;
+/// Slots that carry meaning beside a word rather than the word itself: a
+/// state colour, a title, muted text. The WCAG floor for non-text content.
+pub const NONTEXT_FLOOR: f64 = 3.0;
+/// Structure the eye follows rather than reads: a panel border, the fill of
+/// the selected row. No standard sets this one, so it is declared regression
+/// protection at the narrowest margin a shipped palette holds today.
+pub const STRUCTURE_FLOOR: f64 = 1.5;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb(r, g, b)
+}
+
+/// True for a colour the owner's rule bans from a derived palette: pink,
+/// magenta and anything between them. The rule is measured on the value, not
+/// on the key that carried it, because a desktop palette is free to put
+/// `#FF2BD1` under `blue`.
+///
+/// The band is hue 285 to 345 degrees with at least a fifth of full
+/// saturation: below that a colour is grey enough that its hue is not what the
+/// eye reads. A colour the terminal owns has no channels, so it is not judged
+/// here: the terminal's own palette is the user's to choose.
+fn is_magenta(c: Color) -> bool {
+    let Color::Rgb(r, g, b) = c else {
+        return false;
+    };
+    let (r, g, b) = (
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let span = max - min;
+    if max <= 0.0 || span / max < 0.2 {
+        return false;
+    }
+    let hue = if max == r {
+        60.0 * (((g - b) / span) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / span + 2.0)
+    } else {
+        60.0 * ((r - g) / span + 4.0)
+    };
+    let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+    (285.0..345.0).contains(&hue)
 }
 
 impl Theme {
@@ -225,13 +276,6 @@ impl Theme {
     /// terminal's background alone.
     pub fn paints_bg(&self) -> bool {
         self.bg != Color::Reset
-    }
-
-    /// True for the one palette that promises never to synthesise a colour.
-    /// `bg` is not the test: six themes leave it `Reset` while still owning
-    /// named colours, and a ramp over named colours must still be blended.
-    pub fn defers_to_palette(&self) -> bool {
-        self.id == "terminal"
     }
 
     /// Quality of one reading on its own fixed scale: 2 good, 1 fair, 0 poor.
@@ -588,13 +632,22 @@ fn parse_flat(text: &str) -> HashMap<String, String> {
 }
 
 fn theme_from_flat(map: &HashMap<String, String>) -> Option<Theme> {
+    // A magenta value is dropped here rather than at the key: the keys below
+    // never name magenta, and a palette file that hides one under `blue` must
+    // not get it onto the screen.
     let pick = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| map.get(*k))
             .and_then(|v| parse_hex(v))
+            .filter(|c| !is_magenta(*c))
     };
     let bg = pick(&["background", "bg", "color0"])?;
     let fg = pick(&["foreground", "fg", "color7"])?;
+    // Structure slots fall back to the terminal palette, never to the
+    // background: a border the colour of the panel behind it draws nothing,
+    // and a selected row the colour of the background marks nothing. This is
+    // the same ladder `from_ryoku` uses.
+    let fallback = terminal();
     Some(Theme {
         id: "auto".into(),
         bg,
@@ -605,10 +658,10 @@ fn theme_from_flat(map: &HashMap<String, String>) -> Option<Theme> {
         ok: pick(&["green", "color2"]).unwrap_or(fg),
         warn: pick(&["yellow", "color3"]).unwrap_or(fg),
         danger: pick(&["red", "color1"]).unwrap_or(fg),
-        border: pick(&["lighter_background", "lighter_bg", "color0"]).unwrap_or(bg),
-        selected: pick(&["selection_background", "selection"]).unwrap_or(bg),
+        border: pick(&["lighter_background", "lighter_bg", "color0"]).unwrap_or(fallback.border),
+        selected: pick(&["selection_background", "selection"]).unwrap_or(fallback.selected),
         title: pick(&["accent", "blue", "color4"]).unwrap_or(fg),
-        inverse: pick(&["bright_foreground", "bright_fg"]).unwrap_or(bg),
+        inverse: pick(&["bright_foreground", "bright_fg"]).unwrap_or(fallback.inverse),
         // `magenta` / `color5` are deliberately never consulted: no pink here.
     })
 }
@@ -632,7 +685,14 @@ fn read_ryoku(home: &Path) -> Option<Theme> {
 /// Ryoku's own scheme file: material-ish slot names plus the terminal palette.
 /// `terminal.normal.magenta` is never read.
 pub fn from_ryoku(_name: &str, scheme: &serde_json::Value) -> Theme {
-    let pick = |key: &str| scheme.get(key).and_then(|v| v.as_str()).and_then(parse_hex);
+    // Same rule as the flat files: the value decides, not the slot name.
+    let pick = |key: &str| {
+        scheme
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(parse_hex)
+            .filter(|c| !is_magenta(*c))
+    };
     let terminal_slot = |slot: &str| {
         scheme
             .get("terminal")
@@ -640,6 +700,7 @@ pub fn from_ryoku(_name: &str, scheme: &serde_json::Value) -> Theme {
             .and_then(|n| n.get(slot))
             .and_then(|v| v.as_str())
             .and_then(parse_hex)
+            .filter(|c| !is_magenta(*c))
     };
     let fallback = terminal();
     Theme {
@@ -793,47 +854,149 @@ mod tests {
     }
 
     #[test]
-    fn every_rgb_theme_keeps_body_and_muted_text_legible() {
-        // WCAG: body text 4.5:1, muted text 3:1. `terminal` is skipped - both
-        // slots come from the user's palette. Themes that leave the background
-        // alone are measured against a dark reference, like netwatch does.
+    fn a_magenta_value_is_refused_whatever_key_carried_it() {
+        // The ban used to be a comment beside the key list, so a palette that
+        // wrote magenta under `blue` painted the accent pink.
+        let mut map = HashMap::new();
+        map.insert("background".to_string(), "#101214".to_string());
+        map.insert("foreground".to_string(), "#e6e6e6".to_string());
+        map.insert("blue".to_string(), "#FF2BD1".to_string());
+        map.insert("cyan".to_string(), "#FF79C6".to_string());
+        let t = theme_from_flat(&map).expect("background and foreground are present");
+        let banned = [rgb(0xff, 0x2b, 0xd1), rgb(0xff, 0x79, 0xc6)];
+        for (slot, colour) in [("accent", t.accent), ("title", t.title), ("value", t.value)] {
+            assert!(
+                !banned.contains(&colour),
+                "the derived {slot} came out magenta"
+            );
+            assert!(
+                !is_magenta(colour),
+                "the derived {slot} is in the pink band"
+            );
+        }
+
+        // The band is the rule, so it is measured on both sides of it: the
+        // reds and blues a palette does carry must still get through.
+        for keep in ["#C62828", "#FF6A5A", "#6CB2FF", "#31C8DE", "#8A8578"] {
+            let c = parse_hex(keep).expect("six hex digits");
+            assert!(!is_magenta(c), "{keep} is not magenta");
+        }
+        for drop in ["#FF2BD1", "#FF79C6", "#C06CB0", "#7A2A6A"] {
+            let c = parse_hex(drop).expect("six hex digits");
+            assert!(is_magenta(c), "{drop} is magenta");
+        }
+
+        // A shipped palette is not derived, and dracula's own title is part of
+        // the upstream palette this build copies byte for byte.
+        assert_eq!(by_name("dracula").title, rgb(0xff, 0x79, 0xc6));
+    }
+
+    #[test]
+    fn no_derived_slot_resolves_to_the_background() {
+        // A palette file that names only the two required colours. Every
+        // other slot has to come from somewhere, and the background is the one
+        // place it may not come from.
+        let mut map = HashMap::new();
+        map.insert("background".to_string(), "#101214".to_string());
+        map.insert("foreground".to_string(), "#e6e6e6".to_string());
+        let t = theme_from_flat(&map).expect("background and foreground are present");
+        let fallback = terminal();
+
+        assert_eq!(t.bg, rgb(0x10, 0x12, 0x14));
+        for (slot, colour) in [
+            ("border", t.border),
+            ("selected", t.selected),
+            ("inverse", t.inverse),
+        ] {
+            assert_ne!(colour, t.bg, "the derived {slot} vanished into the panel");
+        }
+        assert_eq!(t.border, fallback.border);
+        assert_eq!(t.selected, fallback.selected);
+        assert_eq!(t.inverse, fallback.inverse);
+    }
+
+    #[test]
+    fn a_non_rgb_pair_reports_no_verdict() {
+        // A named or reset colour is chosen by the terminal, so there is
+        // nothing to measure. Reading it as black reported 1.00:1, which is a
+        // number and a wrong one: it names the worst possible result for a
+        // pair nobody measured.
+        assert_eq!(contrast(Color::White, Color::Reset), None);
+        assert_eq!(contrast(Color::White, Color::DarkGray), None);
+        assert_eq!(contrast(Color::Red, Color::Green), None);
+        assert_eq!(contrast(Color::Reset, rgb(0x00, 0x00, 0x00)), None);
+
+        // An RGB pair still answers with the ratio it always answered.
+        let white = contrast(rgb(0xff, 0xff, 0xff), rgb(0x00, 0x00, 0x00))
+            .expect("two RGB values have a verdict");
+        assert!((white - 21.0).abs() < 0.01, "{white}");
+        let paper = by_name("paper");
+        let body = contrast(paper.fg, paper.bg).expect("paper is all RGB");
+        assert!((body - 17.79).abs() < 0.01, "paper body text: {body}");
+    }
+
+    /// How many pairs of the table below carry a verdict on each palette, and
+    /// how many cannot be measured at all. `terminal` takes every colour from
+    /// the user's palette, and `dark` takes all but one, so a change that made
+    /// a palette unmeasurable would otherwise pass this test in silence.
+    fn expected_counts(name: &str) -> (usize, usize) {
+        match name {
+            "terminal" => (0, 11),
+            "dark" => (1, 10),
+            _ => (11, 0),
+        }
+    }
+
+    #[test]
+    fn every_loaded_slot_clears_the_contrast_floor() {
+        // A palette that leaves the background alone is measured against a
+        // dark reference, like netwatch does.
         const DARK_REFERENCE: Color = rgb(0x1a, 0x1b, 0x26);
         for name in palettes() {
             let t = by_name(name);
-            if t.id == "terminal" {
-                continue;
-            }
-            // `dark` and `paper`/`sky` mix ANSI and RGB; only pure-RGB pairs
-            // are measurable, which is what this test guards.
-            if matches!(t.fg, Color::Rgb(..)) && matches!(t.dim, Color::Rgb(..)) {
-                let bg = if t.paints_bg() { t.bg } else { DARK_REFERENCE };
+            let bg = if t.paints_bg() { t.bg } else { DARK_REFERENCE };
+            let mut measured = 0usize;
+            let mut unmeasurable = 0usize;
+            // Each row is the pair the eye actually sees: a slot against the
+            // surface it is drawn on. `inverse` is text on the accent and
+            // `selected` is a fill under body text, so neither is measured
+            // against the panel background.
+            for (what, front, back, floor) in [
+                ("body text on the panel", t.fg, bg, CONTRAST_FLOOR),
+                ("muted text on the panel", t.dim, bg, NONTEXT_FLOOR),
+                ("a reading on the panel", t.value, bg, CONTRAST_FLOOR),
+                ("the accent on the panel", t.accent, bg, NONTEXT_FLOOR),
+                ("the ok state on the panel", t.ok, bg, NONTEXT_FLOOR),
+                ("the warn state on the panel", t.warn, bg, NONTEXT_FLOOR),
+                ("the danger state on the panel", t.danger, bg, NONTEXT_FLOOR),
+                ("a title on the panel", t.title, bg, NONTEXT_FLOOR),
+                ("a border on the panel", t.border, bg, STRUCTURE_FLOOR),
+                (
+                    "body text on the selected row",
+                    t.fg,
+                    t.selected,
+                    CONTRAST_FLOOR,
+                ),
+                ("text on the accent", t.inverse, t.accent, NONTEXT_FLOOR),
+            ] {
+                // A colour the terminal owns has no channels to read, so the
+                // pair is neither a pass nor a failure: it is counted, and the
+                // counts below are what guard it.
+                let Some(ratio) = contrast(front, back) else {
+                    unmeasurable += 1;
+                    continue;
+                };
+                measured += 1;
                 assert!(
-                    contrast(t.fg, bg) >= 4.5,
-                    "{name}: body text contrast {:.1}:1 below AA",
-                    contrast(t.fg, bg)
+                    ratio >= floor,
+                    "{name}: {what} measures {ratio:.2}:1, below its floor of {floor:.1}:1"
                 );
-                assert!(
-                    contrast(t.dim, bg) >= 3.0,
-                    "{name}: muted text contrast {:.1}:1 below 3:1",
-                    contrast(t.dim, bg)
-                );
-                // A measurement is body text that happens to carry a colour.
-                if matches!(t.value, Color::Rgb(..)) {
-                    assert!(
-                        contrast(t.value, bg) >= 4.5,
-                        "{name}: value colour contrast {:.1}:1 below AA",
-                        contrast(t.value, bg)
-                    );
-                }
-                // The client list draws the selected row as fg on `selected`.
-                if matches!(t.selected, Color::Rgb(..)) {
-                    assert!(
-                        contrast(t.fg, t.selected) >= 4.5,
-                        "{name}: selected-row text contrast {:.1}:1 below AA",
-                        contrast(t.fg, t.selected)
-                    );
-                }
             }
+            assert_eq!(
+                (measured, unmeasurable),
+                expected_counts(name),
+                "{name}: measured {measured} pairs and could not measure {unmeasurable}"
+            );
         }
     }
 
@@ -1040,17 +1203,18 @@ color7 = "#EFE9DD"
 
         for name in palettes() {
             let theme = by_name(name);
-            if matches!(theme.fg, Color::Rgb(..)) && matches!(theme.bg, Color::Rgb(..)) {
+            if let Some(ratio) = contrast(theme.fg, theme.bg) {
                 assert!(
-                    contrast(theme.fg, theme.bg) >= 4.5,
-                    "{name} body text below AA"
+                    ratio >= CONTRAST_FLOOR,
+                    "{name} body text measures {ratio:.2}:1, below its floor"
                 );
             }
         }
+        let ratio = contrast(derived.fg, derived.bg)
+            .expect("a derived palette carries hex values, so it has a verdict");
         assert!(
-            contrast(derived.fg, derived.bg) >= 4.5,
-            "the derived palette is unreadable: {:.2}:1",
-            contrast(derived.fg, derived.bg)
+            ratio >= CONTRAST_FLOOR,
+            "the derived palette is unreadable: {ratio:.2}:1"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
