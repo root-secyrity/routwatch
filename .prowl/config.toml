@@ -1,8 +1,14 @@
 languages = ["auto"]
 ignore = [".mcp.json", "opencode.json", "*.log", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.ttf", "*.otf", "*.woff", "*.woff2"]
 
+# The assist and rerank path speaks the Ollama native API (/api/generate) and
+# carries no provider setting, so it cannot be pointed at a hosted model. It is
+# off because no local model is pulled: with it on, `prowl search --smart`
+# still exits 0 and returns plain matches, which reads as a rewrite or a rerank
+# that never happened. Turn it back on in the same commit that pulls a model
+# whose tag appears in `ollama list`.
 [ai]
-  enabled = true
+  enabled = false
   rerank_model = ""
-  assist_model = "gemma4:e2b"
+  assist_model = ""
   ollama_url = "http://localhost:11434"
