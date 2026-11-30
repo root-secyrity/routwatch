@@ -1,6 +1,8 @@
 # Changelog
 
 Newest first. Each section lists what changed, in the words the release uses.
+There is no 0.10.1: the number was skipped, so no tag, no release and no section
+carries it.
 
 ## 0.10.4
 
