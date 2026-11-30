@@ -255,6 +255,17 @@ pub fn observe_day(
     let src = source_total(tr, quota);
     let kind = u8::from(quota.is_some());
 
+    // A total of zero on a ledger that already holds a sound value is the
+    // firmware answering without its counters: an absent `TotalDownload` tag
+    // and a zero one parse to the same number, so zero cannot be read as a
+    // counter the router cleared. Nothing was measured, so the baseline, the
+    // day buckets and the last sound pair all stay where they are, and the
+    // next sample that does carry counters is a delta on that pair. A real
+    // clearing still arrives: the sample after it is below the baseline.
+    if src == 0 && u.last_at != 0 && u.last_total != 0 {
+        return false;
+    }
+
     // Any branch that moves the baseline re-arms the cycle's thresholds: the bar
     // went back to zero, so the crossings are ahead of it again.
     let mut restarted = false;
@@ -1194,6 +1205,42 @@ mod tests {
         save(&path, &u).expect("an old file is ours to rewrite");
         assert_eq!(load(&path).last_total, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zero_total_is_not_a_counter_reset() {
+        let day = day(20_700, 4);
+        let mut u = Usage::default();
+        observe_day(&mut u, 1_000, day, &tr(50_000_000_000_000, 1_000), None, 1);
+        let base = u.base_bytes;
+        assert_eq!(base, 50_000_000_001_000);
+
+        // The firmware answered without its counters, which parses as zero.
+        // A ledger in use cannot read that as a counter the router cleared:
+        // nothing is measured, so nothing moves.
+        let dirty = observe_day(&mut u, 1_100, day, &tr(0, 0), None, 1);
+        assert!(!dirty, "an unreported sample changes nothing");
+        assert_eq!(u.base_bytes, base, "the baseline must not fall to zero");
+        assert_eq!(u.last_dl, 50_000_000_000_000, "the last sound value stays");
+        assert_eq!(u.last_ul, 1_000);
+        assert_eq!(u.last_at, 1_000, "the moment of the last sound sample");
+        assert!(
+            u.days.is_empty(),
+            "no day gained a full counter: {:?}",
+            u.days
+        );
+
+        // The next sample that does carry counters is a delta on the last
+        // sound value, not on zero.
+        observe_day(&mut u, 1_200, day, &tr(50_000_000_002_000, 1_000), None, 1);
+        assert_eq!(u.base_bytes, base, "still the same baseline");
+        assert_eq!(u.days.len(), 1, "{:?}", u.days);
+        assert_eq!(u.days[0].dl, 2_000, "{:?}", u.days);
+        assert_eq!(
+            used(&tr(50_000_000_002_000, 1_000), None, &u),
+            2_000,
+            "the ledger reads the real delta, not the whole counter"
+        );
     }
 
     #[test]
