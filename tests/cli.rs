@@ -1636,12 +1636,19 @@ fn a_json_replay_honours_redact() {
     let file = home.join("one.rwr");
 
     // Documentation ranges only: a serial, an IMEI, a radio MAC and an operator
-    // name that must never reach a redacted replay.
+    // name that must never reach a redacted replay, and the serving cell with
+    // them. The values are chosen so
+    // that none of them is a substring of another secret in this test: a tower
+    // id of zeros would sit inside the IMEI and turn an honest pass into a
+    // failure.
     let mut snap = routwatch::model::Snapshot::default();
     snap.device.serial = Some("SYNTHSERIAL0001".into());
     snap.device.imei = Some("000000000000000".into());
     snap.device.mac = Some("02:00:00:00:0A:01".into());
     snap.plmn.name = "Test Net".into();
+    snap.signal.cell_id = Some("SYNTHCELL-7A3".into());
+    snap.signal.enodeb = Some("SYNTHENB4821".into());
+    snap.signal.tac = Some(49173);
     let frame = routwatch::record::RecordFrame::new(1, snap);
     std::fs::write(
         &file,
@@ -1667,17 +1674,26 @@ fn a_json_replay_honours_redact() {
         plain.contains("SYNTHSERIAL0001"),
         "the plain run must carry the router's value: {plain}"
     );
+    assert!(
+        plain.contains("SYNTHCELL-7A3") && plain.contains("\"tac\":49173"),
+        "the plain run must carry the serving cell: {plain}"
+    );
     for (label, secret) in [
         ("serial", "SYNTHSERIAL0001"),
         ("IMEI", "000000000000000"),
         ("radio MAC", "02:00:00:00:0A:01"),
         ("operator name", "Test Net"),
+        ("cell id", "SYNTHCELL-7A3"),
+        ("tower id", "SYNTHENB4821"),
+        ("TAC", "49173"),
     ] {
         assert!(
             !text.contains(secret),
             "a redacted replay still carries the {label}: {text}"
         );
     }
+    // Guards the TAC rule that `report::redacted` states where it masks.
+    assert!(text.contains("\"tac\":null"), "{text}");
     assert!(text.contains(routwatch::scrub::HIDDEN), "{text}");
 }
 

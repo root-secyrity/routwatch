@@ -59,6 +59,19 @@ pub const IDENTITY_TAGS: &[&str] = &[
     "secondaryipv6dns",
     "wandnsaddress",
     "wanipv6dnsaddress",
+    // The serving cell and its neighbours. A cell id with a tower id and a TAC
+    // names one sector, and a public tower database resolves that to a street,
+    // so it is location data. The neighbour list names the same area. Written
+    // without underscores because the comparison strips them: H122-373
+    // (capture of 2026-11-22) spells these `cell_id`, `enodeb_id`, `tac` and
+    // `nei_cellid`, and the neighbour tag needs its own entry since stripping
+    // leaves `neicellid`, which no other entry matches. `pci`, `earfcn` and
+    // `band` are deliberately absent: they are the radio shape a parser author
+    // reads and they do not resolve to a tower on their own.
+    "cellid",
+    "enodebid",
+    "tac",
+    "neicellid",
 ];
 
 /// What an identity value is replaced with. Same word the report and the parsed
@@ -290,6 +303,28 @@ mod tests {
             out.contains("<Tr069Enable>1</Tr069Enable>"),
             "field names stay"
         );
+    }
+
+    /// The serving cell in a raw document, guarding the same rule as the list
+    /// itself states. Synthetic: the
+    /// mock CPE sends `cell_id` but no `enodeb_id`, `tac` or `nei_cellid`
+    /// (src/mock_cpe.rs), so the family has no end-to-end capture to borrow.
+    #[test]
+    fn the_serving_cell_is_hidden() {
+        let raw = "<response><pci>481</pci><cell_id>SYNTHCELL-7A3</cell_id>\
+<enodeb_id>SYNTHENB4821</enodeb_id><tac>49173</tac>\
+<nei_cellid>No1:480No2:482</nei_cellid><earfcn>1650</earfcn><band>3</band></response>";
+        let out = scrub_xml(raw);
+        for secret in ["SYNTHCELL-7A3", "SYNTHENB4821", "49173", "No1:480"] {
+            assert!(!out.contains(secret), "{secret} survived:\n{out}");
+        }
+        for name in ["<cell_id>", "<enodeb_id>", "<tac>", "<nei_cellid>"] {
+            assert!(out.contains(name), "{name} was dropped:\n{out}");
+        }
+        // The negative half: the radio shape a parser author reads is untouched.
+        assert!(out.contains("<pci>481</pci>"), "{out}");
+        assert!(out.contains("<earfcn>1650</earfcn>"), "{out}");
+        assert!(out.contains("<band>3</band>"), "{out}");
     }
 
     /// The promise: a dump a maintainer can read in public. Names survive,
