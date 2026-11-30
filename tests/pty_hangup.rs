@@ -1,0 +1,346 @@
+//! A closed terminal must end the session, not orphan it.
+//!
+//! Both screen loops wait for input between frames. A wait that a dead
+//! terminal never releases turns a closed window into a process that outlives
+//! its user at full speed on one core, and that process also ignores SIGTERM,
+//! because the loop never reaches the check that reads the flag the handler
+//! set. These two tests close the window from the outside and require the
+//! child to leave by itself.
+//!
+//! Nothing here talks to a router: the live arm points at 127.0.0.1 with
+//! nothing listening, because the screen loop runs whether the worker logged
+//! in or failed, and the loop is what is under test.
+
+use std::os::unix::io::RawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long the child is given to draw its first frame, and how long it is
+/// given to leave once the terminal is gone. The measured exit is immediate;
+/// these bounds exist so a regression fails the run instead of hanging it.
+const DRAW_WINDOW: Duration = Duration::from_secs(10);
+const EXIT_WINDOW: Duration = Duration::from_secs(10);
+
+/// The cursor position query a terminal library sends at startup, and the
+/// answer a terminal gives: row 1, column 1.
+const QUERY: &[u8] = b"\x1b[6n";
+const REPLY: &[u8] = b"\x1b[1;1R";
+
+/// A scratch directory that removes itself, so a failed run leaves nothing in
+/// the scratch tree.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let p = std::env::temp_dir().join(format!("rw-pty-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("create the scratch directory");
+        Scratch(p)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The child plus the master side of its terminal. Dropping it kills the child
+/// whatever the test did, so no arm can leave a spinning process behind.
+struct PtyChild {
+    child: Child,
+    master: Option<RawFd>,
+    /// Bytes the drainer has taken off the master side so far.
+    drawn: Arc<AtomicU64>,
+    /// Asks the drainer to let go of the master side.
+    stop: Arc<AtomicBool>,
+    drainer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PtyChild {
+    /// Closes the terminal the child is attached to. This is what a closed
+    /// window or a logout does: the slave side hangs up.
+    fn hang_up(&mut self) {
+        // The drainer must let go first: a `read` already in flight keeps the
+        // master side open after `close`, and the slave then never sees the
+        // hangup. Closing every descriptor is what a closed window does.
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.drainer.take() {
+            let _ = h.join();
+        }
+        if let Some(fd) = self.master.take() {
+            unsafe { libc::close(fd) };
+        }
+    }
+
+    /// Waits until the child has drawn a frame and gone quiet, as proof that
+    /// it reached the wait between frames. The quiet part matters: taking the
+    /// terminal away in the middle of the first frame would measure the write
+    /// path, and the wait is what is under test here.
+    fn wait_for_frame(&mut self) {
+        let deadline = Instant::now() + DRAW_WINDOW;
+        let mut last = 0u64;
+        let mut quiet_since: Option<Instant> = None;
+        while Instant::now() < deadline {
+            let now = self.drawn.load(Ordering::SeqCst);
+            if now > 0 && now == last {
+                let since = quiet_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(400) {
+                    return;
+                }
+            } else {
+                quiet_since = None;
+            }
+            last = now;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the child drew no settled frame within {DRAW_WINDOW:?}: it never reached its wait");
+    }
+
+    /// Requires the child to be gone within the window. On a timeout it is
+    /// killed first and the test fails after, so the defect cannot hang CI.
+    fn expect_gone(&mut self, what: &str) {
+        let deadline = Instant::now() + EXIT_WINDOW;
+        while Instant::now() < deadline {
+            match self.child.try_wait().expect("wait on the child") {
+                Some(_) => return,
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        // What the stuck child was doing belongs in the failure: a state of
+        // `R` names a spin, `S` names a wait that never returns.
+        let pid = self.child.id();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let state = stat
+            .rsplit(')')
+            .next()
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or("?")
+            .to_string();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        panic!(
+            "{what} outlived its terminal by {EXIT_WINDOW:?} (pid {pid}, state {state}) and had to be killed"
+        );
+    }
+}
+
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        self.hang_up();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Spawns the binary on its own pseudo terminal, as its controlling terminal,
+/// in its own session. A missing `/dev/ptmx` or a refused `TIOCSCTTY` fails the
+/// test with its errno: this guard is never silently skipped.
+fn spawn_in_pty(args: &[&str], envs: &[(&str, &str)]) -> PtyChild {
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    let ws = libc::winsize {
+        ws_row: 34,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &ws,
+        )
+    };
+    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+    // The child must not inherit the master side. `openpty` hands back plain
+    // descriptors, and an inherited one keeps the terminal open after this
+    // process closes its copy, so the hangup never reaches the child and the
+    // test would measure nothing.
+    let marked = unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(
+        marked,
+        0,
+        "marking the master side close-on-exec failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_routwatch"));
+    cmd.args(args);
+    // A placeholder, never a real credential: the password ladder only needs a
+    // value so this test does not read the machine's secret store.
+    cmd.env("ROUTWATCH_PASSWORD", "test-placeholder");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let slave_fd = slave;
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(slave_fd, libc::TIOCSCTTY, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for target in 0..3 {
+                if libc::dup2(slave_fd, target) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if slave_fd > 2 {
+                libc::close(slave_fd);
+            }
+            Ok(())
+        });
+    }
+
+    let child = cmd.spawn().expect("spawn routwatch on a pty");
+    unsafe { libc::close(slave) };
+
+    // A real terminal keeps reading. Without a drainer the master's buffer
+    // fills after a few kilobytes and the child blocks inside its first full
+    // frame, which would make this test measure the buffer instead of the
+    // wait.
+    let drawn = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let counter = Arc::clone(&drawn);
+    let quit = Arc::clone(&stop);
+    let drainer = std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while !quit.load(Ordering::SeqCst) {
+            let mut p = libc::pollfd {
+                fd: master,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut p, 1, 100) };
+            if rc < 0 {
+                return;
+            }
+            if rc == 0 {
+                continue;
+            }
+            if p.revents & libc::POLLIN != 0 {
+                let n = unsafe { libc::read(master, buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    return;
+                }
+                counter.fetch_add(n as u64, Ordering::SeqCst);
+                // A terminal answers the cursor position query; a pipe that
+                // only swallows it leaves the child waiting for a reply that
+                // never comes, and the test would then measure the startup
+                // handshake instead of the wait between frames.
+                let seen = &buf[..n as usize];
+                if seen.windows(QUERY.len()).any(|w| w == QUERY) {
+                    let _ = unsafe { libc::write(master, REPLY.as_ptr().cast(), REPLY.len()) };
+                }
+            }
+            if p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                return;
+            }
+        }
+    });
+
+    PtyChild {
+        child,
+        master: Some(master),
+        drawn,
+        stop,
+        drainer: Some(drainer),
+    }
+}
+
+/// A recording long enough that it cannot finish on its own inside the test
+/// window: the arm must end because the terminal went away.
+fn long_recording(dir: &Path) -> PathBuf {
+    let raw = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("read the fixture");
+    let snap: routwatch::model::Snapshot = serde_json::from_str(&raw).expect("parse the fixture");
+    let mut text = String::new();
+    for i in 0..600u64 {
+        let frame = routwatch::record::RecordFrame::new(1_700_000_000 + i, snap.clone());
+        text.push_str(&serde_json::to_string(&frame).expect("frame json"));
+        text.push('\n');
+    }
+    let path = dir.join("long.rwr");
+    std::fs::write(&path, text).expect("write the recording");
+    path
+}
+
+/// A config that resolves without a router: the address is in the loopback
+/// range with nothing listening, so the worker fails and the screen loop runs,
+/// which is the code under test.
+fn offline_config(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        r#"[router]
+ip = "127.0.0.1"
+username = "admin"
+
+[app]
+refresh_ms = 2000
+timeout_ms = 300
+theme = "terminal"
+view = "full"
+graph_style = "dots"
+budget_gb = 100
+"#,
+    )
+    .expect("write the config");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    path
+}
+
+#[test]
+fn a_closed_terminal_ends_the_replay() {
+    let dir = Scratch::new("replay");
+    let rec = long_recording(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    child.hang_up();
+    child.expect_gone("the replay loop");
+}
+
+#[test]
+fn the_screen_loop_leaves_when_the_terminal_hangs_up() {
+    let dir = Scratch::new("tui");
+    let cfg = offline_config(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["--config", cfg.to_str().expect("utf-8 path")],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    child.hang_up();
+    child.expect_gone("the screen loop");
+}
