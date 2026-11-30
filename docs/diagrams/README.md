@@ -4,7 +4,7 @@ Two maps of routwatch, in English and Arabic. Each map comes as a self-contained
 HTML file and as a still PNG preview of the same drawing.
 
 Both maps were drawn with Archify 3.2 and their evidence lines were refreshed against commit
-`096a0935313714abf580de16362c27a266a4f25d` (2026-11-30), so the claims drawn inside the HTML carry the source
+`f237e380fbfee04e3c99b0118bd1f43a193c8a72` (2026-11-30), so the claims drawn inside the HTML carry the source
 line they were taken from at that revision.
 The architecture map names the shared time axis, the panel layer, the ALIGN body with its
 thirty-second strip, the version in the header and the read of the cells catalog; the sequence
@@ -47,7 +47,7 @@ check rejects that character in docs.
 خريطتان لـ routwatch، بالعربية والإنجليزية. كل خريطة تأتي كملف HTML قائم بذاته
 وكصورة PNG ثابتة لنفس الرسم.
 
-كل خريطة رُسمت بـArchify 3.2، وأُعيد توجيه أدلتها إلى الالتزام `096a0935313714abf580de16362c27a266a4f25d` (2026-11-30)،
+كل خريطة رُسمت بـArchify 3.2، وأُعيد توجيه أدلتها إلى الالتزام `f237e380fbfee04e3c99b0118bd1f43a193c8a72` (2026-11-30)،
 والأدلة المكتوبة داخل ملف HTML مرتبطة بأسطر الكود التي أُخذت منها.
 مخطط المعمارية يسمّي محور الوقت الموحّد وطبقة اللوحات وجسم تبويب ALIGN وشريط الثلاثين ثانية ورقم
 النسخة في الترويسة وقراءة سجل الخلايا، ومخطط التسلسل يضيف مرحلة رابعة: حذف رسالة

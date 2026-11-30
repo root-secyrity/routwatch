@@ -104,6 +104,48 @@ jobs:
           print("no em dash: clean")
           PY
 
+      # A doc that cites a commit hash is only evidence when a reader can
+      # resolve it. A hash from a pre-squash branch stays alive in the author's
+      # clone and dies on the remote, so the citation turns into a dead end for
+      # everyone else. Markdown only: the generated diagram HTML embeds the
+      # third-party notices of Archify, hashes of other repositories among
+      # them. Exactly 40 hex characters, so a checksum (64) is left alone.
+      - name: Cited commits resolve
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          SHA = re.compile(r"\b[0-9a-f]{40}\b")
+          bad = []
+
+          for name in subprocess.run(
+              ["git", "ls-files", "-z", "*.md"], capture_output=True, check=True
+          ).stdout.decode().split("\0"):
+              if not name:
+                  continue
+              try:
+                  text = pathlib.Path(name).read_text(encoding="utf-8")
+              except (UnicodeDecodeError, OSError):
+                  continue
+              for no, line in enumerate(text.splitlines(), 1):
+                  for sha in sorted(set(SHA.findall(line))):
+                      kind = subprocess.run(
+                          ["git", "cat-file", "-t", sha], capture_output=True
+                      ).stdout.decode().strip()
+                      if kind != "commit":
+                          bad.append(f"{name}:{no}: {sha} is not a commit in this repository")
+                      elif subprocess.run(
+                          ["git", "merge-base", "--is-ancestor", sha, "HEAD"]
+                      ).returncode != 0:
+                          bad.append(f"{name}:{no}: {sha} is not reachable from HEAD")
+
+          if bad:
+              print("\n".join(bad))
+              print("cite a commit that is on the branch, not one from a pre-squash history")
+              sys.exit(1)
+          print("cited commits resolve: clean")
+          PY
+
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
