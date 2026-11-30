@@ -37,6 +37,10 @@ protect a raw dump - so use `dump --redact` when you need the raw shapes.
   adds or changes a router endpoint, or moves something in the UI. Those are
   the things other changes are built on.
 - Typos, docs and small fixes can go straight to a PR.
+- The checklist in `.github/pull_request_template.md` is the reference for what a
+  reviewer will ask. It separates what CI proves from what only you can: the
+  second half is where a change is usually lost, so read it before you write
+  code, not after.
 
 ## Build and test locally
 
