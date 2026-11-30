@@ -94,6 +94,9 @@ its top. Run them in sequence when you gate a round.
   a 40-column terminal.
 - No em dash (U+2014) in prose, comments or commit messages: use a comma, a colon
   or a single hyphen. CI checks for it.
+- A commit hash cited in a markdown file must be reachable from the branch, so a
+  reader who clones the repository can resolve it. A hash from a pre-squash
+  branch lives in the author's clone only. CI checks for it.
 
 ## Comments
 
