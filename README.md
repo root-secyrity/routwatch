@@ -73,7 +73,7 @@ router ends up covered by CI. Distributions and optional helpers are listed in
 Two maps of the codebase, in English and Arabic: one for the architecture, one
 for a fetch cycle and the two verified writes it can carry (a band mask, an SMS
 delete). Both are generated with Archify from the source at
-commit `89e79313001eaba7698d54b1da27babdd265521d`, and every claim drawn inside the HTML carries the source line it
+commit `f237e380fbfee04e3c99b0118bd1f43a193c8a72`, and every claim drawn inside the HTML carries the source line it
 came from.
 
 | Arabic | English |
