@@ -307,7 +307,7 @@ fn zone_title(zone: AlignZone, inner_h: usize) -> Option<String> {
         .map(|(_, text)| format!("  {text}"))
 }
 
-/// The tallest the strip grows by height alone. Past four rows the extra
+/// The tallest the strip grows by height alone. Past it the extra
 /// resolution says less than the room it takes from the facts under it, so
 /// only rows no zone asked for can raise it (`ALIGN_STRIP_SURPLUS_MAX`).
 const ALIGN_STRIP_ROWS_MAX: usize = 4;
@@ -320,8 +320,8 @@ const ALIGN_STRIP_ROWS_MAX: usize = 4;
 const ALIGN_ZONE_GAP_MIN_H: usize = 28;
 
 /// The most rows a tall column hands the strip once every zone has been paid
-/// for. It is the dashboard's own cap on SIGNAL MAP growth (src/ui/dash.rs),
-/// so the two charts grow by the same rule.
+/// for. It is the cap the dashboard puts on SIGNAL MAP growth (`map_h` in
+/// src/ui/dash.rs), so the two charts grow by the same rule.
 const ALIGN_STRIP_SURPLUS_MAX: usize = 4;
 
 /// The panel width from which a tall face draws each zone in its own box: the
@@ -7286,6 +7286,16 @@ mod tests {
         let box_free = |rows: &[String]| !rows[1..].iter().any(|r| r.contains('┌'));
         let narrow = sweep_lines(super::ALIGN_BOX_MIN_W - 10, 40, 46);
         assert!(box_free(&narrow), "{narrow:#?}");
+        // The boxes start at the threshold, not a cell before it.
+        let edge = sweep_lines(super::ALIGN_BOX_MIN_W - 1, 40, 46);
+        assert!(box_free(&edge), "{edge:#?}");
+        let boxed = sweep_lines(super::ALIGN_BOX_MIN_W, 40, 46);
+        assert!(!box_free(&boxed), "{boxed:#?}");
+        assert_eq!(
+            super::ALIGN_BOX_MIN_W,
+            80,
+            "docs/limits.md names this width"
+        );
         // Every title after the first sits under a blank row of the panel.
         let inner = |r: &String| r.trim_matches('│').trim().to_string();
         let titles: Vec<usize> = narrow
