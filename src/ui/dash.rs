@@ -17,7 +17,9 @@
 //! and red at the same time.
 
 use crate::app::{App, WINDOW_SECS};
-use crate::theme::{step_word, RSRP_DOMAIN, RSRQ_DOMAIN, SINR_DOMAIN};
+use crate::theme::{
+    contrast, step_word, Theme, NONTEXT_FLOOR, RSRP_DOMAIN, RSRQ_DOMAIN, SINR_DOMAIN,
+};
 use crate::ui::chart::slot_of;
 use crate::ui::tabs::{panel, wrap_to_cells};
 use crate::ui::widgets::{bitrate, bytes, dur, pad};
@@ -44,14 +46,28 @@ const LABEL_W: usize = GUTTER_W;
 const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Identity colours: a metric keeps its chip and label colour on every frame,
-/// whatever its readings say.
+/// whatever its readings say. The hues are the panel's own contract, so a
+/// palette that leaves the background to the terminal gets them unchanged.
 const ID_RSRP: Color = Color::Rgb(0x6c, 0xb2, 0xff);
 const ID_RSRQ: Color = Color::Rgb(0x31, 0xc8, 0xde);
 const ID_SINR: Color = Color::Rgb(0xc4, 0x8f, 0xec);
-/// State colours: the cell colour is the only channel that carries state.
-const STATE_GOOD: Color = Color::Rgb(0x74, 0xdf, 0x7c);
-const STATE_FAIR: Color = Color::Rgb(0xf4, 0xb1, 0x3c);
-const STATE_POOR: Color = Color::Rgb(0xff, 0x6a, 0x5a);
+
+/// The chip of one metric on this theme.
+///
+/// A palette that paints its own panel decides what is legible on it: these
+/// three cool hues measure 1.84:1 to 2.27:1 on `paper`, under the floor for a
+/// colour that carries meaning, so there the chip takes a theme slot instead.
+/// Each metric has its own slot, because two metrics sharing a colour would
+/// lose the channel the chip exists to carry.
+pub(crate) fn identity_color(t: &Theme, id: Color, slot: Color) -> Color {
+    if !t.paints_bg() {
+        return id;
+    }
+    match contrast(id, t.bg) {
+        Some(ratio) if ratio >= NONTEXT_FLOOR => id,
+        _ => slot,
+    }
+}
 
 /// How a width decides what the dashboard can afford.
 #[derive(Debug, Clone, Copy)]
@@ -98,14 +114,6 @@ fn channel(value: f32, domain: (f32, f32)) -> (usize, u8) {
         2
     };
     (level, state)
-}
-
-fn state_color(state: u8) -> Color {
-    match state {
-        2 => STATE_GOOD,
-        1 => STATE_FAIR,
-        _ => STATE_POOR,
-    }
 }
 
 fn state_word_of(state: u8) -> &'static str {
@@ -518,13 +526,15 @@ fn stats_field(cells: &[Option<f32>], domain: (f32, f32)) -> Option<String> {
 /// The legend of the map, in the widest form that fits: the three channel words
 /// are the point of this panel, so they are the last thing dropped, and a word
 /// is never cut in half by the panel edge.
-fn map_legend(width: usize, cells: usize, dim: Style) -> Line<'static> {
+fn map_legend(t: &Theme, width: usize, cells: usize, dim: Style) -> Line<'static> {
     let head = format!(" last {WINDOW_SECS}s · {} · ", cell_label(cells));
     let build = |range_words: &'static str,
                  names: [&'static str; 3],
                  tail: &'static str|
      -> Line<'static> {
-        let colours = [STATE_GOOD, STATE_FAIR, STATE_POOR];
+        // The legend and the cells read one source, so a word in the legend
+        // cannot name a colour the grid never draws.
+        let colours = [t.step_color(2), t.step_color(1), t.step_color(0)];
         let mut spans = vec![
             Span::styled(head.clone(), dim),
             Span::styled("▁▂▃▄▅▆▇█", dim),
@@ -590,7 +600,7 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             dim,
         ))
     } else {
-        map_legend(width, cells, dim)
+        map_legend(t, width, cells, dim)
     };
     // A narrow panel drops SINR, then RSRQ, before it drops the ruler: a metric
     // with no row is honest, an axis with no row is not.
@@ -618,7 +628,7 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
                     let (level, state) = channel(*v, domain);
                     spans.push(Span::styled(
                         BARS[level].to_string(),
-                        Style::default().fg(state_color(state)),
+                        Style::default().fg(t.step_color(state)),
                     ));
                 }
                 None => spans.push(Span::raw(" ")),
@@ -639,12 +649,27 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     if rows >= metrics + 3 {
         lines.push(Line::from(""));
     }
-    lines.push(metric("RSRP", ID_RSRP, RSRP_DOMAIN, &rsrp));
+    lines.push(metric(
+        "RSRP",
+        identity_color(t, ID_RSRP, t.accent),
+        RSRP_DOMAIN,
+        &rsrp,
+    ));
     if metrics >= 2 {
-        lines.push(metric("RSRQ", ID_RSRQ, RSRQ_DOMAIN, &rsrq));
+        lines.push(metric(
+            "RSRQ",
+            identity_color(t, ID_RSRQ, t.value),
+            RSRQ_DOMAIN,
+            &rsrq,
+        ));
     }
     if metrics >= 3 {
-        lines.push(metric("SINR", ID_SINR, SINR_DOMAIN, &sinr));
+        lines.push(metric(
+            "SINR",
+            identity_color(t, ID_SINR, t.title),
+            SINR_DOMAIN,
+            &sinr,
+        ));
     }
     if rows >= metrics + 4 {
         lines.push(Line::from(""));
