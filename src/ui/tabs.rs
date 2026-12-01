@@ -33,6 +33,26 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
     out + "…"
 }
 
+/// Display cells the long form of a tab's too small notice needs: the widest
+/// of them is "terminal too small for gauges - press V". A notice is the one
+/// line a reader has left when a tab cannot draw itself, so below this budget
+/// the short form is printed whole instead of the long one cut.
+pub(crate) const NOTICE_MIN_W: usize = 39;
+
+/// The short form, which has to hold inside the panel border on the 24x6 floor.
+const NOTICE_SHORT: &str = "too small - press V";
+
+/// What a tab says when it has no room to draw itself. `budget` is the cells
+/// the text may use, which is the panel interior where the notice sits inside a
+/// border. Both tabs switch at the same width so the floor is one rule.
+pub(crate) fn size_notice(tab: &str, budget: usize) -> String {
+    if budget >= NOTICE_MIN_W {
+        format!("terminal too small for {tab} - press V")
+    } else {
+        NOTICE_SHORT.to_string()
+    }
+}
+
 /// A long line as the rows it needs, counted in display cells and capped at
 /// `rows`: the last row carries the ellipsis when there is still text left, so
 /// a wrap that runs out of room says so the way a truncation does.
@@ -310,7 +330,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     };
     if area.width < ALIGN_MIN_W || area.height < ALIGN_MIN_H {
         f.render_widget(
-            Paragraph::new("terminal too small for align - press V")
+            Paragraph::new(size_notice("align", area.width.saturating_sub(2) as usize))
                 .block(panel("ALIGN".into(), t)),
             area,
         );
@@ -4109,7 +4129,7 @@ pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
     };
     if area.height < 12 || area.width < 40 {
         f.render_widget(
-            Paragraph::new("terminal too small for gauges - press V"),
+            Paragraph::new(size_notice("gauges", area.width as usize)),
             area,
         );
         return;
@@ -6840,6 +6860,32 @@ mod tests {
     fn a_tiny_terminal_gets_the_size_notice() {
         let screen = align_screen(48, 10, 120).join("\n");
         assert!(screen.contains("terminal too small for align"), "{screen}");
+    }
+
+    /// The notice is the one line left when a tab cannot draw itself, so it is
+    /// printed whole or not at all. Both tabs are measured on the documented
+    /// floor and one step above it, each against the budget it really has: the
+    /// align notice sits inside a panel border, the gauges notice does not.
+    #[test]
+    fn the_small_terminal_notice_fits_its_floor() {
+        let (fw, fh) = crate::ui::min_size();
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.demo_history(120);
+        for (w, h) in [(fw, fh), (30u16, 8u16)] {
+            let align = panel_rows(w, h, |f, a| align_body(f, a, &app)).join("\n");
+            let gauges = panel_rows(w, h, |f, a| super::gauges(f, a, &app)).join("\n");
+            for (tab, budget, screen) in [
+                ("align", w as usize - 2, &align),
+                ("gauges", w as usize, &gauges),
+            ] {
+                let want = super::size_notice(tab, budget);
+                assert!(
+                    screen.contains(&want),
+                    "{tab} at {w}x{h} must print {want:?} whole:\n{screen}"
+                );
+            }
+        }
     }
 
     #[test]

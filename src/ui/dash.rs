@@ -32,8 +32,12 @@ use std::collections::VecDeque;
 
 /// Blank columns between a plot and the statistics field beside it.
 pub(crate) const GAP_W: usize = 2;
-/// The statistics field: "{min}..{max}  avg {avg}  now {state}".
-pub(crate) const STATS_W: usize = 28;
+/// The statistics field: "{min}..{max}  avg {avg}  now {state}". Thirty columns
+/// is the widest the format can produce: a three digit negative minimum and
+/// maximum ("-140..-140"), the same width average, and the longest state word.
+/// A narrower field cuts the state word, which is the one word of the field a
+/// reader looks for.
+pub(crate) const STATS_W: usize = 30;
 /// The gutter of every plot row: " ▍RSRP  ", one blank, the chip, four
 /// letters, two blanks. The chip is the identity channel and is drawn even when
 /// the row holds no sample.
@@ -41,6 +45,24 @@ pub(crate) const GUTTER_W: usize = 8;
 /// Left field of a row: the gutter. The throughput rows keep the same field so
 /// one sample lands in the same column in both plots.
 const LABEL_W: usize = GUTTER_W;
+/// Interior columns a radio meter row needs before it may name the domain it
+/// measures against. The widest row is RSRP: label, reading with its unit, the
+/// eight cell meter, the state word, then " -140..-44 dBm". Below this the
+/// domain clause is dropped whole rather than cut in half.
+pub(crate) const RADIO_ROW_MIN_W: usize = 46;
+/// Columns the dashboard needs before it puts RADIO and LINK / SESSION side by
+/// side. Measured on the shipped fixture by sweeping widths: below this the
+/// split leaves the LINK panel too narrow for its peak row and the clause
+/// "in window" ends mid word, and at this width every line of both panels is
+/// whole with the longest of them flush against its border.
+/// The fields are data driven, so a device with longer clauses still shortens
+/// its own text; this is the floor for the fixture, not a promise for every
+/// value.
+pub(crate) const DASH_SPLIT_MIN_W: u16 = 112;
+/// Rows the two column tree needs: 10 + 7 + 6 + 6. Below that the split would
+/// clip the panels instead of shrinking them, so a short terminal gets the
+/// stack.
+pub(crate) const DASH_SPLIT_MIN_H: u16 = 30;
 
 /// The eight heights of the magnitude channel.
 const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -307,7 +329,7 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
                 Some(v) => meter_bar(v, domain, 8),
                 None => "·".repeat(8),
             };
-            lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!(" {label:<5}"), dim),
                 Span::styled(format!(" {text}  "), Style::default().fg(colour)),
                 Span::styled(meter, Style::default().fg(colour)),
@@ -315,11 +337,17 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
                     format!("  {:<5}", step_word(step)),
                     Style::default().fg(colour),
                 ),
-                Span::styled(
-                    format!(" {:.0}..{:.0}", domain.0, domain.1),
+            ];
+            // The domain is a reading too, so it carries the unit of its row.
+            // It is the one clause of this line the panel can live without, so
+            // a narrow panel loses it whole instead of showing half a number.
+            if area.width.saturating_sub(2) as usize >= RADIO_ROW_MIN_W {
+                spans.push(Span::styled(
+                    format!(" {:.0}..{:.0} {unit}", domain.0, domain.1),
                     Style::default().fg(t.dim),
-                ),
-            ]));
+                ));
+            }
+            lines.push(Line::from(spans));
         }
         let rssi = sig
             .rssi_dbm
@@ -1105,9 +1133,7 @@ pub fn dashboard(f: &mut Frame, area: Rect, app: &App) {
         narrow(f, area, app, mode);
         return;
     }
-    // The two-column tree needs 10 + 7 + 6 + 6 rows; below that it would clip
-    // the panels instead of shrinking them, so a short terminal gets the stack.
-    if area.width >= 100 && area.height >= 30 {
+    if area.width >= DASH_SPLIT_MIN_W && area.height >= DASH_SPLIT_MIN_H {
         let [top, map, thr, bottom] = Layout::vertical([
             Constraint::Length(10),
             Constraint::Length(if mode.stats { 10 } else { 8 }),
