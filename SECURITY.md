@@ -5,10 +5,17 @@ credential handling and about writes are taken seriously.
 
 ## Supported versions
 
+Security fixes target the latest stable release. Older releases do not receive
+separate security backports; upgrade to the latest stable release when a fix
+is published.
+
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.5.x   | yes                |
-| < 0.5   | no, please upgrade |
+| 0.10.4 (current stable) | yes |
+| Older releases | no, please upgrade |
+
+See [the latest release](https://github.com/root-secyrity/routwatch/releases/latest)
+for the current supported version. Update this table when publishing a new release.
 
 ## Automated checks
 
