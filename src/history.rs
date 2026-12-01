@@ -323,8 +323,29 @@ fn finish(mut rows: Vec<Entry>, damaged: usize, newer: usize) -> Loaded {
     }
 }
 
+/// Discard a whole non-UTF-8 row, even when its bad byte lies inside a JSON string.
+/// Compaction reads strictly: a rewrite must not erase evidence of byte damage.
+pub(crate) fn read_log_lossy(path: &Path) -> io::Result<(String, usize)> {
+    use io::BufRead;
+    let mut reader = io::BufReader::new(std::fs::File::open(path)?);
+    let mut raw = String::new();
+    let mut line = Vec::new();
+    let mut bad = 0;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        match std::str::from_utf8(&line) {
+            Ok(text) => raw.push_str(text),
+            Err(_) => bad += 1,
+        }
+    }
+    Ok((raw, bad))
+}
+
 pub fn load(path: &Path) -> Loaded {
-    let raw = match std::fs::read_to_string(path) {
+    let (raw, bad) = match read_log_lossy(path) {
         Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Loaded {
@@ -344,7 +365,14 @@ pub fn load(path: &Path) -> Loaded {
         }
     };
     let (rows, damaged, newer) = parse(&raw);
-    finish(rows, damaged, newer)
+    let mut loaded = finish(rows, damaged + bad, newer);
+    if bad > 0 {
+        loaded.warn = Some(format!(
+            "{}; {bad} non-UTF-8 line(s)",
+            loaded.warn.unwrap_or_default()
+        ));
+    }
+    loaded
 }
 
 /// The same read without a file: `preview --history-fixture` and the tests use it,
@@ -411,6 +439,7 @@ pub(crate) fn lock_exclusive(path: &Path) -> io::Result<Option<std::fs::File>> {
         .truncate(false)
         .mode(0o600)
         .open(&lock)?;
+    crate::signal_history::tighten_mode(&f)?;
     // SAFETY: the fd stays open for the life of `f`; LOCK_NB reports contention
     // instead of blocking, so the TUI never waits on a CLI run. A lost attempt can
     // be a holder that lasts milliseconds rather than a writer, so it is retried
@@ -563,6 +592,45 @@ mod tests {
         e.started_unix = ended.saturating_sub(18);
         e.download_bps = down;
         e
+    }
+
+    #[test]
+    fn a_bad_utf8_byte_costs_one_row_not_the_file() {
+        let speed = serde_json::to_string(&entry(2, 3.0)).unwrap();
+        let mut counts = Vec::new();
+        for (kind, line) in [
+            ("signal", r#"{"v":2,"at_unix":1}"#),
+            ("speed", speed.as_str()),
+            (
+                "event",
+                r#"{"v":1,"at_unix":1,"tier":"signal","kind":"wan","outcome":"up"}"#,
+            ),
+        ] {
+            let file = scratch(kind);
+            let path = file.as_ref();
+            let mut bytes = format!("{line}\n").repeat(3).into_bytes();
+            bytes.extend_from_slice(b"\xff\xfe\n");
+            std::fs::write(path, &bytes).unwrap();
+            counts.push(match kind {
+                "signal" => {
+                    let l = crate::signal_history::load(path);
+                    (l.rows.len(), l.damaged)
+                }
+                "speed" => {
+                    let l = load(path);
+                    (
+                        l.rows.len(),
+                        usize::from(l.warn.as_deref().is_some_and(|s| s.contains("1 damaged"))),
+                    )
+                }
+                _ => {
+                    let l = crate::events::load(path);
+                    (l.rows.len(), l.damaged)
+                }
+            });
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(counts, [(3, 1); 3]);
     }
 
     fn cfg() -> Speedtest {

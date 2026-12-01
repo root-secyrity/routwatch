@@ -156,6 +156,53 @@ fn a_write_row_names_what_was_written_not_what_answered() {
 }
 
 #[test]
+fn an_existing_loose_event_log_is_tightened_on_append() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("loose");
+    let path = dir.path().join("events.jsonl");
+    events::append(&path, &row(1, "up")).unwrap();
+    let lock = path.with_extension("jsonl.lock");
+    for p in [&path, &lock] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    events::append(&path, &row(2, "down")).unwrap();
+    for p in [&path, &lock] {
+        let mode = std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
+    }
+}
+
+#[test]
+fn a_dns_write_row_names_no_address() {
+    use routwatch::write::{WriteIntent, WriteState};
+    let dir = TempDir::new("dns-log");
+    let path = dir.path().join("events.jsonl");
+    let intent = WriteIntent::SetDns {
+        primary: "203.0.113.53".into(),
+        secondary: "203.0.113.54".into(),
+    };
+    assert!(intent.label().contains("203.0.113.53"));
+    for state in [
+        WriteState::Success {
+            intent: intent.clone(),
+            note: String::new(),
+        },
+        WriteState::Failed {
+            intent,
+            err: "server echoed 203.0.113.53".into(),
+        },
+    ] {
+        events::append(&path, &events::write_verdict(1, &state, "dns")).unwrap();
+    }
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(raw.lines().count(), 2);
+    for line in raw.lines() {
+        assert!(!line.contains("203.0.113."), "{raw}");
+        assert!(line.contains("2 servers"));
+    }
+}
+
+#[test]
 fn the_log_path_follows_the_data_home() {
     let home = isolate_data_home("events-xdg");
     let resolved = events::path().expect("a data dir resolves");

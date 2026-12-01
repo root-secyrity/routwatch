@@ -32,6 +32,13 @@ pub enum WriteIntent {
 }
 
 impl WriteIntent {
+    pub(crate) fn redacted_label(&self) -> String {
+        match self {
+            Self::SetDns { .. } => "DNS: set 2 servers".into(),
+            _ => self.label(),
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             WriteIntent::ApplyBands { mode, bands, .. } => format!(

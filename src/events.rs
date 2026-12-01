@@ -125,6 +125,7 @@ pub fn path() -> Option<PathBuf> {
 pub struct Loaded {
     pub rows: Vec<ObsEvent>,
     pub damaged: usize,
+    pub warn: Option<String>,
 }
 
 /// Append one row under the sidecar lock, after repairing a torn tail.
@@ -168,9 +169,24 @@ fn maybe_compact(path: &Path) {
 /// reported, not repaired: the file is append-only, and a rewrite is compaction's
 /// job, under the lock.
 pub fn load(path: &Path) -> Loaded {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Loaded::default();
-    };
+    match crate::history::read_log_lossy(path) {
+        Ok((raw, bad)) => {
+            let mut out = parse_rows(&raw);
+            out.damaged += bad;
+            if bad > 0 {
+                out.warn = Some(format!("{bad} non-UTF-8 line(s) skipped"));
+            }
+            out
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded::default(),
+        Err(e) => Loaded {
+            warn: Some(format!("event log not read: {e}")),
+            ..Loaded::default()
+        },
+    }
+}
+
+fn parse_rows(raw: &str) -> Loaded {
     let mut out = Loaded::default();
     for line in raw.lines() {
         if line.trim().is_empty() {
@@ -196,10 +212,7 @@ pub fn compact_if_needed(path: &Path, keep: usize) -> std::io::Result<usize> {
         )
     })?;
     let raw = std::fs::read_to_string(path)?;
-    let (mut rows, _) = {
-        let loaded = load(path);
-        (loaded.rows, loaded.damaged)
-    };
+    let mut rows = parse_rows(&raw).rows;
     if rows.len() <= keep {
         return Ok(rows.len());
     }
@@ -213,7 +226,6 @@ pub fn compact_if_needed(path: &Path, keep: usize) -> std::io::Result<usize> {
         );
         body.push('\n');
     }
-    let _ = raw;
     let tmp = path.with_extension("jsonl.tmp");
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -499,13 +511,21 @@ pub fn write_settled(at_unix: u64, outcome: &str, detail: Option<String>) -> Obs
 /// word the same outcome differently. `what` says which document was written.
 pub fn write_verdict(at_unix: u64, settled: &crate::write::WriteState, what: &str) -> ObsEvent {
     match settled {
-        crate::write::WriteState::Success { intent, .. } => {
-            write_settled(at_unix, "ok", Some(format!("{what} · {}", intent.label())))
-        }
+        crate::write::WriteState::Success { intent, .. } => write_settled(
+            at_unix,
+            "ok",
+            Some(format!("{what} · {}", intent.redacted_label())),
+        ),
         crate::write::WriteState::Failed { intent, err } => write_settled(
             at_unix,
             "failed",
-            Some(format!("{what} · {} · {err}", intent.label())),
+            Some(
+                if matches!(intent, crate::write::WriteIntent::SetDns { .. }) {
+                    format!("{what} · {}", intent.redacted_label())
+                } else {
+                    format!("{what} · {} · {err}", intent.label())
+                },
+            ),
         ),
         _ => write_settled(at_unix, "unsettled", Some(what.to_string())),
     }

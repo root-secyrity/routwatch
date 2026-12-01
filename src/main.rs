@@ -2222,6 +2222,9 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 return Err(ApiError::Quiet(2));
             };
             let loaded = routwatch::events::load(&p);
+            if let Some(warn) = &loaded.warn {
+                eprintln!("{}: {warn}", p.display());
+            }
             if loaded.damaged > 0 {
                 eprintln!(
                     "{}: {} damaged line(s) skipped",

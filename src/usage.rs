@@ -621,6 +621,7 @@ pub fn claim(path: &Path) -> io::Result<Option<std::fs::File>> {
         .truncate(false)
         .mode(0o600)
         .open(&lock)?;
+    crate::signal_history::tighten_mode(&file)?;
     let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
     // SAFETY: `fd` is owned by `file` for the length of this call.
     let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };

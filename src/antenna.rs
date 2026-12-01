@@ -211,12 +211,22 @@ pub fn antenna_worth(
     report
 }
 
+fn window_label(seconds: u64) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{} h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
 /// The human table: one row per cell, then what the reading means.
 pub fn table(report: &WorthReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "antenna worth · last {} h · {} signal row(s) · {} speed row(s)\n",
-        report.window_secs / 3600,
+        "antenna worth · last {} · {} signal row(s) · {} speed row(s)\n",
+        window_label(report.window_secs),
         report.rows,
         report.speed_rows
     ));
@@ -225,7 +235,7 @@ pub fn table(report: &WorthReport) -> String {
     } else {
         out.push_str(&format!(
             "  {:<8} {:<6} {:<4} {:>6} {:>9} {:>7} {:>7} {:>6}  {:<20}\n",
-            "earfcn", "pci", "band", "rows", "rsrp dBm", "rsrq dB", "sinr dB", "p10", "class"
+            "earfcn", "pci", "band", "rows", "rsrp dBm", "rsrq dB", "sinr dB", "p10 dB", "class"
         ));
         for c in &report.cells {
             out.push_str(&format!(
@@ -392,6 +402,36 @@ mod tests {
             assert!(!t.to_lowercase().contains(word), "{word} in {t}");
         }
         assert!(!t.contains("Mbps"), "no rate without a speed row: {t}");
+    }
+
+    #[test]
+    fn the_window_header_prints_minutes_under_an_hour() {
+        for (secs, label) in [
+            (30, "1 min"),
+            (1800, "30 min"),
+            (3600, "1 h"),
+            (86400, "24 h"),
+        ] {
+            let t = table(&antenna_worth(&[], &[], NOW, secs));
+            assert!(t.contains(&format!("last {label} ·")), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_p10_column_names_its_unit() {
+        let t = table(&antenna_worth(
+            &rows_of(120, -92.0, -15.0, 3.0),
+            &[],
+            NOW,
+            WINDOW_SECS,
+        ));
+        let mut lines = t.lines().skip(1);
+        let head = lines.next().unwrap();
+        assert!(head.contains("p10 dB"), "{head}");
+        assert_eq!(
+            head.find("class"),
+            lines.next().unwrap().find("interference-limited")
+        );
     }
 
     #[test]
