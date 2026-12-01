@@ -40,6 +40,7 @@ config.toml
 !/tests/tier_*.rs
 !/tests/advisor.rs
 !/tests/antenna_worth.rs
+!/tests/pty_hangup.rs
 
 # static binaries from packaging/musl-build.sh
 /dist/

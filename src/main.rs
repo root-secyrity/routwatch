@@ -12,7 +12,7 @@ use routwatch::ui;
 use routwatch::worker::{self, Cmd as WorkerCmd, Ev};
 use routwatch::write::{self, WriteIntent, WriteState};
 use routwatch::{completion, record};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -616,7 +616,10 @@ fn main() {
         Err(e) => {
             // Quiet errors already told the user what happened.
             if !e.to_string().is_empty() {
-                eprintln!("routwatch: {e}");
+                // Not `eprintln!`: the error may be the one a vanished
+                // terminal produced, and printing into it must not replace the
+                // real exit code with a panic.
+                let _ = writeln!(std::io::stderr(), "routwatch: {e}");
             }
             e.exit_code()
         }
@@ -3389,13 +3392,47 @@ fn install_restore_hook() {
 /// tty back, on SIGHUP from a closed window and SIGTERM from a logout.
 static TERMINATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The cooked terminal settings, captured before raw mode and owned for the
+/// life of the process, so the escape hatch below can put the tty back with a
+/// call that is safe inside a signal handler.
+static ORIG_TERMIOS: std::sync::atomic::AtomicPtr<libc::termios> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
 extern "C" fn on_terminate(_sig: libc::c_int) {
-    TERMINATED.store(true, std::sync::atomic::Ordering::SeqCst);
+    // The first delivery asks the loop to leave. A second one says the loop
+    // did not, which is the only state the user can still act on without
+    // SIGKILL, so it is an escape hatch: restore the tty and go. Only
+    // `tcsetattr`, `write` and `_exit` may run here, so the screen is left
+    // through a direct write rather than through the terminal library.
+    if TERMINATED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        const RESET: &[u8] = b"\x1b[?1049l\x1b[?25h\x1b[0m";
+        let saved = ORIG_TERMIOS.load(std::sync::atomic::Ordering::SeqCst);
+        unsafe {
+            if !saved.is_null() {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved);
+            }
+            libc::write(libc::STDOUT_FILENO, RESET.as_ptr().cast(), RESET.len());
+            libc::_exit(130);
+        }
+    }
 }
 
 /// Installed before raw mode is entered, so the two signals that end a session
 /// from outside are handled for the whole time the screen owns the tty.
 fn install_stop_handler() {
+    // Captured while the terminal is still cooked: this is what the escape
+    // hatch restores, and it is leaked on purpose because a signal handler may
+    // read it at any point until the process ends.
+    if ORIG_TERMIOS
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .is_null()
+    {
+        let mut saved = std::mem::MaybeUninit::<libc::termios>::uninit();
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, saved.as_mut_ptr()) } == 0 {
+            let leaked: *mut libc::termios = Box::leak(Box::new(unsafe { saved.assume_init() }));
+            ORIG_TERMIOS.store(leaked, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     let handler: extern "C" fn(libc::c_int) = on_terminate;
     unsafe {
         libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
@@ -3502,13 +3539,27 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
             painted = std::time::Instant::now();
         }
 
-        let pass = drain_events(&mut app, &tx, || {
-            if event::poll(Duration::ZERO).unwrap_or(false) {
-                Some(event::read())
-            } else {
+        // `poll(2)` on the terminal decides whether to ask the event library
+        // anything at all. Measured on a closed pty with an initialised
+        // reader, the library's own poll never returns, so a loop that asks it
+        // first can never learn that its window is gone.
+        let mut gone = false;
+        let mut pass = drain_events(&mut app, &tx, || match wait_for_input(Duration::ZERO) {
+            InputWait::Ready => match event::poll(Duration::ZERO) {
+                Ok(true) => Some(event::read()),
+                Ok(false) => None,
+                // A poll error on the input means the terminal is gone, not
+                // that no key is waiting: swallowing it left the loop with no
+                // way to learn its window had closed.
+                Err(e) => Some(Err(e)),
+            },
+            InputWait::Gone => {
+                gone = true;
                 None
             }
+            InputWait::TimedOut | InputWait::Interrupted => None,
         });
+        pass.closed |= gone;
         // A resize must repaint from scratch: the terminal has already
         // discarded the old cells, and anything the diff thinks it already drew
         // is now a hole. Clearing costs one full frame and is what keeps a plot
@@ -3520,14 +3571,17 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
             // the next snapshot or the one second pulse.
             app.needs_draw = true;
         }
-        if pass.closed {
-            break;
-        }
-        if !pass.handled {
+        if !pass.handled && !pass.closed {
             // Nothing was waiting: sleep here rather than spin. A key wakes
             // this at once, so the timeout only bounds how late the age text
-            // notices its next second.
-            let _ = event::poll(Duration::from_millis(200));
+            // notices its next second. A hangup during the sleep is the same
+            // exit as a hangup during the drain, so it is reported as one.
+            if wait_for_input(Duration::from_millis(200)) == InputWait::Gone {
+                pass.closed = true;
+            }
+        }
+        if pass.closed {
+            break;
         }
     }
 
@@ -3594,25 +3648,43 @@ fn run_replay(
                 quit = true;
                 break;
             }
-            if event::poll(Duration::from_millis(50)).unwrap_or(false) {
-                match event::read() {
-                    Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
-                        KeyCode::Char('q') | KeyCode::Esc => {
+            // The same wait the live screen uses, for the same reason: the
+            // library call could not tell a quiet terminal from a gone one,
+            // and a paused replay would wait on a closed window forever.
+            const STEP: Duration = Duration::from_millis(50);
+            match wait_for_input(STEP) {
+                InputWait::Gone => {
+                    quit = true;
+                    break;
+                }
+                InputWait::Ready => match event::poll(Duration::ZERO) {
+                    // Readable bytes are not always a whole event: an escape
+                    // sequence arrives in pieces, and only the library knows
+                    // when one is complete.
+                    Ok(true) => match event::read() {
+                        Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
+                            KeyCode::Char('q') | KeyCode::Esc => {
+                                quit = true;
+                                break;
+                            }
+                            KeyCode::Char(' ') => paused = !paused,
+                            KeyCode::Char('.') if paused => break,
+                            _ => {}
+                        },
+                        Ok(_) => {}
+                        Err(_) => {
                             quit = true;
                             break;
                         }
-                        KeyCode::Char(' ') => paused = !paused,
-                        KeyCode::Char('.') if paused => break,
-                        _ => {}
                     },
-                    Ok(_) => {}
+                    Ok(false) => {}
                     Err(_) => {
                         quit = true;
                         break;
                     }
-                }
-            } else {
-                held += Duration::from_millis(50);
+                },
+                InputWait::TimedOut => held += STEP,
+                InputWait::Interrupted => {}
             }
         }
         idx += 1;
@@ -3620,11 +3692,71 @@ fn run_replay(
 
     drop(terminal);
     drop(_restore);
-    println!(
+    // Not `println!`: a replay that ended because its terminal went away has
+    // nowhere to print, and a write error there must not turn a clean exit
+    // into a panic. A pty returns `EIO` rather than `EPIPE`, so the signal
+    // disposition set in `main` does not cover this write.
+    let _ = writeln!(
+        std::io::stdout(),
         "routwatch: replay finished - {} frames",
         frames.len().min(idx)
     );
     Ok(())
+}
+
+/// What a bounded wait on the terminal's input ended with. The loop owns this
+/// wait instead of borrowing the event library's: one call cannot both sleep
+/// and report a hangup, and a terminal that is gone has to be a state the loop
+/// can read rather than an error a sleep swallows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputWait {
+    /// Bytes are waiting on the terminal; read them.
+    Ready,
+    /// The timeout expired with nothing waiting.
+    TimedOut,
+    /// A signal arrived during the wait, so the loop re-reads its flags before
+    /// deciding anything.
+    Interrupted,
+    /// The terminal is gone: `POLLHUP` on a closed window or a logout,
+    /// `POLLERR` or `POLLNVAL` on a descriptor that cannot be waited on.
+    /// Nothing will ever be readable again, so waiting once more would never
+    /// return.
+    Gone,
+}
+
+/// Waits up to `timeout` for the terminal to have input. The verdict belongs to
+/// `poll(2)` on the descriptor the screen reads from: it is the only wait that
+/// reports a hangup instead of blocking forever on it.
+fn wait_for_input(timeout: Duration) -> InputWait {
+    let mut p = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    let rc = unsafe { libc::poll(&mut p, 1, ms) };
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        return if err.kind() == std::io::ErrorKind::Interrupted {
+            InputWait::Interrupted
+        } else {
+            InputWait::Gone
+        };
+    }
+    if rc == 0 {
+        return InputWait::TimedOut;
+    }
+    // A hangup outranks readable bytes: the remaining bytes cannot complete a
+    // session whose terminal has already gone, and treating them as input is
+    // what kept the loop alive on a dead tty.
+    if p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        return InputWait::Gone;
+    }
+    if p.revents & libc::POLLIN != 0 {
+        InputWait::Ready
+    } else {
+        InputWait::TimedOut
+    }
 }
 
 /// What one pass over the input queue actually saw. The loop draws once per
