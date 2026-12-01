@@ -445,6 +445,7 @@ mod tests {
                 ),
             ],
             damaged: 0,
+            warn: None,
         }
     }
 

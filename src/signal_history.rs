@@ -233,7 +233,7 @@ fn parse(raw: &str) -> (Vec<Row>, usize, usize) {
 }
 
 pub fn load(path: &Path) -> Loaded {
-    let raw = match std::fs::read_to_string(path) {
+    let (raw, bad) = match crate::history::read_log_lossy(path) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(e) => {
@@ -244,8 +244,12 @@ pub fn load(path: &Path) -> Loaded {
         }
     };
     let (rows, damaged, newer) = parse(&raw);
+    let damaged = damaged + bad;
     let total = rows.len();
     let mut notes = Vec::new();
+    if bad > 0 {
+        notes.push(format!("{bad} non-UTF-8 line(s)"));
+    }
     if damaged > 0 {
         notes.push(format!("{damaged} damaged signal line(s) ignored"));
     }
@@ -276,8 +280,13 @@ pub(crate) fn ensure_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn tighten_mode(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+}
+
 pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let created = !path.exists();
     let f = std::fs::OpenOptions::new()
         .create(true)
@@ -285,8 +294,8 @@ pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
         .append(true)
         .mode(0o600)
         .open(path)?;
+    tighten_mode(&f)?;
     if created {
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         if let Some(dir) = path.parent() {
             std::fs::File::open(dir)?.sync_all()?;
         }
