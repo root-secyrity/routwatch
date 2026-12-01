@@ -167,15 +167,22 @@ as four lines, and `docs/limits.md` states where the cuts and the baseline come
 from.
 
 Identity never leaves by accident: `snapshot --json --redact` replaces serial,
-IMEI, MACs, WAN IP, client addresses, the DNS resolvers and the operator name
-with `(hidden)` and client names with `(client N)`, `dump --redact` does the same to
+IMEI, MACs, WAN IP, client addresses, the DNS resolvers, the operator name and
+the serving cell identity (cell id and tower id with `(hidden)`, and the TAC with
+`null`, since it is numeric) with `(hidden)` and client names with `(client N)`,
+`dump --redact` does the same to
 the raw XML
 (keeping every tag name and the document's shape, and hiding the value of every
 element or attribute whose name is an identity word: wifi keys and passwords,
 `*ssid` and `*ipaddress` spellings, every name carrying `macaddr`, the SIM and
-operator fields, the SMS sender, body and service centre, and the DNS
-resolvers), and `snapshot --raw --redact` is refused outright
+operator fields, the SMS sender, body and service centre, the DNS
+resolvers, and the serving cell family `cell_id`, `enodeb_id`, `tac` and
+`nei_cellid`), and `snapshot --raw --redact` is refused outright
 rather than pretending to be safe.
+The radio shape survives the flag by decision: PCI, EARFCN, band and the
+bandwidths stay, because they do not resolve to a tower address on their own and
+no parser can be written without them. A reader who already knows the area and
+the operator can still narrow the sector from them.
 `--redact` also covers `status`, `record`, `replay` and `preview`, so the same flag
 covers every command that prints a snapshot or a frame.
 `routwatch share` writes the whole ask-for-a-model document - capabilities,

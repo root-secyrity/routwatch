@@ -48,7 +48,13 @@ pub fn render(
     );
     let _ = writeln!(
         out,
-        "Serial, IMEI, MACs, WAN IP and client names are `(hidden)`."
+        "Serial, IMEI, MACs, WAN IP, client names, the resolvers, the operator \
+         name and the serving cell identity are `(hidden)`."
+    );
+    let _ = writeln!(
+        out,
+        "The radio shape stays: PCI, EARFCN, band and the bandwidths are not a \
+         tower address on their own, and a parser cannot be written without them."
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "- router: `{router}`");
@@ -133,7 +139,7 @@ pub fn write(text: &str, path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Client, Device};
+    use crate::model::{Client, Device, Signal};
 
     fn report() -> DoctorReport {
         DoctorReport {
@@ -168,6 +174,13 @@ mod tests {
                 serial: Some("SER123".into()),
                 imei: Some("867530912345678".into()),
                 wan_ip: Some("203.0.113.9".into()),
+                ..Default::default()
+            },
+            signal: Signal {
+                cell_id: Some("SYNTHCELL-7A3".into()),
+                enodeb: Some("SYNTHENB4821".into()),
+                tac: Some(49173),
+                pci: Some(481),
                 ..Default::default()
             },
             clients: vec![Client {
@@ -214,6 +227,9 @@ mod tests {
             "203.0.113.9",
             "AA:BB:CC:DD:EE:FF",
             "Anna's phone",
+            "SYNTHCELL-7A3",
+            "SYNTHENB4821",
+            "49173",
         ] {
             assert!(!text.contains(secret), "{secret} leaked:\n{text}");
         }
@@ -225,6 +241,8 @@ mod tests {
             "SerialNumber",          // field name, the thing a parser needs
             "Mock-CPE",              // model survives: it is not identity
             "11.0.2.21",             // firmware survives
+            "serving cell identity", // the header names what it hides
+            "The radio shape stays", // and what it keeps, with the reason
         ] {
             assert!(text.contains(wanted), "{wanted} missing:\n{text}");
         }

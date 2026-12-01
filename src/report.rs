@@ -90,7 +90,8 @@ fn hidden_str(value: &str) -> String {
 /// field a maintainer needs to write a parser - model, firmware, signal shape,
 /// band list, which endpoints answered - and replaces every field that
 /// identifies the person, the SIM or their network. No screenshots, no raw XML,
-/// no IMEI.
+/// no IMEI. The serving cell is not part of the signal shape it keeps: the
+/// sector identity goes, the radio numbers stay.
 pub fn redacted(snap: &Snapshot) -> Snapshot {
     let mut out = snap.clone();
     out.plmn.name = hidden_str(&out.plmn.name);
@@ -101,6 +102,16 @@ pub fn redacted(snap: &Snapshot) -> Snapshot {
     out.device.wan_ip = hidden(&out.device.wan_ip);
     out.device.wan_ipv6 = hidden(&out.device.wan_ipv6);
     out.device.mac = hidden(&out.device.mac);
+    // A cell id with a tower id and a TAC names one sector, and a public tower
+    // database turns that into a street, so it is location data rather than
+    // radio shape. `pci`, `earfcn`, `band` and the bandwidths stay: they are the
+    // shape a parser author reads, and they do not resolve to a tower on their
+    // own.
+    out.signal.cell_id = hidden(&out.signal.cell_id);
+    out.signal.enodeb = hidden(&out.signal.enodeb);
+    // `tac` is numeric, so it cannot carry the hidden word. Dropping the value
+    // keeps the key with null, which still says the firmware reported one.
+    out.signal.tac = None;
     // Both resolvers are identity by the scrub rule. `lan_ip` stays: it is the
     // router's own address, which `router` already prints.
     if let Some(dns) = out.dns.as_mut() {
@@ -469,6 +480,32 @@ mod tests {
         bare.dns = Some(DnsInfo::default());
         let json = serde_json::to_string(&redacted(&bare)).expect("serialize");
         assert!(json.contains("\"primary\":null"), "{json}");
+    }
+
+    /// Guards the mask in `redacted`: the serving cell leaves, the radio shape
+    /// stays.
+    #[test]
+    fn a_redacted_snapshot_hides_the_serving_cell() {
+        let mut s = Snapshot::default();
+        s.signal.cell_id = Some("SYNTHCELL-7A3".into());
+        s.signal.enodeb = Some("SYNTHENB4821".into());
+        s.signal.tac = Some(49173);
+        s.signal.pci = Some(481);
+        s.signal.earfcn = Some("1650".into());
+        s.signal.band = Some("3".into());
+        let out = redacted(&s);
+        assert_eq!(out.signal.cell_id.as_deref(), Some("(hidden)"));
+        assert_eq!(out.signal.enodeb.as_deref(), Some("(hidden)"));
+        assert_eq!(out.signal.tac, None);
+        // The negative half: the shape a parser author needs stays untouched.
+        assert_eq!(out.signal.pci, Some(481));
+        assert_eq!(out.signal.earfcn.as_deref(), Some("1650"));
+        assert_eq!(out.signal.band.as_deref(), Some("3"));
+        // Guards the TAC rule stated above the mask itself.
+        let json = serde_json::to_string(&out).expect("serialize");
+        assert!(json.contains("\"tac\":null"), "{json}");
+        // The caller's snapshot is untouched: the function masks a clone.
+        assert_eq!(s.signal.cell_id.as_deref(), Some("SYNTHCELL-7A3"));
     }
 
     /// Without the flag nothing changes - the local view still shows what the
