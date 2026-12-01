@@ -4,6 +4,37 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.10.5
+
+**Every fix from the November 2026 audit, tested on live hardware**
+
+- **A closed terminal no longer leaves the process spinning on a core**: the screen
+  loop and the replay loop detect a hung-up PTY via poll and exit instead of sleeping
+  in a tight loop. A second signal forces an immediate exit with terminal restoration.
+- **A zero traffic counter is not a reset**: a sample whose total is zero no longer
+  drops the baseline or injects a full-day bucket into the usage ledger.
+- **Theme colours reach the dashboard**: state colours (good/fair/poor) and identity
+  chips now come from the active palette instead of hardcoded constants, and every
+  derived slot falls back to the terminal palette instead of collapsing onto the
+  background. A magenta value in a user theme file is refused by hue, not by key name.
+- **Contrast is measured on every slot of every palette**: three named floors (4.5 for
+  body text, 3.0 for semantic slots, 1.5 for structural slots) replace the single
+  threshold that skipped entire palettes. The test counts what it measured and fails
+  when a palette becomes unmeasured.
+- **Dashboard panels split at the width where both columns are readable**: the
+  two-column threshold, the radio range threshold and the stats field width are
+  measured by ascending scan, and each names a constant. The radio range row prints
+  its unit (dBm, dB). The small-terminal notice has a long and a short form, and
+  neither is printed truncated.
+- **A corrupt UTF-8 byte costs one row, not the file**: all three log readers share a
+  lossy line reader. The dead second read in the events module is removed.
+- **An existing log file is tightened to 0600 on every append**, not only on creation.
+  The event log lock and the usage ledger lock get the same treatment.
+- **DNS write events name the action without leaking the addresses**: the stored row
+  says `DNS: set 2 servers` in both the success and error paths.
+- **Serving cell identity is hidden in redacted output**: `--redact` and `share` now
+  strip the serving cell fields that the router reports alongside signal readings.
+
 ## 0.10.4
 
 **The Align tab reads as zones with titles, and no log message is cut in half**
