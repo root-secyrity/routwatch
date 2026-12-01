@@ -59,9 +59,10 @@ pub(crate) const RADIO_ROW_MIN_W: usize = 46;
 /// its own text; this is the floor for the fixture, not a promise for every
 /// value.
 pub(crate) const DASH_SPLIT_MIN_W: u16 = 112;
-/// Rows the two column tree needs: 10 + 7 + 6 + 6. Below that the split would
-/// clip the panels instead of shrinking them, so a short terminal gets the
-/// stack.
+/// Floor for the two-column layout: the non-stats vertical slices are
+/// 10 (radio + link) + 8 (map) + 7 (throughput) + 5 (clients + events).
+/// Below this height the panels would clip, so the dashboard stacks them
+/// in a single column instead.
 pub(crate) const DASH_SPLIT_MIN_H: u16 = 30;
 
 /// The eight heights of the magnitude channel.
