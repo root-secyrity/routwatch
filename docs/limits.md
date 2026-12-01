@@ -139,8 +139,13 @@ why each one is stated instead of hidden.
   tab bar disappears entirely below 12 rows (measured: 100x11 has none), and
   becomes `1/9 Dash · Tab next` below 76 columns; below 60
   columns the status line keeps one fact plus the keys, below 40 only the keys; the
-  dashboard drops from four blocks to signal + speed + history (under 25 rows) and
+  dashboard pairs RADIO with LINK / SESSION only from 112 columns, where both
+  panels hold every clause whole, and stacks them below that; it drops from four
+  blocks to signal + speed + history (under 25 rows) and
   to one signal panel at the 24x6 floor, where `too small` names the size it needs.
+  A tab that cannot draw itself says so in the room it has: the notice names the
+  tab and the key that leaves it when it has 39 cells to print in, and shortens
+  to `too small - press V` below that rather than ending mid word.
 - **A retired graph style loads as braille**: `dots` and `bars` drew braille
   cells with a colour ramp, and the ramp assumed a dark terminal on the six themes
   whose background is `Reset`. Both names now resolve to braille, the series is

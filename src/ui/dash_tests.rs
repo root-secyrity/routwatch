@@ -8,7 +8,7 @@
 
 use crate::app::{App, Tab};
 use crate::theme::{GraphStyle, Theme};
-use crate::ui::dash::{GAP_W, GUTTER_W, STATS_W};
+use crate::ui::dash::{DASH_SPLIT_MIN_W, GAP_W, GUTTER_W, RADIO_ROW_MIN_W, STATS_W};
 use crate::ui::{render_to_string, tab_from_key};
 use ratatui::style::Color;
 
@@ -93,8 +93,8 @@ fn row_in<'a>(frame: &'a str, panel: &str, needle: &str) -> &'a str {
 }
 
 /// The plot cells of a map row, in the full-width layout: border, an eight
-/// column gutter, the cells, two blank columns, then the 28 column statistics
-/// field and the far border. `map_cells` reads the cells by position, so a
+/// column gutter, the cells, two blank columns, then the statistics field and
+/// the far border. `map_cells` reads the cells by position, so a
 /// gutter that silently widens cannot pass as cell zero.
 fn map_cells(frame: &str, metric: &str) -> String {
     let row = row_in(frame, "SIGNAL MAP", &format!("▍{metric}"));
@@ -444,7 +444,7 @@ fn one_sample(rsrp: f64, rsrq: f64, sinr: f64) -> App {
 }
 
 #[test]
-fn the_map_row_is_eight_gutter_columns_then_eighty_cells_then_the_stats_field() {
+fn the_map_row_is_the_gutter_then_its_cells_then_the_stats_field() {
     let frame = render_to_string(&app(120), 120, 42);
     let row = row_of(&frame, "▍RSRP");
     let chars: Vec<char> = row.chars().collect();
@@ -457,17 +457,24 @@ fn the_map_row_is_eight_gutter_columns_then_eighty_cells_then_the_stats_field() 
     );
     assert_eq!(chars[3..7].iter().collect::<String>(), "RSRP");
     assert_eq!((chars[7], chars[8]), (' ', ' '), "gutter closes with two");
-    let cells: String = chars[1 + GUTTER_W..1 + GUTTER_W + 80].iter().collect();
-    assert_eq!(cells.chars().count(), 80, "eighty cells at 120 columns");
+    // The cells are what the row has left after its fixed fields, so the count
+    // is derived from the widths rather than written down beside them.
+    let cell_count = 120 - 2 - GUTTER_W - GAP_W - STATS_W;
+    let cells: String = chars[1 + GUTTER_W..1 + GUTTER_W + cell_count]
+        .iter()
+        .collect();
+    assert_eq!(cells.chars().count(), cell_count, "cells at 120 columns");
     assert!(
         cells.chars().any(is_bar),
         "the row draws readings inside its cells"
     );
-    let gap: String = chars[1 + GUTTER_W + 80..1 + GUTTER_W + 80 + GAP_W]
+    let gap: String = chars[1 + GUTTER_W + cell_count..1 + GUTTER_W + cell_count + GAP_W]
         .iter()
         .collect();
     assert_eq!(gap, "  ", "two blank columns before the statistics");
-    let stats: String = chars[1 + GUTTER_W + 80 + GAP_W..119].iter().collect();
+    let stats: String = chars[1 + GUTTER_W + cell_count + GAP_W..119]
+        .iter()
+        .collect();
     assert_eq!(stats.chars().count(), STATS_W);
     assert!(
         stats.contains("avg"),
@@ -973,4 +980,152 @@ fn the_dashboard_band_splits_only_at_its_row_threshold() {
             .any(|l| l.contains("┌ CLIENTS") && l.contains("┌ EVENTS / ERRORS")),
         "below the threshold the two panels sit side by side\n{short}"
     );
+}
+
+/// The three domains a meter row measures against, each with the unit of its
+/// own row: a number without a unit is not a reading.
+const RADIO_DOMAINS: [(&str, &str); 3] = [
+    ("RSRP", "-140..-44 dBm"),
+    ("RSRQ", "-20..-3 dB"),
+    ("SINR", "-10..30 dB"),
+];
+
+/// Interior columns of the panel a row belongs to: the row is split on the
+/// panel border, so a frame holding two panels side by side is measured on the
+/// panel that carries the row.
+fn panel_interior(row: &str) -> usize {
+    row.split('\u{2502}')
+        .find(|seg| !seg.trim().is_empty())
+        .map(|seg| seg.chars().count())
+        .unwrap_or(0)
+}
+
+/// The meter row of one metric in RADIO, not the plot row of the same name in
+/// SIGNAL MAP. A short panel may draw no row for a metric at all.
+fn meter_row<'a>(frame: &'a str, metric: &str) -> Option<&'a str> {
+    let lines: Vec<&str> = frame.lines().collect();
+    let start = lines.iter().position(|l| l.contains("RADIO"))?;
+    lines[start..]
+        .iter()
+        .find(|l| l.contains(&format!(" {metric} ")))
+        .copied()
+}
+
+#[test]
+fn the_radio_range_names_its_unit() {
+    let frame = render_to_string(&app(40), 120, 42);
+    for (metric, clause) in RADIO_DOMAINS {
+        let row = meter_row(&frame, metric).expect("the panel draws every meter row");
+        assert!(
+            row.contains(clause),
+            "the {metric} domain must name its unit, got:\n{row}"
+        );
+    }
+}
+
+#[test]
+fn the_radio_range_is_whole_at_its_threshold() {
+    let a = app(40);
+    let mut narrowest_with = usize::MAX;
+    let mut widest_without = 0usize;
+    // The height is fixed well above the floor: width is the budget under
+    // test, and a short frame drops meter rows for a different reason. Both
+    // layouts are swept, so the panel interior is read from the frame instead
+    // of assumed equal to the terminal width.
+    for w in 30u16..=160 {
+        let frame = render_to_string(&a, w, 42);
+        for (metric, clause) in RADIO_DOMAINS {
+            let Some(row) = meter_row(&frame, metric) else {
+                continue;
+            };
+            let budget = panel_interior(row);
+            if row.contains(clause) {
+                narrowest_with = narrowest_with.min(budget);
+            } else {
+                // Either the whole clause or none of it: a domain is never cut.
+                assert!(
+                    !row.contains(".."),
+                    "at {w} columns the {metric} domain is cut:\n{row}"
+                );
+                widest_without = widest_without.max(budget);
+            }
+        }
+    }
+    assert_eq!(
+        narrowest_with, RADIO_ROW_MIN_W,
+        "the constant must be the measured budget, not an estimate"
+    );
+    assert!(
+        widest_without < RADIO_ROW_MIN_W,
+        "no panel wide enough for the domain may drop it, dropped at {widest_without}"
+    );
+}
+
+#[test]
+fn the_stats_field_holds_the_longest_state_word() {
+    // The widest field the format can produce: a three digit negative reading
+    // in every slot and the state word that follows it.
+    let frame = render_to_string(&one_sample(-140.0, -20.0, -10.0), 120, 42);
+    let row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
+    let worst = "-140..-140  avg -140  now poor";
+    assert!(
+        row.contains(worst),
+        "the field must carry the whole state word, got:\n{row}"
+    );
+    assert_eq!(
+        worst.chars().count(),
+        STATS_W,
+        "the field is exactly as wide as its widest text"
+    );
+}
+
+/// Read both panel bodies without the outer borders or right padding.
+fn top_panel_rows(frame: &str) -> Vec<(String, String)> {
+    frame
+        .lines()
+        .skip_while(|l| !l.contains("┌ RADIO"))
+        .skip(1)
+        .take_while(|l| l.starts_with('│'))
+        .map(|line| {
+            let (radio, link) = line
+                .strip_prefix('│')
+                .unwrap()
+                .strip_suffix('│')
+                .unwrap()
+                .split_once("│ │")
+                .expect("side-by-side panel bodies");
+            (radio.trim_end().to_owned(), link.trim_end().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_dashboard_splits_only_at_its_column_threshold() {
+    let a = app(40);
+    let reference = top_panel_rows(&render_to_string(&a, 160, 42));
+    assert!(!reference.is_empty());
+    let radio = reference.iter().map(|r| r.0.chars().count()).max().unwrap();
+    let link = reference.iter().map(|r| r.1.chars().count()).max().unwrap();
+    // Four borders and the separator are unavailable for text. An odd
+    // spare column goes to RADIO, the first panel.
+    for w in 60u16..=160 {
+        let width = usize::from(w);
+        let fits = width.div_ceil(2) - 2 >= radio && width / 2 - 3 >= link;
+        let frame = render_to_string(&a, w, 42);
+        let split = frame
+            .lines()
+            .any(|l| l.contains("┌ RADIO") && l.contains("┌ LINK / SESSION"));
+        assert_eq!(
+            split, fits,
+            "at {w} columns: RADIO needs {radio}, LINK needs {link}"
+        );
+        assert_eq!(split, w >= DASH_SPLIT_MIN_W);
+        if split {
+            assert_eq!(
+                top_panel_rows(&frame),
+                reference,
+                "panel text at {w} columns"
+            );
+        }
+    }
 }
