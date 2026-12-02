@@ -612,6 +612,14 @@ why each one is stated instead of hidden.
   that the peak was cleared at a cell change, so the split cannot clip a sentence. Under
   130 columns the body is one column and every row keeps the full width, which is the
   width every panel test below that threshold is written against.
+- **A tall Align body separates its zones, and boxes them when it is wide enough**: from 28
+  inner rows every titled zone is charged one more row, the height at which that row costs
+  no zone in the panel the tests measure. Under 80 cells of panel width that row is a blank
+  line above each title after the first; from 80 cells each zone is drawn in its own box
+  with the title on the top border, the row of the first zone in each column becoming the
+  box's bottom border, so a box costs the rows the blank lines would have. The boxed left
+  column is 70 cells, the 68 cell rows plus the two borders. A shorter body keeps the flat
+  face it had, and a short two column body rules its columns apart with a line in the gap.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
@@ -653,7 +661,8 @@ why each one is stated instead of hidden.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
   window and the higher read of the two. The strip's height follows the panel, up to four
-  rows, and the rows are one bar chart that tall: eight levels per row on the same slots
+  rows, and from 28 inner rows the rows a column has left after every zone is granted give
+  the strip up to four more; the rows are one bar chart that tall: eight levels per row on the same slots
   and the same window, so a taller panel buys vertical resolution and never a second slice
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
