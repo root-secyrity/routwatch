@@ -631,10 +631,13 @@ pub struct App {
     /// Incidents derived from the logs on disk. Read at start and on a slow
     /// timer, never per snapshot: they are a reading of history, not live state.
     pub incidents: Vec<crate::incidents::Incident>,
-    /// The cells catalog as it stood when the app started, newest first. A
-    /// reading of the store on disk, like incidents: the Align ledger renders
-    /// this field and never opens a file while drawing a frame.
+    /// The cells catalog newest first, kept by `load_cells` and `on_snapshot`.
+    /// The Align ledger renders this field and never opens a file while drawing.
     pub cells_seen: Vec<crate::cells::CellRecord>,
+    /// When `load_cells` seeded `cells_seen` from a catalog this session also
+    /// writes. `None` keeps the ledger as loaded: preview and replay feed
+    /// snapshots that no catalog recorded, so they fold nothing in.
+    pub cells_live: Option<Instant>,
     /// The drift guard's reading of the signal log. Like incidents, a reading of
     /// history: loaded at start and on a slow timer, never per snapshot.
     pub guard: crate::advisor::GuardAdvice,
@@ -847,6 +850,7 @@ impl App {
             error_log: VecDeque::new(),
             incidents: Vec::new(),
             cells_seen: Vec::new(),
+            cells_live: None,
             guard: crate::advisor::GuardAdvice::default(),
             guard_alerted: None,
             budget_gb: budget_gb as f64,
@@ -947,6 +951,17 @@ impl App {
         let new_sample = radio_at.is_none() || self.last_sample_at != radio_at;
         if new_sample {
             self.last_sample_at = radio_at;
+            // Only a radio stamp later than the seed is folded in: the worker
+            // starts before `load_cells`, and a read the seed already found on
+            // disk would otherwise count twice. One read can still land between
+            // `record_cell` and its stamp on the session's first tier, and that
+            // read is counted twice until the next start.
+            if let (Some(seeded), Some(read)) = (self.cells_live, radio_at) {
+                if read > seeded {
+                    self.cells_seen =
+                        crate::cells::with_read(&self.cells_seen, &snap, snap.generated_at);
+                }
+            }
             // The alignment tab averages on its own time base, so the sample
             // carries the read's stamp and the cell it came from; a read with
             // no SINR is not a sample the average can use.
@@ -2217,10 +2232,10 @@ impl App {
         self.incidents = crate::incidents::detect(&crate::incidents::Source::load());
     }
 
-    /// Read the cells catalog from disk, once. The Align ledger is a reading of
-    /// the store, not live state, so it is loaded at start and never on a timer
-    /// and never while a frame is drawn: a tab that reads a file to render would
-    /// pay for that read on every keystroke.
+    /// Read the cells catalog from disk, once, to seed the Align ledger. It is
+    /// loaded at start and never on a timer and never while a frame is drawn: a
+    /// tab that reads a file to render would pay for that read on every
+    /// keystroke. From the seed on, `on_snapshot` folds each radio read in.
     ///
     /// A platform with no data dir and a damaged document both leave the ledger
     /// empty, and the reason is noted rather than drawn as "no cell was ever
@@ -2231,6 +2246,12 @@ impl App {
         };
         let (records, warning) = crate::cells::read_records(&path);
         self.cells_seen = records;
+        // The same switch that keeps `record_cell` off the disk keeps the ledger
+        // as loaded: with no catalog written, a folded read would be a cell the
+        // store never kept.
+        if std::env::var_os("ROUTWATCH_DISABLE_SIGNAL_LOG").is_none() {
+            self.cells_live = Some(Instant::now());
+        }
         if let Some(warning) = warning {
             self.note(warning);
         }
@@ -2613,6 +2634,107 @@ mod tests {
             cache.hits >= 5,
             "later frames reuse it: {} hits",
             cache.hits
+        );
+    }
+
+    /// One radio read as the TUI receives it: the worker records the read, then
+    /// stamps the radio tier, then hands the snapshot over. The stamp sits
+    /// `ms` after now, so it is later than any seed taken before the call.
+    fn ledger_read(app: &mut App, snap: &mut Snapshot, at: u64, ms: u64) {
+        snap.generated_at = at;
+        crate::cells::record_cell(snap, at);
+        app.stamps.set(
+            crate::worker::Tier::Radio,
+            Instant::now() + Duration::from_millis(ms),
+        );
+        app.on_snapshot(snap.clone(), 0);
+    }
+
+    /// A snapshot whose serving cell no other test observes. The catalog is
+    /// one per process and other lib tests record into it, so every assertion
+    /// below looks up this key alone.
+    fn ledger_snap(pci: u32) -> Snapshot {
+        let mut snap = fixture_snap();
+        snap.signal.earfcn = Some("DL:1850 UL:19850".into());
+        snap.signal.pci = Some(pci);
+        snap
+    }
+
+    fn ledger_rows(rows: &[crate::cells::CellRecord], pci: u16) -> Option<u64> {
+        rows.iter()
+            .find(|r| r.pci == pci && r.earfcn_dl == Some(1850))
+            .map(|r| r.rows)
+    }
+
+    /// Covers a second read of one cell and a handover to a new serving cell.
+    #[test]
+    fn the_ledger_counts_a_read_without_a_restart() {
+        let _home = crate::test_env::isolate_data_home("ledger-live");
+        let path = crate::cells::cells_path().expect("a data dir under the scratch home");
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        app.load_cells();
+        assert_eq!(
+            ledger_rows(&app.cells_seen, 601),
+            None,
+            "nothing on file yet"
+        );
+
+        let at = 4_000_000_000;
+        let mut snap = ledger_snap(601);
+        ledger_read(&mut app, &mut snap, at, 1);
+        assert_eq!(
+            ledger_rows(&app.cells_seen, 601),
+            Some(1),
+            "the first read is on screen"
+        );
+
+        ledger_read(&mut app, &mut snap, at + 60, 2);
+        assert_eq!(
+            ledger_rows(&crate::cells::read_records(&path).0, 601),
+            Some(2),
+            "the catalog on disk counted the second read"
+        );
+        assert_eq!(
+            ledger_rows(&app.cells_seen, 601),
+            Some(2),
+            "the ledger counts the read this session made"
+        );
+
+        // A handover reaches the ledger the same way.
+        let mut other = ledger_snap(602);
+        ledger_read(&mut app, &mut other, at + 120, 3);
+        assert_eq!(
+            ledger_rows(&app.cells_seen, 602),
+            Some(1),
+            "a new serving cell reaches the ledger without a restart"
+        );
+    }
+
+    #[test]
+    fn a_replayed_read_adds_no_cell() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        let mut snap = ledger_snap(603);
+        snap.generated_at = 4_000_000_000;
+        app.stamps.set(
+            crate::worker::Tier::Radio,
+            Instant::now() + Duration::from_millis(1),
+        );
+        app.on_snapshot(snap, 0);
+        assert!(
+            app.cells_seen.is_empty(),
+            "a replayed read is not a cell on file"
         );
     }
 

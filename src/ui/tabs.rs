@@ -225,6 +225,9 @@ enum AlignZone {
     /// on the ink row itself.
     StripAxis,
     LedgerRest,
+    /// The CELL LEDGER (`cell_history_rows`) in the split's left column. It
+    /// is granted after the strip's surplus, from the rows the column has left.
+    History,
 }
 
 // The order a short panel loses zones in, from the bottom: it is NOT the order
@@ -243,8 +246,9 @@ const ALIGN_ZONE_ORDER: [AlignZone; 9] = [
     AlignZone::LedgerRest,
 ];
 
-/// How many cells the hold band axis draws. An odd span puts zero on the middle
-/// cell exactly, so a move of nothing cannot read as a move to one side.
+/// The fewest cells the hold band axis draws; it grows to fill its zone (see
+/// `hold_band_span`). An odd span puts zero on the middle cell exactly, so a
+/// move of nothing cannot read as a move to one side.
 const GAUGE_SPAN: usize = 21;
 
 /// What each zone's title says. A title carries the instruction, not only the
@@ -277,14 +281,24 @@ const ALIGN_COL_LEFT_W: u16 = 68;
 /// What each column spends its own height on when the body splits. The aim and
 /// the window it is judged by stay together on the left; the readings and the
 /// cells on file read as a reference on the right.
-const ALIGN_LEFT_ZONES: [AlignZone; 6] = [
+const ALIGN_LEFT_ZONES: [AlignZone; 7] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Gauge,
     AlignZone::Reads,
     AlignZone::StripExtra,
     AlignZone::StripAxis,
+    AlignZone::History,
 ];
+
+/// The CELL LEDGER's title. It lives outside `ALIGN_ZONE_TITLES` because only
+/// the split's left column draws the zone, and the single column already
+/// lists the same cells under CELLS SEEN.
+const ALIGN_HISTORY_TITLE: &str = "CELL LEDGER · first seen, reads, best SINR time";
+
+/// The least the CELL LEDGER is drawn with: its header, one cell and the line
+/// that says how many more are on file.
+const ALIGN_HISTORY_MIN_ROWS: usize = 3;
 const ALIGN_RIGHT_ZONES: [AlignZone; 3] =
     [AlignZone::Context, AlignZone::Ledger, AlignZone::LedgerRest];
 
@@ -300,6 +314,9 @@ const ALIGN_TITLE_MIN_H: usize = 12;
 fn zone_title(zone: AlignZone, inner_h: usize) -> Option<String> {
     if inner_h < ALIGN_TITLE_MIN_H {
         return None;
+    }
+    if zone == AlignZone::History {
+        return Some(format!("  {ALIGN_HISTORY_TITLE}"));
     }
     ALIGN_ZONE_TITLES
         .iter()
@@ -351,6 +368,30 @@ fn align_sections(face: Vec<(AlignRow, String)>) -> Vec<(String, Vec<(AlignRow, 
             },
         }
     }
+    out
+}
+
+/// The heights of a column's boxes: each box at least its own height (`own`),
+/// raised to the facing column's box at the same place (`beside`, that
+/// column's own heights without its last box) so the seams run straight
+/// across, and the last box given what is left of `avail` so the column ends
+/// on the panel's bottom border. When the raised boxes leave the last one less
+/// than its own rows, the own heights are kept: a box never loses a row to
+/// line up with its neighbour.
+fn box_heights(own: &[u16], beside: &[u16], avail: u16) -> Vec<u16> {
+    let Some((last, rest)) = own.split_last() else {
+        return Vec::new();
+    };
+    let mut out: Vec<u16> = rest
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (*h).max(beside.get(i).copied().unwrap_or(0)))
+        .collect();
+    let above: u32 = out.iter().map(|h| u32::from(*h)).sum();
+    if above + u32::from(*last) > u32::from(avail) {
+        return own.to_vec();
+    }
+    out.push(avail - above as u16);
     out
 }
 
@@ -410,15 +451,23 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     // separates its panels; the box's borders sit on the rows the gap tier
     // already charged, so boxing never costs a zone.
     let boxed = inner_h >= ALIGN_ZONE_GAP_MIN_H && area.width >= ALIGN_BOX_MIN_W;
-    let draw_column = |f: &mut Frame, face: Vec<(AlignRow, String)>, at: Rect| {
+    // A box is as tall as its rows plus its two borders.
+    let own_heights = |face: &[(AlignRow, String)]| -> Vec<u16> {
+        align_sections(face.to_vec())
+            .iter()
+            .map(|(_, body)| body.len() as u16 + 2)
+            .collect()
+    };
+    let draw_column = |f: &mut Frame, face: Vec<(AlignRow, String)>, beside: &[u16], at: Rect| {
         if !boxed {
             f.render_widget(Paragraph::new(styled(face)), at);
             return;
         }
+        let own = own_heights(&face);
         let sections = align_sections(face);
-        let heights: Vec<Constraint> = sections
-            .iter()
-            .map(|(_, body)| Constraint::Length(body.len() as u16 + 2))
+        let heights: Vec<Constraint> = box_heights(&own, beside, at.height)
+            .into_iter()
+            .map(Constraint::Length)
             .chain(std::iter::once(Constraint::Min(0)))
             .collect();
         let slots = Layout::vertical(heights).split(at);
@@ -459,8 +508,14 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             inner_h,
             &ALIGN_RIGHT_ZONES,
         );
-        draw_column(f, left, cols[0]);
-        draw_column(f, right, cols[2]);
+        // Each column lines its boxes up with the other's, so a seam runs
+        // across the panel; the facing column's last box is left out because
+        // it only takes what is left.
+        let (left_own, right_own) = (own_heights(&left), own_heights(&right));
+        let facing = |own: &[u16]| own.split_last().map_or(&[][..], |(_, rest)| rest).to_vec();
+        let (left_beside, right_beside) = (facing(&right_own), facing(&left_own));
+        draw_column(f, left, &left_beside, cols[0]);
+        draw_column(f, right, &right_beside, cols[2]);
         // Two boxes side by side already draw the seam; flat columns get a
         // rule in the gap so the eye can tell where one ends.
         if !boxed {
@@ -476,7 +531,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     if boxed {
         let inner = block.inner(area);
         f.render_widget(block, area);
-        draw_column(f, face, inner);
+        draw_column(f, face, &[], inner);
     } else {
         f.render_widget(Paragraph::new(styled(face)).block(block), area);
     }
@@ -609,7 +664,10 @@ fn align_face_of(
     let verdict = verdict_rows(view, inner_w);
     let context = context_rows(sig, inner_w);
     let gauge = hold_band_rows(view, inner_w);
-    let reads = reads_row(app, inner_w);
+    // Whether the zone is paid for does not depend on where its values land,
+    // so the budget asks the packed row; the drawn row is placed on the grid
+    // the granted strip rows choose.
+    let reads_want = reads_row(app, inner_w, None).len();
     // The table wants a row per cell on file plus its header, and says in one
     // line what it had no room for, so its appetite is named here and the budget
     // decides how much of it is met.
@@ -632,7 +690,7 @@ fn align_face_of(
             AlignZone::Strip => 1 + title_h(AlignZone::Strip),
             AlignZone::Context => context.len() + title_h(AlignZone::Context),
             AlignZone::Gauge => gauge.len() + title_h(AlignZone::Gauge),
-            AlignZone::Reads => reads.len(),
+            AlignZone::Reads => reads_want,
             // The table is drawn whole or not at all, and its least is a header
             // with room for three cells, so a short store leaves the unused
             // rows blank rather than shrinking the zone below what a reader can
@@ -644,6 +702,8 @@ fn align_face_of(
             // that prints some of its rows and names the remainder is still a
             // table, where half a strip or half a gauge is not.
             AlignZone::LedgerRest => ledger_want.saturating_sub(ALIGN_LEDGER_MIN_ROWS).min(free),
+            // Granted below, once the strip has taken its surplus.
+            AlignZone::History => 0,
         };
         if want <= free {
             granted[slot] = want;
@@ -659,7 +719,23 @@ fn align_face_of(
     if inner_h >= ALIGN_ZONE_GAP_MIN_H && strip_drawn {
         if let Some(slot) = zones.iter().position(|z| *z == AlignZone::StripExtra) {
             if granted[slot] > 0 {
-                granted[slot] += free.min(ALIGN_STRIP_SURPLUS_MAX);
+                let more = free.min(ALIGN_STRIP_SURPLUS_MAX);
+                granted[slot] += more;
+                free -= more;
+            }
+        }
+    }
+    // The CELL LEDGER takes what the strip left: a row per cell under its
+    // header, or as many as fit with the rest named in one line. An empty
+    // store has no history to show, so the zone takes nothing.
+    if let Some(slot) = zones.iter().position(|z| *z == AlignZone::History) {
+        let title = title_h(AlignZone::History);
+        let want = title + 1 + app.cells_seen.len();
+        if !app.cells_seen.is_empty() {
+            if want <= free {
+                granted[slot] = want;
+            } else if free >= title + ALIGN_HISTORY_MIN_ROWS {
+                granted[slot] = free;
             }
         }
     }
@@ -739,13 +815,46 @@ fn align_face_of(
     for text in strip_lines(app, inner_w, strip_rows, axis_h == 1 && strip_rows >= 2) {
         out.push((AlignRow::Strip, text));
     }
-    // The raw reads stay against the strip they are drawn from.
+    // The raw reads stay against the strip they are drawn from, on the time
+    // grid of the row that carries the window's ends: the labelled axis, or
+    // the ink row of a block without one. A flat window without an axis has
+    // no grid, so its reads stay packed.
+    let flat = matches!(
+        strip_scale(app, &align_strip(app, strip_width(inner_w))),
+        Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS
+    );
+    let head = if strip_rows == 0 {
+        None
+    } else if axis_h == 1 && strip_rows >= 2 {
+        Some(ALIGN_STRIP_LABEL_W)
+    } else if flat {
+        None
+    } else {
+        Some(ALIGN_STRIP_HEAD_W)
+    };
     out.extend(
-        reads
+        reads_row(app, inner_w, head.map(|h| (h, strip_ink_w(inner_w, h))))
             .into_iter()
             .take(body_of(AlignZone::Reads))
             .map(|text| (AlignRow::Fact, text)),
     );
+    let history_rows = body_of(AlignZone::History);
+    if history_rows > 0 {
+        titled(&mut out, AlignZone::History);
+        for (i, text) in cell_history_rows(app, crate::app::unix_now(), history_rows)
+            .into_iter()
+            .enumerate()
+        {
+            out.push((
+                if i == 0 {
+                    AlignRow::Rule
+                } else {
+                    AlignRow::Fact
+                },
+                text,
+            ));
+        }
+    }
     titled(&mut out, AlignZone::Context);
     out.extend(
         context
@@ -793,8 +902,11 @@ fn align_face_of(
 /// all, because there is no position to claim.
 fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
     let band = crate::align::SINR_DEADBAND_DB;
-    let mut cells = vec!['─'; GAUGE_SPAN];
-    let last = GAUGE_SPAN - 1;
+    let low = format!("-{band:.1} ");
+    let high = format!(" +{band:.1} dB");
+    let span = hold_band_span(inner_w, low.chars().count() + high.chars().count());
+    let mut cells = vec!['─'; span];
+    let last = span - 1;
     // Both ends of the span are drawn, so the axis the move is read against
     // has a visible start and end instead of fading into a rule.
     cells[0] = '├';
@@ -817,11 +929,7 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
         }
     });
     let axis: String = cells.into_iter().collect();
-    let mut out = vec![align_place(
-        inner_w,
-        &format!("-{band:.1} {axis} +{band:.1} dB"),
-        "",
-    )];
+    let mut out = vec![align_place(inner_w, &format!("{low}{axis}{high}"), "")];
     // The number under the axis is the same move the marker plots, in words a
     // reader can quote. A window with nothing to compare claims no position,
     // so it draws the axis alone rather than an empty row under it.
@@ -829,6 +937,23 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
         out.push(align_place(inner_w, &format!("{d:+.1} {word}"), ""));
     }
     out
+}
+
+/// How many cells the hold band axis spans at `inner_w`: whatever the zone has
+/// left after the indent `align_place` gives it and the `labels` around it. An
+/// odd room ends the `dB` label on the zone's last cell; an even room gives
+/// that cell up, because the marker rounds half up while the centre tick
+/// divides down and only an odd span keeps them on one cell (`GAUGE_SPAN`). It
+/// never falls under `GAUGE_SPAN`.
+fn hold_band_span(inner_w: usize, labels: usize) -> usize {
+    let indent = align_place(inner_w, "", "").chars().count();
+    let room = inner_w.saturating_sub(indent + labels);
+    let odd = if room.is_multiple_of(2) {
+        room.saturating_sub(1)
+    } else {
+        room
+    };
+    odd.max(GAUGE_SPAN)
 }
 
 /// The strip rows: the last half minute as ink, with both of its ends named in
@@ -843,10 +968,12 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
     let strip_w = strip_width(inner_w);
     let slots = align_strip(app, strip_w);
     let span = strip_scale(app, &slots);
+    let labelled_w = strip_ink_w(inner_w, ALIGN_STRIP_LABEL_W);
+    let headed_w = strip_ink_w(inner_w, ALIGN_STRIP_HEAD_W);
     // A window with no range to draw is said in words (see ALIGN_FLAT_EPS).
     // The row still carries the window's right end, so the strip is anchored
     // in time whether or not it has a shape.
-    let tail = " ┤ now";
+    let tail = ALIGN_STRIP_TAIL;
     let flat_budget = if axis && rows >= 2 {
         inner_w
     } else {
@@ -857,9 +984,9 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
             return vec![
                 word,
                 format!(
-                    "{:>width$} └{} ┤ now",
+                    "{:>width$} └{}{tail}",
                     "",
-                    strip_marks(strip_w),
+                    strip_marks(labelled_w),
                     width = ALIGN_STRIP_LABEL_W - 2
                 ),
             ];
@@ -872,9 +999,9 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         let mut out = Vec::with_capacity(rows);
         for row in 0..rows {
             let band = rows - 1 - row;
-            let ink = align_bars(&slots, strip_w, rows, band, span);
+            let ink = stretch_ink(&align_bars(&slots, strip_w, rows, band, span), headed_w);
             if band == 0 {
-                out.push(format!("{ALIGN_STRIP_SECS} s {ink} ┤ now"));
+                out.push(format!("{ALIGN_STRIP_SECS} s {ink}{tail}"));
             } else {
                 out.push(format!("{}{ink}", " ".repeat(ALIGN_STRIP_HEAD_W)));
             }
@@ -889,7 +1016,7 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         // The bottom row is the window's floor, so the bands are counted up
         // from the last row of the block.
         let band = rows - 1 - row;
-        let ink = align_bars(&slots, strip_w, rows, band, span);
+        let ink = stretch_ink(&align_bars(&slots, strip_w, rows, band, span), labelled_w);
         // The two numbers the scale is read against sit at the ends of the
         // block, so a reader can say what a bar is worth without counting
         // glyphs. The rows between them carry the axis and no number.
@@ -907,19 +1034,51 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
     }
     if axis {
         out.push(format!(
-            "{}{} ┤ now",
+            "{}{}{tail}",
             label(String::new(), '└'),
-            strip_marks(strip_w)
+            strip_marks(labelled_w)
         ));
     }
     out
 }
 
-/// The ink width the strip draws at this inner width.
+/// The data columns the strip samples its window into at this inner width.
 fn strip_width(inner_w: usize) -> usize {
     inner_w
         .saturating_sub(ALIGN_STRIP_LABEL_W)
         .min(ALIGN_STRIP_COLS)
+}
+
+/// The cells the ink is drawn across once the head before it and the tail
+/// after it are paid. It is never fewer than the data columns, so a narrow
+/// panel draws what `strip_width` draws and a wide one spreads the same
+/// columns over the box instead of leaving its right half blank.
+fn strip_ink_w(inner_w: usize, head: usize) -> usize {
+    inner_w
+        .saturating_sub(head + ALIGN_STRIP_TAIL.chars().count())
+        .max(strip_width(inner_w))
+}
+
+/// The ink spread across `to` cells: cell `c` shows data column `c * n / to`,
+/// so every column is drawn, the columns stay in time order, and the last
+/// cell is always the newest column. `to` is never let below `n`, so a
+/// narrower request still draws every column once.
+fn stretch_ink(ink: &str, to: usize) -> String {
+    let cols: Vec<char> = ink.chars().collect();
+    if cols.is_empty() {
+        return String::new();
+    }
+    (0..to.max(cols.len()))
+        .map(|c| cols[c * cols.len() / to.max(cols.len())])
+        .collect()
+}
+
+/// The display cell a data column ends on once `stretch_ink` has spread
+/// `cols` columns over `to` cells: the inverse of its mapping, so a value
+/// placed here sits on the last cell of its own bar.
+fn stretched_end(col: usize, cols: usize, to: usize) -> usize {
+    let to = to.max(cols);
+    ((col + 1) * to).div_ceil(cols.max(1)).saturating_sub(1)
 }
 
 /// The two reads the strip's ink is drawn against. The window's own ends are
@@ -1000,16 +1159,20 @@ fn strip_poll_note(app: &App, strip_w: usize) -> Option<String> {
 }
 
 /// The time axis under the ink: the start of the window, its middle, and the
-/// newest read at the right end, so a column can be read as a moment.
+/// newest read at the right end, so a column can be read as a moment. The
+/// start mark keeps one rule cell after the corner that precedes it, so the
+/// window's length never reads as glued to the axis.
 fn strip_marks(strip_w: usize) -> String {
-    let start = format!("{ALIGN_STRIP_SECS} s");
+    let start = format!("─{ALIGN_STRIP_SECS} s");
     let mid = format!("{} s", ALIGN_STRIP_SECS / 2);
-    if strip_w < start.chars().count() + mid.chars().count() + 2 {
+    let start_n = start.chars().count();
+    let mid_n = mid.chars().count();
+    let mid_at = (strip_w / 2).saturating_sub(mid_n / 2);
+    if mid_at <= start_n || mid_at + mid_n >= strip_w {
         return "─".repeat(strip_w);
     }
-    let mid_at = strip_w / 2 - mid.chars().count() / 2;
-    let mut out = start.clone();
-    out.push_str(&"─".repeat(mid_at - start.chars().count()));
+    let mut out = start;
+    out.push_str(&"─".repeat(mid_at - start_n));
     out.push_str(&mid);
     out.push_str(&"─".repeat(strip_w - out.chars().count()));
     out
@@ -1021,10 +1184,11 @@ fn strip_axis_h(inner_h: usize) -> usize {
     (strip_block_rows(inner_h) >= 2) as usize
 }
 
-/// The ink the strip draws at most, one column per second of the window. The
-/// fastest poll the session runs at is 600 ms, so a wider strip spends its
-/// columns on the same value held forward: at 150 columns a column would stand
-/// for 219 ms, well under that floor.
+/// The data columns the strip samples its window into at most, one per second.
+/// The fastest poll the session runs at is 600 ms, so finer columns would
+/// spend themselves on the same value held forward: at 150 columns a column
+/// would stand for 219 ms, well under that floor. A wider box spreads these
+/// columns over its cells (`stretch_ink`) rather than sampling finer.
 const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
 
 /// The range below which a window is called flat rather than drawn. The strip
@@ -1037,6 +1201,9 @@ const ALIGN_FLAT_EPS: f64 = 0.2;
 /// the mark that names the newest read after it.
 const ALIGN_STRIP_LABEL_W: usize = 11;
 const ALIGN_STRIP_HEAD_W: usize = 5;
+/// What closes the strip's floor row and its axis: the mark that names the
+/// newest read.
+const ALIGN_STRIP_TAIL: &str = " ┤ now";
 
 /// How many rows the strip draws at this inner height. A taller panel buys the
 /// strip vertical resolution rather than blank space under it, and the ladder
@@ -1164,21 +1331,64 @@ fn ledger_table_rows(
     out
 }
 
-/// The newest reads as numbers, oldest first so the row is read left to right
-/// the way the strip is, with the newest marked. The strip carries the shape and
-/// this row carries the values, which is what a reader writes down when he wants
-/// to compare two antenna positions by hand.
+/// The CELL LEDGER: each cell on file with when it was first seen, how many
+/// reads the store holds for it and how long ago its best SINR was read, in
+/// `rows` rows counting the header. Cells that do not fit are counted in the
+/// line CELLS SEEN uses for the same case.
+fn cell_history_rows(app: &App, now: u64, rows: usize) -> Vec<String> {
+    // A header with no cell under it is not a table.
+    if app.cells_seen.is_empty() || rows < 2 {
+        return Vec::new();
+    }
+    let mut out = vec!["  band   pci    first seen   reads    best SINR at".to_string()];
+    let room = rows - 1;
+    let printed = if app.cells_seen.len() > room {
+        room.saturating_sub(1)
+    } else {
+        app.cells_seen.len()
+    };
+    for record in app.cells_seen.iter().take(printed) {
+        out.push(format!(
+            "  {:<6} {:<6} {:<12} {:>5}    {}",
+            record.band,
+            record.pci,
+            unix_age_text(now, record.first_seen),
+            record.rows,
+            record
+                .best_sinr_at
+                .map_or("-".to_string(), |at| unix_age_text(now, at)),
+        ));
+    }
+    let left = app.cells_seen.len() - printed;
+    if left > 0 {
+        out.push(format!("  {left} more on file · no room at this height"));
+    }
+    out
+}
+
+/// The newest reads as numbers, each printed under the moment it was read so
+/// the row and the strip above it are one time axis: the newest ends on the
+/// last ink cell, marked, and no value passes `now`. The strip carries the
+/// shape and this row carries the values, which is what a reader writes down
+/// when he wants to compare two antenna positions by hand.
 ///
-/// The width governs the count, never the text: eight values need six cells
-/// each, and a narrower panel drops the oldest value rather than cutting a
-/// number in half. Under twenty cells the row is not drawn at all.
-fn reads_row(app: &App, inner_w: usize) -> Vec<String> {
+/// `grid` is the strip's head and ink width. Values are placed newest first
+/// with one blank cell between neighbours, and a read whose value would touch
+/// the one placed after it is skipped rather than moved off its moment. A flat
+/// window drawn without an axis has no time grid, so its reads are packed
+/// oldest first instead; there the width governs the count, eight values of six
+/// cells at most, and the oldest value is dropped rather than a number cut in
+/// half. Under twenty cells the row is not drawn at all.
+fn reads_row(app: &App, inner_w: usize, grid: Option<(usize, usize)>) -> Vec<String> {
     const CELL: usize = 6;
     const MOST: usize = 8;
     const LEAST: usize = 3;
     let budget = inner_w.saturating_sub(ALIGN_LEFT_COL);
-    if budget < LEAST * CELL + 2 {
+    if budget < LEAST * CELL + 2 || app.align_samples.is_empty() {
         return Vec::new();
+    }
+    if let Some((head, ink_w)) = grid {
+        return vec![reads_on_grid(app, inner_w, head, ink_w, MOST)];
     }
     let want = (budget / CELL).clamp(LEAST, MOST);
     let have: Vec<f64> = app
@@ -1209,6 +1419,64 @@ fn reads_row(app: &App, inner_w: usize) -> Vec<String> {
         " ".repeat(ALIGN_LEFT_COL),
         cells.join(" ")
     )]
+}
+
+/// The reads row on the strip's time grid (see `reads_row`). A read's cell is
+/// found the way its ink is: its age picks a slot of the window, the slot a
+/// data column, and `stretched_end` the cell that column ends on, so a value
+/// and its bar cannot disagree by a rounding step.
+fn reads_on_grid(app: &App, inner_w: usize, head: usize, ink_w: usize, most: usize) -> String {
+    use crate::ui::chart::slot_of;
+    const NOTE: &str = "one read so far · ";
+    // A value is indented as far as the rows above it, so it never sits
+    // against the panel's border.
+    const INDENT: usize = 2;
+    let window_ms = ALIGN_STRIP_SECS * 1000;
+    let cols = strip_width(inner_w);
+    let mut row = vec![' '; head + ink_w.max(cols)];
+    let Some(newest) = app.align_samples.back().map(|s| s.at_ms) else {
+        return String::new();
+    };
+    // Where the value placed after this one starts; the first value placed is
+    // the newest, so nothing stands to its right.
+    let mut left_edge = row.len() + 1;
+    let mut placed = 0;
+    for (i, s) in app.align_samples.iter().rev().enumerate() {
+        if placed == most {
+            break;
+        }
+        if s.at_ms > newest || newest - s.at_ms >= window_ms {
+            continue;
+        }
+        let age_ms = newest - s.at_ms;
+        let slot = slot_of(window_ms - age_ms - 1, window_ms, cols * 2);
+        let end = head + stretched_end(slot / 2, cols, ink_w);
+        let text = if i == 0 {
+            format!("{:.1}*", s.sinr_db)
+        } else {
+            format!("{:.1}", s.sinr_db)
+        };
+        let n = text.chars().count();
+        if end + 2 > left_edge {
+            continue;
+        }
+        if end + 1 < n + INDENT {
+            break;
+        }
+        let start = end + 1 - n;
+        for (k, ch) in text.chars().enumerate() {
+            row[start + k] = ch;
+        }
+        left_edge = start;
+        placed += 1;
+    }
+    let note_n = NOTE.chars().count();
+    if app.align_samples.len() == 1 && placed == 1 && left_edge >= note_n + INDENT {
+        for (k, ch) in NOTE.chars().enumerate() {
+            row[left_edge - note_n + k] = ch;
+        }
+    }
+    row.into_iter().collect::<String>().trim_end().to_string()
 }
 
 /// The context readings, as many rows as the width needs: one line where the
@@ -5001,8 +5269,8 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, split, throughput_panel,
-        visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
+        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span, split,
+        throughput_panel, visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -5879,22 +6147,34 @@ mod tests {
         (at, word)
     }
 
+    /// The cells the two labels around the hold band axis take.
+    fn gauge_labels() -> usize {
+        let band = crate::align::SINR_DEADBAND_DB;
+        format!("-{band:.1} ").chars().count() + format!(" +{band:.1} dB").chars().count()
+    }
+
+    /// The span `gauge_at` measures on.
+    fn gauge_span() -> usize {
+        hold_band_span(118, gauge_labels())
+    }
+
     #[test]
     fn the_gauge_places_the_delta_inside_the_band() {
         // A move of nothing sits on the middle cell of an odd span, so zero is
         // a position and not a rounding.
         let (at, word) = gauge_at(Some(9.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(GAUGE_SPAN / 2), "{word}");
+        let last = gauge_span() - 1;
+        assert_eq!(at, Some(last / 2), "{word}");
         assert_eq!(word, "inside the band");
 
         // Half the band to the good side lands halfway to the right end.
         let band = crate::align::SINR_DEADBAND_DB;
         let (at, word) = gauge_at(Some(9.0 + band / 2.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(15), "{word}");
+        assert_eq!(at, Some(last * 3 / 4), "{word}");
         assert_eq!(word, "inside the band");
 
         let (at, word) = gauge_at(Some(9.0 - band / 2.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(5), "{word}");
+        assert_eq!(at, Some(last / 4), "{word}");
         assert_eq!(word, "inside the band");
 
         // A window with nothing to compare claims no position at all.
@@ -5906,7 +6186,7 @@ mod tests {
     #[test]
     fn the_gauge_pins_a_delta_past_the_band_at_its_end() {
         let (at, word) = gauge_at(Some(20.0), Some(2.0), Direction::Rising);
-        assert_eq!(at, Some(GAUGE_SPAN - 1), "{word}");
+        assert_eq!(at, Some(gauge_span() - 1), "{word}");
         assert_eq!(word, "above the band");
 
         let (at, word) = gauge_at(Some(2.0), Some(20.0), Direction::Falling);
@@ -5932,6 +6212,52 @@ mod tests {
             assert!(row.chars().count() <= 60, "{row}");
         }
         assert_eq!(rows[0].matches('◆').count(), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn the_hold_band_fills_its_zone() {
+        let steady = AlignView {
+            average: Some(9.0),
+            previous: Some(9.0),
+            direction: Direction::Steady,
+            peak: None,
+            cleared_at: None,
+            newest_ms: 60_000,
+            window_reads: 6,
+            covered_ms: 15_000,
+            held_ms: 4_000,
+            prev_pci: None,
+        };
+        let labels = gauge_labels();
+        // An odd room fills the zone to its last cell; an even room gives one
+        // cell up to keep the span odd.
+        for (inner_w, row_w) in [
+            (60, 60),
+            (68, 68),
+            (78, 78),
+            (116, 116),
+            (117, 116),
+            (118, 118),
+        ] {
+            let span = hold_band_span(inner_w, labels);
+            assert_eq!(span % 2, 1, "span {span} at {inner_w}");
+            let rows = hold_band_rows(&steady, inner_w);
+            assert_eq!(rows[0].chars().count(), row_w, "{inner_w}: {}", rows[0]);
+            assert!(rows[0].ends_with(" dB"), "{inner_w}: {}", rows[0]);
+            let chars: Vec<char> = rows[0].chars().collect();
+            let start = chars
+                .iter()
+                .position(|c| *c == '├')
+                .expect("the axis start");
+            let end = chars.iter().position(|c| *c == '┤').expect("the axis end");
+            assert_eq!(end - start + 1, span, "{inner_w}: {}", rows[0]);
+            // A move of nothing sits on the middle cell, the one the tick marks.
+            let marker = chars.iter().position(|c| *c == '◆').expect("the marker");
+            assert_eq!(marker - start, (span - 1) / 2, "{inner_w}: {}", rows[0]);
+        }
+        assert_eq!(hold_band_span(117, labels), 95);
+        // A zone narrower than any frame draws keeps the fewest cells.
+        assert_eq!(hold_band_span(30, labels), GAUGE_SPAN);
     }
 
     #[test]
@@ -6000,13 +6326,15 @@ mod tests {
             .expect("the reads row");
         assert_eq!(
             row.replace('*', "")
-                .replace("· one read so far", "")
+                .replace("one read so far ·", "")
                 .split_whitespace()
                 .count(),
             1,
             "one read is printed as one value, not padded: {row}"
         );
-        assert!(row.contains("one read so far"), "{row}");
+        // The note stands to the left of the value, because the value sits
+        // under the newest moment, against the right end of the strip.
+        assert!(row.trim_end().ends_with("one read so far · 2.0*"), "{row}");
     }
 
     /// A synthetic cell, as the store would have kept it: no reading from this
@@ -6556,7 +6884,7 @@ mod tests {
         );
         let axis = inner(&rows[14]);
         assert!(
-            axis.contains("└30 s") && axis.ends_with("┤ now"),
+            axis.contains("└─30 s") && axis.ends_with("┤ now"),
             "the time axis closes the flat block: {axis}"
         );
 
@@ -6577,12 +6905,12 @@ mod tests {
         // height, so the axis is found rather than counted to.
         let axis_at = ramp
             .iter()
-            .position(|r| inner(r).contains("└30 s"))
+            .position(|r| inner(r).contains("└─30 s"))
             .expect("the time axis");
         assert!(axis_at >= 13 + strip_rows, "{ramp:#?}");
         let axis = inner(&ramp[axis_at]);
         assert!(
-            axis.contains("└30 s") && axis.ends_with("┤ now"),
+            axis.contains("└─30 s") && axis.ends_with("┤ now"),
             "the time axis closes the block: {axis}"
         );
 
@@ -6745,16 +7073,18 @@ mod tests {
         for row in &block {
             assert!(!braille_ink(row), "no braille in the align strip: {row}");
         }
-        // The window does not change with the height: the strip keeps the same
-        // number of columns and only its levels multiply.
+        // The window does not change with the height: both blocks spread the
+        // same data columns over the cells their own head leaves (see
+        // `the_strip_fills_its_box`), and only the levels multiply.
         let short = sweep_lines(120, 24, 46);
         let one = strip_block(&short);
         assert_eq!(one.len(), 2, "{one:?}");
-        assert_eq!(
-            column_heights(&one).len(),
-            column_heights(&block).len(),
-            "the same slots at both heights"
-        );
+        for b in [&one, &block] {
+            assert!(
+                column_heights(b).len() >= super::ALIGN_STRIP_COLS,
+                "every data column drawn at both heights: {b:?}"
+            );
+        }
         assert!(
             *column_heights(&block).iter().max().expect("ink")
                 > *column_heights(&one).iter().max().expect("ink"),
@@ -6984,13 +7314,14 @@ mod tests {
         assert_eq!(labels[1], lo, "{labels:?}");
         // The rows between the two ends carry the scale's line, not a number
         // of their own, and the axis under the block marks the window in time.
+        let line = format!("{}│", " ".repeat(super::ALIGN_STRIP_LABEL_W - 2));
         let between = rows
             .iter()
-            .filter(|r| r.contains("│ █") || r.contains("│ ▁"))
+            .filter(|r| r.contains(&line) && r.chars().any(|c| BAR_GLYPHS.contains(&c)))
             .count();
         assert!(between >= 1, "a four row block has rows between its ends");
         let axis = bars_in(&rows);
-        for mark in ["└30 s", "15 s", "┤ now"] {
+        for mark in ["└─30 s", "15 s", "┤ now"] {
             assert!(axis.contains(mark), "the axis marks {mark}: {axis}");
         }
 
@@ -7005,17 +7336,135 @@ mod tests {
         assert!(one.contains("30 s ") && one.contains("┤ now"), "{one}");
     }
 
+    /// Where the strip's ink runs on the frame: the row that carries ` ┤ now`
+    /// and the first and last screen column of the ink. The labelled block
+    /// starts its ink one cell after the axis corner; the one-row form starts
+    /// it after `30 s ` on the tail's own row. Both end one cell before `┤`.
+    fn strip_ink_span(rows: &[String]) -> (usize, usize, usize) {
+        let at = rows
+            .iter()
+            .position(|r| r.contains("┤ now"))
+            .expect("the row that closes the strip");
+        let row: Vec<char> = rows[at].chars().collect();
+        let find = |s: &str| {
+            let n = s.chars().count();
+            row.windows(n)
+                .position(|c| c.iter().collect::<String>() == s)
+        };
+        let now_col = find("┤ now").expect("the tail");
+        let first = match row.iter().position(|c| *c == '└') {
+            Some(corner) => corner + 1,
+            None => find("30 s ").expect("the window's start") + 5,
+        };
+        (at, first, now_col - 2)
+    }
+
     #[test]
-    fn the_strip_caps_its_width() {
-        // One column per second of the window, at every panel width: the modem
-        // cannot fill more, and a wider strip only repeats the held value.
-        for (w, h) in [(150, 44), (120, 34), (80, 24), (60, 16)] {
+    fn the_reads_sit_under_their_moments() {
+        let all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        let sweep: Vec<f64> = all[..46]
+            .iter()
+            .map(|s| (s.sinr_db * 10.0).round() / 10.0)
+            .collect();
+        let mut widths = Vec::new();
+        for (w, h) in [(60, 34), (100, 34), (130, 34), (150, 44), (202, 49)] {
+            let rows = sweep_lines(w, h, 46);
+            let (_, first, last) = strip_ink_span(&rows);
+            widths.push(last + 1 - first);
+            let row = rows
+                .iter()
+                .find(|r| r.contains('*'))
+                .unwrap_or_else(|| panic!("{w}x{h}: the reads row: {rows:#?}"));
+            // The newest read ends on the newest ink column, never under the
+            // tail that names now.
+            let star = row.chars().position(|c| c == '*').expect("the marked read");
+            assert_eq!(star, last, "{w}x{h}: {row}");
+            // No two values touch, so every word is one number, and the words
+            // are reads of the sweep in the order they were taken.
+            let values: Vec<f64> = row
+                .trim_matches(|c| c == '│' || c == ' ')
+                .replace('*', "")
+                .split_whitespace()
+                .map(|c| {
+                    c.parse::<f64>()
+                        .unwrap_or_else(|_| panic!("{w}x{h}: {row}"))
+                })
+                .collect();
+            assert!(values.len() >= 2, "{w}x{h}: {row}");
+            let mut from = 0;
+            for v in &values {
+                let at = sweep[from..]
+                    .iter()
+                    .position(|s| s == v)
+                    .unwrap_or_else(|| panic!("{w}x{h}: {v} out of order: {row}"));
+                from += at + 1;
+            }
+        }
+        assert!(
+            widths.iter().any(|w| w % super::ALIGN_STRIP_COLS != 0),
+            "one face spreads the columns unevenly: {widths:?}"
+        );
+
+        // A flat window still prints its reads inside the box.
+        let flat = sweep_lines(150, 44, 35);
+        let row = flat
+            .iter()
+            .find(|r| r.contains('*'))
+            .expect("the flat window's reads row");
+        assert!(row.trim_end().ends_with('│'), "{row}");
+        assert_eq!(row.chars().count(), 150, "{row}");
+    }
+
+    #[test]
+    fn the_strip_fills_its_box() {
+        // The window keeps one data column per second, and the box decides
+        // how many cells those columns are spread over: the ink runs from the
+        // head to one cell before ` ┤ now`, and the tail ends on the box's
+        // last inner cell.
+        for (w, h) in [(202, 49), (150, 44), (120, 34), (80, 24), (60, 16)] {
             let rows = align_screen(w, h, 120);
-            let block = strip_block(&rows);
-            // A filled window inks every column of the bottom band, so the
-            // columns that carry ink are the width of the strip.
-            let inked = column_heights(&block).len();
-            assert_eq!(inked, super::ALIGN_STRIP_COLS, "{w}x{h}: {block:?}");
+            let (at, first, last) = strip_ink_span(&rows);
+            let now_row: Vec<char> = rows[at].chars().collect();
+            let now_col = last + 2;
+            assert_eq!(
+                now_row.get(now_col + 5),
+                Some(&'│'),
+                "{w}x{h}: the tail ends on the box's edge: {}",
+                rows[at]
+            );
+            // The labelled block inks the row above its axis; the one-row form
+            // inks the row that carries the tail.
+            let floor: Vec<char> = if now_row.contains(&'└') {
+                rows[at - 1].chars().collect()
+            } else {
+                now_row.clone()
+            };
+            for col in first..=last {
+                assert!(
+                    BAR_GLYPHS.contains(&floor[col]),
+                    "{w}x{h}: a filled window inks cell {col}: {}",
+                    floor.iter().collect::<String>()
+                );
+            }
+            assert_eq!(floor[now_col - 1], ' ', "{w}x{h}: one cell before the tail");
+            assert!(last + 1 - first >= super::ALIGN_STRIP_COLS, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_axis_corner_keeps_a_cell() {
+        let rows = align_screen(202, 49, 120);
+        let axis: Vec<char> = rows
+            .iter()
+            .find(|r| r.contains('└') && r.contains("┤ now"))
+            .expect("the time axis")
+            .chars()
+            .collect();
+        let corner = axis.iter().position(|c| *c == '└').expect("the corner");
+        assert_eq!(axis[corner + 1], '─', "{}", axis.iter().collect::<String>());
+        assert_eq!(axis[corner + 2], '3', "{}", axis.iter().collect::<String>());
+        for w in 0..=120 {
+            assert_eq!(super::strip_marks(w).chars().count(), w, "width {w}");
         }
     }
 
@@ -7237,6 +7686,128 @@ mod tests {
         let view = full.align_view();
         let face = align_face(&view, &full, &sig, 118, 44);
         assert_eq!(ink(&face), super::strip_block_rows(44), "{face:?}");
+    }
+
+    #[test]
+    fn the_cell_ledger_lists_first_seen_reads_and_best() {
+        let now = 1_700_100_000;
+        let cells = vec![
+            fixture_cell("B1", 100, Some(100), 14, now - 30),
+            fixture_cell("B3", 221, Some(1300), -2, now - 7200),
+            fixture_cell("B7", 55, None, 9, now - 400_000),
+        ];
+        let draw = |app: &App, w: u16, h: u16| panel_rows(w, h, |f, a| align_body(f, a, app));
+        // The left column of a split body, cut at the gap before the right.
+        let left_of = |row: &String| -> String {
+            row.chars()
+                .take(super::ALIGN_COL_LEFT_W as usize + 3)
+                .collect()
+        };
+        let strip_rows = |rows: &[String]| -> usize {
+            let title = rows
+                .iter()
+                .position(|r| left_of(r).contains("LAST 30 s"))
+                .expect("the strip title");
+            let axis = rows
+                .iter()
+                .position(|r| left_of(r).contains("└─30 s"))
+                .expect("the time axis");
+            axis - title
+        };
+
+        let full = ledger_app(cells);
+        let rows = draw(&full, 202, 49);
+        let at = rows
+            .iter()
+            .position(|r| left_of(r).contains(super::ALIGN_HISTORY_TITLE))
+            .unwrap_or_else(|| panic!("the CELL LEDGER box: {rows:#?}"));
+        let strip_at = rows
+            .iter()
+            .position(|r| left_of(r).contains("LAST 30 s"))
+            .expect("the strip title");
+        assert!(at > strip_at, "the ledger sits under the strip: {rows:#?}");
+        let header = left_of(&rows[at + 1]);
+        for word in ["band", "pci", "first seen", "reads", "best SINR at"] {
+            assert!(header.contains(word), "{header}");
+        }
+        for (i, (band, pci)) in [("B1", "100"), ("B3", "221"), ("B7", "55")]
+            .into_iter()
+            .enumerate()
+        {
+            let row = left_of(&rows[at + 2 + i]);
+            let words: Vec<&str> = row
+                .trim_matches(|c| c == '│' || c == ' ')
+                .split_whitespace()
+                .collect();
+            assert_eq!(&words[..2], &[band, pci], "{row}");
+            assert!(row.contains("   12   "), "the reads on file: {row}");
+            assert_eq!(row.matches(" ago").count(), 2, "first seen and best: {row}");
+        }
+
+        // The ledger is paid from what the strip left, so the strip is as tall
+        // as it is over an empty store, and an empty store draws no ledger.
+        let empty = ledger_app(Vec::new());
+        let bare = draw(&empty, 202, 49);
+        assert_eq!(strip_rows(&rows), strip_rows(&bare), "{rows:#?}");
+        assert!(!bare.iter().any(|r| r.contains("CELL LEDGER")), "{bare:#?}");
+
+        // One column already lists these cells under CELLS SEEN.
+        let single = draw(
+            &ledger_app(vec![fixture_cell("B1", 100, Some(100), 14, now)]),
+            120,
+            40,
+        );
+        assert!(
+            !single.iter().any(|r| r.contains("CELL LEDGER")),
+            "{single:#?}"
+        );
+    }
+
+    #[test]
+    fn the_two_columns_end_on_the_frame_bottom() {
+        // A box's corners on one frame row, as the columns they sit in.
+        let corners = |row: &str, glyph: char| -> Vec<usize> {
+            row.chars()
+                .enumerate()
+                .filter(|(_, c)| *c == glyph)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        for (w, h) in [(202u16, 49u16), (202, 34)] {
+            let rows = align_screen(w, h, 120);
+            let h = h as usize;
+            // The first row inside the panel opens one box per column.
+            let tops = corners(&rows[1], '┌');
+            assert_eq!(tops.len(), 2, "{w}x{h}: {}", rows[1]);
+            // Each column's last box closes on the row above the panel's own
+            // bottom border.
+            let floor: Vec<char> = rows[h - 2].chars().collect();
+            for col in &tops {
+                assert_eq!(floor[*col], '└', "{w}x{h}: {}", rows[h - 2]);
+            }
+            // The first boxes of both columns close on the same row.
+            let first_close = |col: usize| {
+                rows.iter()
+                    .position(|r| r.chars().nth(col) == Some('└'))
+                    .expect("a box closes")
+            };
+            assert_eq!(
+                first_close(tops[0]),
+                first_close(tops[1]),
+                "{w}x{h}: {rows:#?}"
+            );
+        }
+        // A boxed single column also runs its last box down to the bottom.
+        let rows = align_screen(120, 34, 120);
+        assert_eq!(rows[32].chars().nth(1), Some('└'), "{rows:#?}");
+
+        // The rule itself: raised to the facing box, the last box takes the
+        // rest; a raise that would starve the last box keeps the own heights;
+        // with nothing beside only the last box grows.
+        assert_eq!(super::box_heights(&[5, 4, 6], &[7, 3], 30), vec![7, 4, 19]);
+        assert_eq!(super::box_heights(&[5, 4, 6], &[9, 9], 20), vec![5, 4, 6]);
+        assert_eq!(super::box_heights(&[5, 4, 6], &[], 20), vec![5, 4, 11]);
+        assert_eq!(super::box_heights(&[], &[3], 20), Vec::<u16>::new());
     }
 
     #[test]

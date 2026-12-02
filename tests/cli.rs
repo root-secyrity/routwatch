@@ -62,8 +62,7 @@ fn request_path(stream: &mut std::net::TcpStream) -> Option<String> {
 }
 
 /// A config file that deletes its own directory when the test ends, panic or
-/// not. Before this guard every run left a `routwatch-it-<pid>-*` tree in
-/// `$TMPDIR`, one per test.
+/// not, so a run leaves no `routwatch-it-<pid>-*` tree in `$TMPDIR`.
 struct TempConfig(PathBuf);
 
 impl std::ops::Deref for TempConfig {
@@ -1917,7 +1916,7 @@ fn config_list_needs_no_config_but_snapshot_checks_the_config() {
 
     let dir = std::env::temp_dir().join(format!("routwatch-it-{}-cfg-mode", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("config.toml");
+    let path = TempConfig(dir.join("config.toml"));
     std::fs::write(
         &path,
         r#"[router]

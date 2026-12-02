@@ -609,7 +609,9 @@ why each one is stated instead of hidden.
 - **The Align body is two columns from 130 terminal columns up**: the aim and the window
   it is judged by on the left in 68 cells, the readings and the cells on file on the
   right. 68 cells is the widest left row the tab writes, the hold time beside the note
-  that the peak was cleared at a cell change, so the split cannot clip a sentence. Under
+  that the peak was cleared at a cell change, so the split cannot clip a sentence. The
+  hold band axis is sized to its zone instead: its `dB` label ends on the zone's last
+  cell, or one cell short where that cell would make the span even. Under
   130 columns the body is one column and every row keeps the full width, which is the
   width every panel test below that threshold is written against.
 - **A tall Align body separates its zones, and boxes them when it is wide enough**: from 28
@@ -618,8 +620,18 @@ why each one is stated instead of hidden.
   line above each title after the first; from 80 cells each zone is drawn in its own box
   with the title on the top border, the row of the first zone in each column becoming the
   box's bottom border, so a box costs the rows the blank lines would have. The boxed left
-  column is 70 cells, the 68 cell rows plus the two borders. A shorter body keeps the flat
+  column is 70 cells, the 68 cell rows plus the two borders. In each boxed column the last
+  box runs down to the panel's bottom border, and in two columns a box is raised to the
+  height of the box facing it, so the seams run straight across the panel; a box is never
+  cut to line up, so when the raise would leave the last box less than its own rows the
+  boxes keep their own heights. A shorter body keeps the flat
   face it had, and a short two column body rules its columns apart with a line in the gap.
+- **The CELL LEDGER lives only in the split's left column, under the strip**: one row per
+  cell on file with when it was first seen, how many reads the store holds and how long
+  ago its best SINR was read. It is paid from the rows the strip leaves, so it never makes
+  the strip shorter; an empty store draws no ledger, and the single column lists the same
+  cells under CELLS SEEN instead. When the cells do not fit, the last row says how many
+  more are on file.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
@@ -667,12 +679,16 @@ why each one is stated instead of hidden.
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
   because the plots above it are scaled to a value and this one is not.
-- **The strip is 30 columns wide at most, one per second of its window**: a wider panel
-  would buy columns no poll can fill: the fastest refresh the session runs at is 600 ms
-  and the default soak above uses 2 s, so at 150 columns a column would stand for 219 ms
-  and most of them would repeat the value held before them. The share of repeated columns
-  is unverified. The cells the cap leaves free are left blank rather than filled with
-  held ink.
+- **The strip samples its window into 30 data columns at most, one per second**: finer
+  columns would be columns no poll can fill: the fastest refresh the session runs at is
+  600 ms and the default soak above uses 2 s, so at 150 columns a column would stand for
+  219 ms and most of them would repeat the value held before them. The share of repeated
+  columns is unverified. A box wider than that spreads the same columns across its cells,
+  each column drawn as a run of equal glyphs, so the ink always reaches ` ┤ now` and the
+  newest column is always the last cell; the width buys legibility, never a finer slice of
+  time. The raw reads under the strip sit on the same grid: each value ends on the cell of
+  the column its moment was drawn in, the newest marked `*` on the last cell, so a value
+  that collides with a newer one is left out rather than moved.
 - **The strip names the scale its ink is drawn against**: the default scale is the
   smallest and largest read inside the window, so a one dB ramp and a ten dB ramp draw
   the same height and a small move is readable at all. From two ink rows up the block
