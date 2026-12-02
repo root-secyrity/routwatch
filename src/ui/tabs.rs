@@ -225,9 +225,8 @@ enum AlignZone {
     /// on the ink row itself.
     StripAxis,
     LedgerRest,
-    /// Each cell's own record in the split's left column: when it was first
-    /// seen, how many reads it has and when its best SINR happened. It is
-    /// granted after the strip's surplus, from the rows the column has left.
+    /// The CELL LEDGER (`cell_history_rows`) in the split's left column. It
+    /// is granted after the strip's surplus, from the rows the column has left.
     History,
 }
 
@@ -1045,7 +1044,8 @@ fn strip_ink_w(inner_w: usize, head: usize) -> usize {
 
 /// The ink spread across `to` cells: cell `c` shows data column `c * n / to`,
 /// so every column is drawn, the columns stay in time order, and the last
-/// cell is always the newest column.
+/// cell is always the newest column. `to` is never let below `n`, so a
+/// narrower request still draws every column once.
 fn stretch_ink(ink: &str, to: usize) -> String {
     let cols: Vec<char> = ink.chars().collect();
     if cols.is_empty() {
@@ -1317,8 +1317,7 @@ fn ledger_table_rows(
 /// The CELL LEDGER: each cell on file with when it was first seen, how many
 /// reads the store holds for it and how long ago its best SINR was read, in
 /// `rows` rows counting the header. Cells that do not fit are counted in the
-/// line CELLS SEEN uses for the same case. The rows come from the store the
-/// app loaded at start, so drawing opens no file.
+/// line CELLS SEEN uses for the same case.
 fn cell_history_rows(app: &App, now: u64, rows: usize) -> Vec<String> {
     // A header with no cell under it is not a table.
     if app.cells_seen.is_empty() || rows < 2 {
