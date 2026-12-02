@@ -4,6 +4,27 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.10.6
+
+**The Align tab boxes its zones, fills its width, and keeps a ledger of the cells it has read**
+
+- **A tall Align panel separates its zones**: from 28 inner rows every titled zone gets one more
+  row; from 80 columns each zone sits in its own bordered box with its title on the top border,
+  and a short two-column body draws a rule in its gap column. Rows no zone asked for raise the
+  SINR strip by up to 4 rows.
+- **The strip fills its box**: its columns of data are spread across the whole width of the box,
+  the axis starts at `└─30 s`, and each read value sits under the moment it was read, the newest
+  on the last ink column.
+- **Facing columns end on the same row**: boxed columns in the two-column layout run to the panel
+  bottom instead of leaving blank rows under the shorter one.
+- **A CELL LEDGER box lists the cells on file**: under the strip in the two-column layout, one row
+  per cell with when it was first seen, its read count and how long ago its best SINR was read.
+  Each new read is folded in as it arrives, without a restart.
+- **The HOLD BAND axis runs across its zone**: its span is sized to the room left after the
+  indent and the two edge labels, and kept odd so a centred move still lands on the centre tick.
+- **A test run leaves no temporary directory behind**: the CLI test that writes a config file
+  removes its directory when it ends.
+
 ## 0.10.5
 
 **Every fix from the November 2026 audit, tested on live hardware**
