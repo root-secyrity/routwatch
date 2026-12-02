@@ -246,8 +246,9 @@ const ALIGN_ZONE_ORDER: [AlignZone; 9] = [
     AlignZone::LedgerRest,
 ];
 
-/// How many cells the hold band axis draws. An odd span puts zero on the middle
-/// cell exactly, so a move of nothing cannot read as a move to one side.
+/// The fewest cells the hold band axis draws; it grows to fill its zone (see
+/// `hold_band_span`). An odd span puts zero on the middle cell exactly, so a
+/// move of nothing cannot read as a move to one side.
 const GAUGE_SPAN: usize = 21;
 
 /// What each zone's title says. A title carries the instruction, not only the
@@ -901,8 +902,11 @@ fn align_face_of(
 /// all, because there is no position to claim.
 fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
     let band = crate::align::SINR_DEADBAND_DB;
-    let mut cells = vec!['─'; GAUGE_SPAN];
-    let last = GAUGE_SPAN - 1;
+    let low = format!("-{band:.1} ");
+    let high = format!(" +{band:.1} dB");
+    let span = hold_band_span(inner_w, low.chars().count() + high.chars().count());
+    let mut cells = vec!['─'; span];
+    let last = span - 1;
     // Both ends of the span are drawn, so the axis the move is read against
     // has a visible start and end instead of fading into a rule.
     cells[0] = '├';
@@ -925,11 +929,7 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
         }
     });
     let axis: String = cells.into_iter().collect();
-    let mut out = vec![align_place(
-        inner_w,
-        &format!("-{band:.1} {axis} +{band:.1} dB"),
-        "",
-    )];
+    let mut out = vec![align_place(inner_w, &format!("{low}{axis}{high}"), "")];
     // The number under the axis is the same move the marker plots, in words a
     // reader can quote. A window with nothing to compare claims no position,
     // so it draws the axis alone rather than an empty row under it.
@@ -937,6 +937,23 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
         out.push(align_place(inner_w, &format!("{d:+.1} {word}"), ""));
     }
     out
+}
+
+/// How many cells the hold band axis spans at `inner_w`: whatever the zone has
+/// left after the indent `align_place` gives it and the `labels` around it, so
+/// the `dB` label ends on the zone's last cell. The span stays odd (an even
+/// room gives up one cell) because the marker rounds half up while the centre
+/// tick divides down, and an even span would put a move of nothing one cell
+/// right of zero. It never falls under `GAUGE_SPAN`.
+fn hold_band_span(inner_w: usize, labels: usize) -> usize {
+    let indent = align_place(inner_w, "", "").chars().count();
+    let room = inner_w.saturating_sub(indent + labels);
+    let odd = if room.is_multiple_of(2) {
+        room.saturating_sub(1)
+    } else {
+        room
+    };
+    odd.max(GAUGE_SPAN)
 }
 
 /// The strip rows: the last half minute as ink, with both of its ends named in
@@ -5252,8 +5269,8 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, split, throughput_panel,
-        visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
+        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span, split,
+        throughput_panel, visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -6130,22 +6147,34 @@ mod tests {
         (at, word)
     }
 
+    /// The cells the two labels around the hold band axis take.
+    fn gauge_labels() -> usize {
+        let band = crate::align::SINR_DEADBAND_DB;
+        format!("-{band:.1} ").chars().count() + format!(" +{band:.1} dB").chars().count()
+    }
+
+    /// The span `gauge_at` measures on.
+    fn gauge_span() -> usize {
+        hold_band_span(118, gauge_labels())
+    }
+
     #[test]
     fn the_gauge_places_the_delta_inside_the_band() {
         // A move of nothing sits on the middle cell of an odd span, so zero is
         // a position and not a rounding.
         let (at, word) = gauge_at(Some(9.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(GAUGE_SPAN / 2), "{word}");
+        let last = gauge_span() - 1;
+        assert_eq!(at, Some(last / 2), "{word}");
         assert_eq!(word, "inside the band");
 
         // Half the band to the good side lands halfway to the right end.
         let band = crate::align::SINR_DEADBAND_DB;
         let (at, word) = gauge_at(Some(9.0 + band / 2.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(15), "{word}");
+        assert_eq!(at, Some(last * 3 / 4), "{word}");
         assert_eq!(word, "inside the band");
 
         let (at, word) = gauge_at(Some(9.0 - band / 2.0), Some(9.0), Direction::Steady);
-        assert_eq!(at, Some(5), "{word}");
+        assert_eq!(at, Some(last / 4), "{word}");
         assert_eq!(word, "inside the band");
 
         // A window with nothing to compare claims no position at all.
@@ -6157,7 +6186,7 @@ mod tests {
     #[test]
     fn the_gauge_pins_a_delta_past_the_band_at_its_end() {
         let (at, word) = gauge_at(Some(20.0), Some(2.0), Direction::Rising);
-        assert_eq!(at, Some(GAUGE_SPAN - 1), "{word}");
+        assert_eq!(at, Some(gauge_span() - 1), "{word}");
         assert_eq!(word, "above the band");
 
         let (at, word) = gauge_at(Some(2.0), Some(20.0), Direction::Falling);
@@ -6183,6 +6212,52 @@ mod tests {
             assert!(row.chars().count() <= 60, "{row}");
         }
         assert_eq!(rows[0].matches('◆').count(), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn the_hold_band_fills_its_zone() {
+        let steady = AlignView {
+            average: Some(9.0),
+            previous: Some(9.0),
+            direction: Direction::Steady,
+            peak: None,
+            cleared_at: None,
+            newest_ms: 60_000,
+            window_reads: 6,
+            covered_ms: 15_000,
+            held_ms: 4_000,
+            prev_pci: None,
+        };
+        let labels = gauge_labels();
+        // An odd room fills the zone to its last cell; an even room gives one
+        // cell up to keep the span odd.
+        for (inner_w, row_w) in [
+            (60, 60),
+            (68, 68),
+            (78, 78),
+            (116, 116),
+            (117, 116),
+            (118, 118),
+        ] {
+            let span = hold_band_span(inner_w, labels);
+            assert_eq!(span % 2, 1, "span {span} at {inner_w}");
+            let rows = hold_band_rows(&steady, inner_w);
+            assert_eq!(rows[0].chars().count(), row_w, "{inner_w}: {}", rows[0]);
+            assert!(rows[0].ends_with(" dB"), "{inner_w}: {}", rows[0]);
+            let chars: Vec<char> = rows[0].chars().collect();
+            let start = chars
+                .iter()
+                .position(|c| *c == '├')
+                .expect("the axis start");
+            let end = chars.iter().position(|c| *c == '┤').expect("the axis end");
+            assert_eq!(end - start + 1, span, "{inner_w}: {}", rows[0]);
+            // A move of nothing sits on the middle cell, the one the tick marks.
+            let marker = chars.iter().position(|c| *c == '◆').expect("the marker");
+            assert_eq!(marker - start, (span - 1) / 2, "{inner_w}: {}", rows[0]);
+        }
+        assert_eq!(hold_band_span(117, labels), 95);
+        // A zone narrower than any frame draws keeps the fewest cells.
+        assert_eq!(hold_band_span(30, labels), GAUGE_SPAN);
     }
 
     #[test]

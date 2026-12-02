@@ -46,6 +46,7 @@ unattended.
 | The Align face loses whole zones, never half of one | `the_align_face_degrades_in_a_fixed_order` | `src/ui/tabs.rs` |
 | The Align context readings are drawn at every width | `the_context_rows_survive_a_narrow_panel` | `src/ui/tabs.rs` |
 | The Align strip stays one chart of blocks however tall it grows | `the_strip_grows_with_the_panel_and_stays_blocks` | `src/ui/tabs.rs` |
+| The HOLD BAND axis fills its zone | `the_hold_band_fills_its_zone` | `src/ui/tabs.rs` |
 | The cells ledger renders a field and opens no file | `the_ledger_never_reads_a_file_while_rendering` | `src/ui/tabs.rs` |
 | The newest event keeps its tail instead of ending at the pane border | `the_newest_event_wraps_instead_of_losing_its_tail` | `src/ui/dash_tests.rs` |
 | An older event keeps one row and its ellipsis | `an_older_event_keeps_one_row` | `src/ui/dash_tests.rs` |
