@@ -667,12 +667,16 @@ why each one is stated instead of hidden.
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
   because the plots above it are scaled to a value and this one is not.
-- **The strip is 30 columns wide at most, one per second of its window**: a wider panel
-  would buy columns no poll can fill: the fastest refresh the session runs at is 600 ms
-  and the default soak above uses 2 s, so at 150 columns a column would stand for 219 ms
-  and most of them would repeat the value held before them. The share of repeated columns
-  is unverified. The cells the cap leaves free are left blank rather than filled with
-  held ink.
+- **The strip samples its window into 30 data columns at most, one per second**: finer
+  columns would be columns no poll can fill: the fastest refresh the session runs at is
+  600 ms and the default soak above uses 2 s, so at 150 columns a column would stand for
+  219 ms and most of them would repeat the value held before them. The share of repeated
+  columns is unverified. A box wider than that spreads the same columns across its cells,
+  each column drawn as a run of equal glyphs, so the ink always reaches ` ┤ now` and the
+  newest column is always the last cell; the width buys legibility, never a finer slice of
+  time. The raw reads under the strip sit on the same grid: each value ends on the cell of
+  the column its moment was drawn in, the newest marked `*` on the last cell, so a value
+  that collides with a newer one is left out rather than moved.
 - **The strip names the scale its ink is drawn against**: the default scale is the
   smallest and largest read inside the window, so a one dB ramp and a ten dB ramp draw
   the same height and a small move is readable at all. From two ink rows up the block
