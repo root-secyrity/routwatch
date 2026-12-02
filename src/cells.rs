@@ -221,8 +221,8 @@ fn evict(entries: &mut BTreeMap<CellKey, CellRecord>) {
 }
 
 /// `seen` with one more radio read folded in, newest first: the list the Align
-/// ledger draws, kept current without reopening the catalog. It reads no
-/// environment; the caller decides whether this session keeps a ledger at all.
+/// ledger draws. It reads no environment; the caller decides whether this
+/// session keeps a ledger at all.
 pub(crate) fn with_read(seen: &[CellRecord], s: &Snapshot, at: u64) -> Vec<CellRecord> {
     let mut entries: BTreeMap<CellKey, CellRecord> =
         seen.iter().map(|r| (key_of(r), r.clone())).collect();

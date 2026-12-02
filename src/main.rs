@@ -3487,8 +3487,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     // Incidents are a reading of the logs, so they are re-derived on a slow
     // timer rather than on every snapshot.
     app.load_incidents();
-    // The cells catalog seeds the Align ledger here, once; each later radio read
-    // is folded in by `on_snapshot`, so no frame and no timer reopens the file.
+    // Seeds the Align ledger once; `on_snapshot` keeps it current from here.
     app.load_cells();
     let mut incidents_at = std::time::Instant::now();
     // The guard is a reading of the signal log too, and that log gains at most

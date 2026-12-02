@@ -631,9 +631,8 @@ pub struct App {
     /// Incidents derived from the logs on disk. Read at start and on a slow
     /// timer, never per snapshot: they are a reading of history, not live state.
     pub incidents: Vec<crate::incidents::Incident>,
-    /// The cells catalog newest first: seeded from the store on disk at start,
-    /// then each radio read folded in by `on_snapshot`. The Align ledger renders
-    /// this field and never opens a file while drawing a frame.
+    /// The cells catalog newest first, kept by `load_cells` and `on_snapshot`.
+    /// The Align ledger renders this field and never opens a file while drawing.
     pub cells_seen: Vec<crate::cells::CellRecord>,
     /// When `load_cells` seeded `cells_seen` from a catalog this session also
     /// writes. `None` keeps the ledger as loaded: preview and replay feed
@@ -952,11 +951,9 @@ impl App {
         let new_sample = radio_at.is_none() || self.last_sample_at != radio_at;
         if new_sample {
             self.last_sample_at = radio_at;
-            // The ledger follows the read the worker just recorded, through the
-            // catalog's own fold, so the Align tab counts it without a restart.
-            // Only a radio stamp later than the seed counts: the worker starts
-            // before `load_cells`, and a read the seed already found on disk
-            // would otherwise count twice. One read can still land between
+            // Only a radio stamp later than the seed is folded in: the worker
+            // starts before `load_cells`, and a read the seed already found on
+            // disk would otherwise count twice. One read can still land between
             // `record_cell` and its stamp on the session's first tier, and that
             // read is counted twice until the next start.
             if let (Some(seeded), Some(read)) = (self.cells_live, radio_at) {
@@ -2669,9 +2666,7 @@ mod tests {
             .map(|r| r.rows)
     }
 
-    /// The Align ledger is the catalog this session keeps, not the catalog that
-    /// was on file when the session opened: a read the worker just recorded
-    /// reaches the row count without a restart.
+    /// Covers a second read of one cell and a handover to a new serving cell.
     #[test]
     fn the_ledger_counts_a_read_without_a_restart() {
         let _home = crate::test_env::isolate_data_home("ledger-live");
@@ -2721,8 +2716,6 @@ mod tests {
         );
     }
 
-    /// Preview and replay hand `on_snapshot` reads no catalog recorded. An app
-    /// that never seeded its ledger from the store keeps it as it is.
     #[test]
     fn a_replayed_read_adds_no_cell() {
         let mut app = App::new(
