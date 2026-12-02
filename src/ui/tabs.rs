@@ -354,6 +354,30 @@ fn align_sections(face: Vec<(AlignRow, String)>) -> Vec<(String, Vec<(AlignRow, 
     out
 }
 
+/// The heights of a column's boxes: each box at least its own height (`own`),
+/// raised to the facing column's box at the same place (`beside`, that
+/// column's own heights without its last box) so the seams run straight
+/// across, and the last box given what is left of `avail` so the column ends
+/// on the panel's bottom border. When the raised boxes leave the last one less
+/// than its own rows, the own heights are kept: a box never loses a row to
+/// line up with its neighbour.
+fn box_heights(own: &[u16], beside: &[u16], avail: u16) -> Vec<u16> {
+    let Some((last, rest)) = own.split_last() else {
+        return Vec::new();
+    };
+    let mut out: Vec<u16> = rest
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (*h).max(beside.get(i).copied().unwrap_or(0)))
+        .collect();
+    let above: u32 = out.iter().map(|h| u32::from(*h)).sum();
+    if above + u32::from(*last) > u32::from(avail) {
+        return own.to_vec();
+    }
+    out.push(avail - above as u16);
+    out
+}
+
 /// The alignment tab: one state, its number, the session peak, the last half
 /// minute as a strip, and the readings that constrain it. Everything here is
 /// read from the same snapshot the other tabs print, and the average comes from
@@ -410,15 +434,23 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     // separates its panels; the box's borders sit on the rows the gap tier
     // already charged, so boxing never costs a zone.
     let boxed = inner_h >= ALIGN_ZONE_GAP_MIN_H && area.width >= ALIGN_BOX_MIN_W;
-    let draw_column = |f: &mut Frame, face: Vec<(AlignRow, String)>, at: Rect| {
+    // A box is as tall as its rows plus its two borders.
+    let own_heights = |face: &[(AlignRow, String)]| -> Vec<u16> {
+        align_sections(face.to_vec())
+            .iter()
+            .map(|(_, body)| body.len() as u16 + 2)
+            .collect()
+    };
+    let draw_column = |f: &mut Frame, face: Vec<(AlignRow, String)>, beside: &[u16], at: Rect| {
         if !boxed {
             f.render_widget(Paragraph::new(styled(face)), at);
             return;
         }
+        let own = own_heights(&face);
         let sections = align_sections(face);
-        let heights: Vec<Constraint> = sections
-            .iter()
-            .map(|(_, body)| Constraint::Length(body.len() as u16 + 2))
+        let heights: Vec<Constraint> = box_heights(&own, beside, at.height)
+            .into_iter()
+            .map(Constraint::Length)
             .chain(std::iter::once(Constraint::Min(0)))
             .collect();
         let slots = Layout::vertical(heights).split(at);
@@ -459,8 +491,14 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             inner_h,
             &ALIGN_RIGHT_ZONES,
         );
-        draw_column(f, left, cols[0]);
-        draw_column(f, right, cols[2]);
+        // Each column lines its boxes up with the other's, so a seam runs
+        // across the panel; the facing column's last box is left out because
+        // it only takes what is left.
+        let (left_own, right_own) = (own_heights(&left), own_heights(&right));
+        let facing = |own: &[u16]| own.split_last().map_or(&[][..], |(_, rest)| rest).to_vec();
+        let (left_beside, right_beside) = (facing(&right_own), facing(&left_own));
+        draw_column(f, left, &left_beside, cols[0]);
+        draw_column(f, right, &right_beside, cols[2]);
         // Two boxes side by side already draw the seam; flat columns get a
         // rule in the gap so the eye can tell where one ends.
         if !boxed {
@@ -476,7 +514,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     if boxed {
         let inner = block.inner(area);
         f.render_widget(block, area);
-        draw_column(f, face, inner);
+        draw_column(f, face, &[], inner);
     } else {
         f.render_widget(Paragraph::new(styled(face)).block(block), area);
     }
@@ -7486,6 +7524,53 @@ mod tests {
         let view = full.align_view();
         let face = align_face(&view, &full, &sig, 118, 44);
         assert_eq!(ink(&face), super::strip_block_rows(44), "{face:?}");
+    }
+
+    #[test]
+    fn the_two_columns_end_on_the_frame_bottom() {
+        // A box's corners on one frame row, as the columns they sit in.
+        let corners = |row: &str, glyph: char| -> Vec<usize> {
+            row.chars()
+                .enumerate()
+                .filter(|(_, c)| *c == glyph)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        for (w, h) in [(202u16, 49u16), (202, 34)] {
+            let rows = align_screen(w, h, 120);
+            let h = h as usize;
+            // The first row inside the panel opens one box per column.
+            let tops = corners(&rows[1], '┌');
+            assert_eq!(tops.len(), 2, "{w}x{h}: {}", rows[1]);
+            // Each column's last box closes on the row above the panel's own
+            // bottom border.
+            let floor: Vec<char> = rows[h - 2].chars().collect();
+            for col in &tops {
+                assert_eq!(floor[*col], '└', "{w}x{h}: {}", rows[h - 2]);
+            }
+            // The first boxes of both columns close on the same row.
+            let first_close = |col: usize| {
+                rows.iter()
+                    .position(|r| r.chars().nth(col) == Some('└'))
+                    .expect("a box closes")
+            };
+            assert_eq!(
+                first_close(tops[0]),
+                first_close(tops[1]),
+                "{w}x{h}: {rows:#?}"
+            );
+        }
+        // A boxed single column also runs its last box down to the bottom.
+        let rows = align_screen(120, 34, 120);
+        assert_eq!(rows[32].chars().nth(1), Some('└'), "{rows:#?}");
+
+        // The rule itself: raised to the facing box, the last box takes the
+        // rest; a raise that would starve the last box keeps the own heights;
+        // with nothing beside only the last box grows.
+        assert_eq!(super::box_heights(&[5, 4, 6], &[7, 3], 30), vec![7, 4, 19]);
+        assert_eq!(super::box_heights(&[5, 4, 6], &[9, 9], 20), vec![5, 4, 6]);
+        assert_eq!(super::box_heights(&[5, 4, 6], &[], 20), vec![5, 4, 11]);
+        assert_eq!(super::box_heights(&[], &[3], 20), Vec::<u16>::new());
     }
 
     #[test]

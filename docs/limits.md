@@ -618,7 +618,11 @@ why each one is stated instead of hidden.
   line above each title after the first; from 80 cells each zone is drawn in its own box
   with the title on the top border, the row of the first zone in each column becoming the
   box's bottom border, so a box costs the rows the blank lines would have. The boxed left
-  column is 70 cells, the 68 cell rows plus the two borders. A shorter body keeps the flat
+  column is 70 cells, the 68 cell rows plus the two borders. In each boxed column the last
+  box runs down to the panel's bottom border, and in two columns a box is raised to the
+  height of the box facing it, so the seams run straight across the panel; a box is never
+  cut to line up, so when the raise would leave the last box less than its own rows the
+  boxes keep their own heights. A shorter body keeps the flat
   face it had, and a short two column body rules its columns apart with a line in the gap.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
