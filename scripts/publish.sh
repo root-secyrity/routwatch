@@ -117,6 +117,47 @@ check_readme_versions() {
 }
 check_readme_versions
 
+# makepkg validates the downloaded tarball against sha256sums, so a recipe that
+# pins another tag's digest cannot be built while every version string above
+# still agrees. The digest is derived here instead of trusted: GitHub's archive
+# of a tag is byte-identical to `git archive --format=tar --prefix=<repo>-<ver>/`
+# piped through GNU `gzip -cn` (git 2.56.1, gzip 1.15, measured 2026-12-03 on
+# v0.10.4, v0.10.5 and v0.10.6). Another compressor or level gives another
+# digest, so without GNU gzip there is no verdict. A tag cannot pin its own
+# digest, since the archive holds this very line: the pin lands after the tag,
+# so only `check` refuses, and the push modes warn rather than block the tag.
+# Set RELEASE_RECIPE to point the check at a fixture.
+check_release_digest() {
+	local recipe="${RELEASE_RECIPE:-packaging/PKGBUILD.release}"
+	local url ver pin have msg gz
+
+	url="$(grep -m1 '^url=' "$recipe" 2>/dev/null | cut -d'"' -f2 || true)"
+	ver="$(grep -m1 '^pkgver=' "$recipe" 2>/dev/null | cut -d= -f2 || true)"
+	pin="$(grep -m1 '^sha256sums=' "$recipe" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -n1 || true)"
+	if [[ -z "$url" || -z "$ver" || -z "$pin" ]]; then
+		fail "$recipe carries no url=, no pkgver= or no sha256sums= digest"
+	fi
+	if ! git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+		echo "! skipped: archive digest (v$ver is not tagged yet)"
+		return 0
+	fi
+	gz="$(gzip --version 2>/dev/null | head -n1 || true)"
+	if [[ "$gz" != "gzip "* ]]; then
+		echo "! skipped: archive digest (needs GNU gzip to reproduce GitHub's tarball)"
+		return 0
+	fi
+
+	have="$(git archive --format=tar --prefix="${url##*/}-$ver/" "v$ver" | gzip -cn | sha256sum | cut -d' ' -f1)"
+	if [[ "$pin" != "$have" ]]; then
+		msg="$recipe pins $pin, but the v$ver archive hashes to $have; run updpkgsums and land the pin commit"
+		[[ "$mode" == check ]] && fail "$msg"
+		echo "! $msg"
+		return 0
+	fi
+	echo "✓ $recipe pins the digest of the v$ver archive"
+}
+check_release_digest
+
 # The header promises a dirty tree is refused, so the state is measured once and
 # both modes report what it says instead of a fixed ✓.
 dirty="$(git status --porcelain)"
