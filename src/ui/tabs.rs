@@ -225,6 +225,10 @@ enum AlignZone {
     /// on the ink row itself.
     StripAxis,
     LedgerRest,
+    /// Each cell's own record in the split's left column: when it was first
+    /// seen, how many reads it has and when its best SINR happened. It is
+    /// granted after the strip's surplus, from the rows the column has left.
+    History,
 }
 
 // The order a short panel loses zones in, from the bottom: it is NOT the order
@@ -277,14 +281,24 @@ const ALIGN_COL_LEFT_W: u16 = 68;
 /// What each column spends its own height on when the body splits. The aim and
 /// the window it is judged by stay together on the left; the readings and the
 /// cells on file read as a reference on the right.
-const ALIGN_LEFT_ZONES: [AlignZone; 6] = [
+const ALIGN_LEFT_ZONES: [AlignZone; 7] = [
     AlignZone::Verdict,
     AlignZone::Strip,
     AlignZone::Gauge,
     AlignZone::Reads,
     AlignZone::StripExtra,
     AlignZone::StripAxis,
+    AlignZone::History,
 ];
+
+/// The CELL LEDGER's title. It lives outside `ALIGN_ZONE_TITLES` because only
+/// the split's left column draws the zone, and the single column already
+/// lists the same cells under CELLS SEEN.
+const ALIGN_HISTORY_TITLE: &str = "CELL LEDGER · first seen, reads, best SINR time";
+
+/// The least the CELL LEDGER is drawn with: its header, one cell and the line
+/// that says how many more are on file.
+const ALIGN_HISTORY_MIN_ROWS: usize = 3;
 const ALIGN_RIGHT_ZONES: [AlignZone; 3] =
     [AlignZone::Context, AlignZone::Ledger, AlignZone::LedgerRest];
 
@@ -300,6 +314,9 @@ const ALIGN_TITLE_MIN_H: usize = 12;
 fn zone_title(zone: AlignZone, inner_h: usize) -> Option<String> {
     if inner_h < ALIGN_TITLE_MIN_H {
         return None;
+    }
+    if zone == AlignZone::History {
+        return Some(format!("  {ALIGN_HISTORY_TITLE}"));
     }
     ALIGN_ZONE_TITLES
         .iter()
@@ -685,6 +702,8 @@ fn align_face_of(
             // that prints some of its rows and names the remainder is still a
             // table, where half a strip or half a gauge is not.
             AlignZone::LedgerRest => ledger_want.saturating_sub(ALIGN_LEDGER_MIN_ROWS).min(free),
+            // Granted below, once the strip has taken its surplus.
+            AlignZone::History => 0,
         };
         if want <= free {
             granted[slot] = want;
@@ -700,7 +719,23 @@ fn align_face_of(
     if inner_h >= ALIGN_ZONE_GAP_MIN_H && strip_drawn {
         if let Some(slot) = zones.iter().position(|z| *z == AlignZone::StripExtra) {
             if granted[slot] > 0 {
-                granted[slot] += free.min(ALIGN_STRIP_SURPLUS_MAX);
+                let more = free.min(ALIGN_STRIP_SURPLUS_MAX);
+                granted[slot] += more;
+                free -= more;
+            }
+        }
+    }
+    // The CELL LEDGER takes what the strip left: a row per cell under its
+    // header, or as many as fit with the rest named in one line. An empty
+    // store has no history to show, so the zone takes nothing.
+    if let Some(slot) = zones.iter().position(|z| *z == AlignZone::History) {
+        let title = title_h(AlignZone::History);
+        let want = title + 1 + app.cells_seen.len();
+        if !app.cells_seen.is_empty() {
+            if want <= free {
+                granted[slot] = want;
+            } else if free >= title + ALIGN_HISTORY_MIN_ROWS {
+                granted[slot] = free;
             }
         }
     }
@@ -803,6 +838,23 @@ fn align_face_of(
             .take(body_of(AlignZone::Reads))
             .map(|text| (AlignRow::Fact, text)),
     );
+    let history_rows = body_of(AlignZone::History);
+    if history_rows > 0 {
+        titled(&mut out, AlignZone::History);
+        for (i, text) in cell_history_rows(app, crate::app::unix_now(), history_rows)
+            .into_iter()
+            .enumerate()
+        {
+            out.push((
+                if i == 0 {
+                    AlignRow::Rule
+                } else {
+                    AlignRow::Fact
+                },
+                text,
+            ));
+        }
+    }
     titled(&mut out, AlignZone::Context);
     out.extend(
         context
@@ -1253,6 +1305,42 @@ fn ledger_table_rows(
                 .best_sinr
                 .map_or("-".to_string(), |v| format!("{v} dB")),
             unix_age_text(now, record.last_seen),
+        ));
+    }
+    let left = app.cells_seen.len() - printed;
+    if left > 0 {
+        out.push(format!("  {left} more on file · no room at this height"));
+    }
+    out
+}
+
+/// The CELL LEDGER: each cell on file with when it was first seen, how many
+/// reads the store holds for it and how long ago its best SINR was read, in
+/// `rows` rows counting the header. Cells that do not fit are counted in the
+/// line CELLS SEEN uses for the same case. The rows come from the store the
+/// app loaded at start, so drawing opens no file.
+fn cell_history_rows(app: &App, now: u64, rows: usize) -> Vec<String> {
+    // A header with no cell under it is not a table.
+    if app.cells_seen.is_empty() || rows < 2 {
+        return Vec::new();
+    }
+    let mut out = vec!["  band   pci    first seen   reads    best SINR at".to_string()];
+    let room = rows - 1;
+    let printed = if app.cells_seen.len() > room {
+        room.saturating_sub(1)
+    } else {
+        app.cells_seen.len()
+    };
+    for record in app.cells_seen.iter().take(printed) {
+        out.push(format!(
+            "  {:<6} {:<6} {:<12} {:>5}    {}",
+            record.band,
+            record.pci,
+            unix_age_text(now, record.first_seen),
+            record.rows,
+            record
+                .best_sinr_at
+                .map_or("-".to_string(), |at| unix_age_text(now, at)),
         ));
     }
     let left = app.cells_seen.len() - printed;
@@ -7524,6 +7612,81 @@ mod tests {
         let view = full.align_view();
         let face = align_face(&view, &full, &sig, 118, 44);
         assert_eq!(ink(&face), super::strip_block_rows(44), "{face:?}");
+    }
+
+    #[test]
+    fn the_cell_ledger_lists_first_seen_reads_and_best() {
+        let now = 1_700_100_000;
+        let cells = vec![
+            fixture_cell("B1", 100, Some(100), 14, now - 30),
+            fixture_cell("B3", 221, Some(1300), -2, now - 7200),
+            fixture_cell("B7", 55, None, 9, now - 400_000),
+        ];
+        let draw = |app: &App, w: u16, h: u16| panel_rows(w, h, |f, a| align_body(f, a, app));
+        // The left column of a split body, cut at the gap before the right.
+        let left_of = |row: &String| -> String {
+            row.chars()
+                .take(super::ALIGN_COL_LEFT_W as usize + 3)
+                .collect()
+        };
+        let strip_rows = |rows: &[String]| -> usize {
+            let title = rows
+                .iter()
+                .position(|r| left_of(r).contains("LAST 30 s"))
+                .expect("the strip title");
+            let axis = rows
+                .iter()
+                .position(|r| left_of(r).contains("└─30 s"))
+                .expect("the time axis");
+            axis - title
+        };
+
+        let full = ledger_app(cells);
+        let rows = draw(&full, 202, 49);
+        let at = rows
+            .iter()
+            .position(|r| left_of(r).contains(super::ALIGN_HISTORY_TITLE))
+            .unwrap_or_else(|| panic!("the CELL LEDGER box: {rows:#?}"));
+        let strip_at = rows
+            .iter()
+            .position(|r| left_of(r).contains("LAST 30 s"))
+            .expect("the strip title");
+        assert!(at > strip_at, "the ledger sits under the strip: {rows:#?}");
+        let header = left_of(&rows[at + 1]);
+        for word in ["band", "pci", "first seen", "reads", "best SINR at"] {
+            assert!(header.contains(word), "{header}");
+        }
+        for (i, (band, pci)) in [("B1", "100"), ("B3", "221"), ("B7", "55")]
+            .into_iter()
+            .enumerate()
+        {
+            let row = left_of(&rows[at + 2 + i]);
+            let words: Vec<&str> = row
+                .trim_matches(|c| c == '│' || c == ' ')
+                .split_whitespace()
+                .collect();
+            assert_eq!(&words[..2], &[band, pci], "{row}");
+            assert!(row.contains("   12   "), "the reads on file: {row}");
+            assert_eq!(row.matches(" ago").count(), 2, "first seen and best: {row}");
+        }
+
+        // The ledger is paid from what the strip left, so the strip is as tall
+        // as it is over an empty store, and an empty store draws no ledger.
+        let empty = ledger_app(Vec::new());
+        let bare = draw(&empty, 202, 49);
+        assert_eq!(strip_rows(&rows), strip_rows(&bare), "{rows:#?}");
+        assert!(!bare.iter().any(|r| r.contains("CELL LEDGER")), "{bare:#?}");
+
+        // One column already lists these cells under CELLS SEEN.
+        let single = draw(
+            &ledger_app(vec![fixture_cell("B1", 100, Some(100), 14, now)]),
+            120,
+            40,
+        );
+        assert!(
+            !single.iter().any(|r| r.contains("CELL LEDGER")),
+            "{single:#?}"
+        );
     }
 
     #[test]

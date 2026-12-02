@@ -624,6 +624,12 @@ why each one is stated instead of hidden.
   cut to line up, so when the raise would leave the last box less than its own rows the
   boxes keep their own heights. A shorter body keeps the flat
   face it had, and a short two column body rules its columns apart with a line in the gap.
+- **The CELL LEDGER lives only in the split's left column, under the strip**: one row per
+  cell on file with when it was first seen, how many reads the store holds and how long
+  ago its best SINR was read. It is paid from the rows the strip leaves, so it never makes
+  the strip shorter; an empty store draws no ledger, and the single column lists the same
+  cells under CELLS SEEN instead. When the cells do not fit, the last row says how many
+  more are on file.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
