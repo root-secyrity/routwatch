@@ -940,11 +940,11 @@ fn hold_band_rows(view: &AlignView, inner_w: usize) -> Vec<String> {
 }
 
 /// How many cells the hold band axis spans at `inner_w`: whatever the zone has
-/// left after the indent `align_place` gives it and the `labels` around it, so
-/// the `dB` label ends on the zone's last cell. The span stays odd (an even
-/// room gives up one cell) because the marker rounds half up while the centre
-/// tick divides down, and an even span would put a move of nothing one cell
-/// right of zero. It never falls under `GAUGE_SPAN`.
+/// left after the indent `align_place` gives it and the `labels` around it. An
+/// odd room ends the `dB` label on the zone's last cell; an even room gives
+/// that cell up, because the marker rounds half up while the centre tick
+/// divides down and only an odd span keeps them on one cell (`GAUGE_SPAN`). It
+/// never falls under `GAUGE_SPAN`.
 fn hold_band_span(inner_w: usize, labels: usize) -> usize {
     let indent = align_place(inner_w, "", "").chars().count();
     let room = inner_w.saturating_sub(indent + labels);
