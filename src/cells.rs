@@ -94,50 +94,9 @@ impl CellCatalog {
     /// directory of a previous test.
     pub fn observe(&mut self, s: &Snapshot, at: u64, path: &Path) {
         self.ensure_loaded(path);
-        // The row gate is the signal log's: a sample with no figure at all is not
-        // a cell sighting, and `Row` already decides that once.
-        let Some(row) = Row::from_snapshot(s, at) else {
+        let Some(fresh) = fold_read(&mut self.entries, s, at) else {
             return;
         };
-        let Some(key) = key_from_row(&row) else {
-            return;
-        };
-        let pci = match &key {
-            CellKey::Carrier { pci, .. } | CellKey::Unkeyed { pci, .. } => *pci,
-        };
-        let tac = s.signal.tac.and_then(|t| u16::try_from(t).ok());
-        let sinr = row.sinr_db.map(|v| v.round() as i32);
-        let fresh = !self.entries.contains_key(&key);
-        let rec = self.entries.entry(key).or_insert_with(|| CellRecord {
-            band: row.band.clone().unwrap_or_else(|| "unknown".into()),
-            pci,
-            earfcn_dl: row.earfcn_dl,
-            earfcn_ul: row.earfcn_ul,
-            tac,
-            first_seen: at,
-            last_seen: at,
-            rows: 1,
-            best_sinr: sinr,
-            best_sinr_at: sinr.map(|_| at),
-            earfcn_unknown: row.earfcn_dl.is_none(),
-        });
-        if !fresh {
-            rec.last_seen = at;
-            rec.rows += 1;
-            if rec.tac.is_none() {
-                rec.tac = tac;
-            }
-            if rec.earfcn_ul.is_none() {
-                rec.earfcn_ul = row.earfcn_ul;
-            }
-            if let Some(v) = sinr {
-                if rec.best_sinr.is_none_or(|best| v > best) {
-                    rec.best_sinr = Some(v);
-                    rec.best_sinr_at = Some(at);
-                }
-            }
-        }
-        self.evict();
         let minute = at / 60;
         let due =
             fresh || self.last_minute != Some(minute) || self.last_path.as_deref() != Some(path);
@@ -158,22 +117,6 @@ impl CellCatalog {
             .map(|r| (key_of(&r), r))
             .collect();
         self.loaded = true;
-    }
-
-    /// Drop the cell heard longest ago until the cap holds. Ties break on the key
-    /// so the drop is deterministic.
-    fn evict(&mut self) {
-        while self.entries.len() > CELL_CAP {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by(|(ka, ra), (kb, rb)| ra.last_seen.cmp(&rb.last_seen).then(ka.cmp(kb)))
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
     }
 
     /// Whole file through a temp name, then a rename: a reader never sees half a
@@ -210,6 +153,81 @@ impl CellCatalog {
         }
         Ok(())
     }
+}
+
+/// Fold one radio read into a map of records, then hold the cap. `Some(fresh)`
+/// says whether the read named a cell the map did not hold yet; `None` says the
+/// read named no cell at all.
+///
+/// The catalog on disk and the Align ledger on screen both go through here, so
+/// they agree on what a second read of the same cell means.
+fn fold_read(entries: &mut BTreeMap<CellKey, CellRecord>, s: &Snapshot, at: u64) -> Option<bool> {
+    // The row gate is the signal log's: a sample with no figure at all is not
+    // a cell sighting, and `Row` already decides that once.
+    let row = Row::from_snapshot(s, at)?;
+    let key = key_from_row(&row)?;
+    let pci = match &key {
+        CellKey::Carrier { pci, .. } | CellKey::Unkeyed { pci, .. } => *pci,
+    };
+    let tac = s.signal.tac.and_then(|t| u16::try_from(t).ok());
+    let sinr = row.sinr_db.map(|v| v.round() as i32);
+    let fresh = !entries.contains_key(&key);
+    let rec = entries.entry(key).or_insert_with(|| CellRecord {
+        band: row.band.clone().unwrap_or_else(|| "unknown".into()),
+        pci,
+        earfcn_dl: row.earfcn_dl,
+        earfcn_ul: row.earfcn_ul,
+        tac,
+        first_seen: at,
+        last_seen: at,
+        rows: 1,
+        best_sinr: sinr,
+        best_sinr_at: sinr.map(|_| at),
+        earfcn_unknown: row.earfcn_dl.is_none(),
+    });
+    if !fresh {
+        rec.last_seen = at;
+        rec.rows += 1;
+        if rec.tac.is_none() {
+            rec.tac = tac;
+        }
+        if rec.earfcn_ul.is_none() {
+            rec.earfcn_ul = row.earfcn_ul;
+        }
+        if let Some(v) = sinr {
+            if rec.best_sinr.is_none_or(|best| v > best) {
+                rec.best_sinr = Some(v);
+                rec.best_sinr_at = Some(at);
+            }
+        }
+    }
+    evict(entries);
+    Some(fresh)
+}
+
+/// Drop the cell heard longest ago until the cap holds. Ties break on the key
+/// so the drop is deterministic.
+fn evict(entries: &mut BTreeMap<CellKey, CellRecord>) {
+    while entries.len() > CELL_CAP {
+        let Some(oldest) = entries
+            .iter()
+            .min_by(|(ka, ra), (kb, rb)| ra.last_seen.cmp(&rb.last_seen).then(ka.cmp(kb)))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest);
+    }
+}
+
+/// `seen` with one more radio read folded in, newest first: the list the Align
+/// ledger draws, kept current without reopening the catalog. It reads no
+/// environment; the caller decides whether this session keeps a ledger at all.
+pub(crate) fn with_read(seen: &[CellRecord], s: &Snapshot, at: u64) -> Vec<CellRecord> {
+    let mut entries: BTreeMap<CellKey, CellRecord> =
+        seen.iter().map(|r| (key_of(r), r.clone())).collect();
+    fold_read(&mut entries, s, at);
+    newest_first(entries.into_values().collect())
 }
 
 fn key_of(r: &CellRecord) -> CellKey {
