@@ -1917,7 +1917,7 @@ fn config_list_needs_no_config_but_snapshot_checks_the_config() {
 
     let dir = std::env::temp_dir().join(format!("routwatch-it-{}-cfg-mode", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("config.toml");
+    let path = TempConfig(dir.join("config.toml"));
     std::fs::write(
         &path,
         r#"[router]
