@@ -609,7 +609,9 @@ why each one is stated instead of hidden.
 - **The Align body is two columns from 130 terminal columns up**: the aim and the window
   it is judged by on the left in 68 cells, the readings and the cells on file on the
   right. 68 cells is the widest left row the tab writes, the hold time beside the note
-  that the peak was cleared at a cell change, so the split cannot clip a sentence. Under
+  that the peak was cleared at a cell change, so the split cannot clip a sentence. The
+  hold band axis is sized to its zone instead: at any width it ends its `dB` label on the
+  zone's last cell, keeping an odd span so a move of nothing stays on the middle cell. Under
   130 columns the body is one column and every row keeps the full width, which is the
   width every panel test below that threshold is written against.
 - **A tall Align body separates its zones, and boxes them when it is wide enough**: from 28
