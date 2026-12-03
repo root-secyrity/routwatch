@@ -2,6 +2,7 @@
   <h1 align="center">routwatch</h1>
   <p align="center"><strong>Huawei LTE/5G CPE manager in the terminal.</strong></p>
   <p align="center">
+    <a href="https://crates.io/crates/routwatch"><img src="https://img.shields.io/crates/v/routwatch" alt="crates.io"></a>
     <img src="https://img.shields.io/badge/platform-Linux-blue" alt="Platform">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
     <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust">
@@ -27,6 +28,7 @@ identifiers are placeholders. The other nine screens are indexed in
 |---|---|
 | Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.10.6/routwatch-git-0.10.6-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-git-0.10.6-1-x86_64.pkg.tar.zst` |
 | Static musl binary | [routwatch-x86_64-linux-musl](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) - links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Any distro, from crates.io | `cargo install routwatch --locked` - builds into `~/.cargo/bin`, needs Rust 1.88+ |
 | Any distro, from source | `git clone https://github.com/root-secyrity/routwatch.git && cd routwatch && sudo make install` |
 | Windows 10/11, via WSL2 | no separate build: install the static binary inside WSL ([details](docs/platforms.md#windows)) |
 
