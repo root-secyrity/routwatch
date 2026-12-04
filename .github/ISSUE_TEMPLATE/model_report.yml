@@ -43,7 +43,7 @@ body:
     id: version
     attributes:
       label: routwatch version
-      placeholder: routwatch 0.2.0
+      placeholder: routwatch X.Y.Z (the output of routwatch --version)
     validations:
       required: true
 
@@ -51,7 +51,7 @@ body:
     id: sections
     attributes:
       label: Which sections are right, wrong or empty
-      description: Dashboard, Bands, Traffic, Network, Clients, SMS, Device, DNS, Signal.
+      description: Dashboard, Bands, Traffic, Network, Clients, SMS, Device, DNS, Signal, Align.
     validations:
       required: true
 
