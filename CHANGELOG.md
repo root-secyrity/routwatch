@@ -6,6 +6,11 @@ carries it.
 
 ## Unreleased
 
+- **Every command flag has a help line**: `--dry-run`, `--allow-write`, `--json` and
+  the rest now say what they do in `routwatch <command> --help`.
+- **The key and command lists are complete**: `a` applies a DNS preset, the settings
+  overlay keys and the replay keys (`space`, `.`, `q`) are in `docs/keys.md`, and
+  `docs/headless.md` carries one example for every command.
 - **Switch a Wi-Fi radio on or off**: `routwatch wifi` lists the radios by index and
   `wifi --radio N --on|--off --allow-write` switches one; on the Device tab `f` and
   `Shift+F` do the same through the confirm panel. The write echoes the router's own

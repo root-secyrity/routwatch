@@ -31,6 +31,7 @@ handler no longer answers to, so a key added without a row here fails nothing.
 |---|---|---|
 | `S` or `,` | everywhere except Clients / Dashboard / Bands | settings: theme, view, graph, refresh, budget; `w` saves, `Esc` closes |
 | `-` / `+` | settings | traffic budget in 10 GB steps |
+| `t` `v` `[` `]` | settings | theme · view · refresh period, the same keys as outside; `Esc` or `S` closes |
 | `?` | everywhere | this help, grouped by section; a long description wraps onto the next line, and `j` `k` or `PageUp` / `PageDown` scroll it when the list is taller than the screen |
 | `i` | everywhere | event feed: `j`/`k` read back, `Enter` opens the selected entry in full, `space` pauses, `Esc` or `i` closes (the detail box first, then the feed) |
 | `Esc` | everywhere | close whatever is open: help, settings, event feed, band confirm, open message |
@@ -63,7 +64,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 | `m` then `y` | SMS | mark the open message read on the device; this key only, never the open itself |
 | `d` `z` | Traffic / DNS | type DNS servers · back to DHCP (`Shift+d` also resets) |
 | `b` | Traffic | reset the budget baseline (asks first; the day table and the router counters stay) |
-| `j` `k` `Enter` | DNS | choose a preset · apply it (then `y`) |
+| `j` `k` `Enter` / `a` | DNS | choose a preset · apply it (then `y`) |
 | `t` | everywhere | next colour theme (nine: eight palettes plus `auto`, which follows your desktop) |
 | `T` | Network | speed test through this host (asks first; spends data, and the run is saved locally) |
 | `s` `c` | Clients | sort by name/ip/band/time · copy the MAC |
@@ -93,5 +94,16 @@ them stay off unless the TUI is started with `--allow-write`; without it the key
 answers `writes are off: start with --allow-write` and sends nothing. The three
 rules that guard them are in the README's Safety list; what can go wrong during a
 write is in [limits.md](limits.md).
+
+## Replay
+
+`routwatch replay <file.rwr>` draws a recording frame by frame, with no router
+behind it. Only these keys answer there:
+
+| Key | Action |
+|---|---|
+| `space` | pause / resume |
+| `.` | one frame forward while paused |
+| `q` / `Esc` | quit |
 
 Back: [README](../README.md) · [all docs](README.md)

@@ -266,7 +266,7 @@ pub fn rows() -> Vec<HelpRow> {
         }),
         Heading("DNS (Tab 8)"),
         Key(KeyRow {
-            keys: "Enter",
+            keys: "Enter / a",
             short: "apply the preset",
             full: "apply the chosen preset (then y)",
         }),
