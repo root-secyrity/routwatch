@@ -73,6 +73,9 @@ its top. Run them in sequence when you gate a round.
 
 ## What CI cannot check
 
+- **An untracked file that would ship to crates.io.** The `Crate contents` step checks
+  `cargo package --list` against an allowlist, but a CI checkout holds only tracked files.
+  Before `cargo publish`, run `cargo package --list` on your own tree and read it.
 - **No real device data in any tracked file** - no SSID, MAC, IMEI, serial or WAN
   IP, not in code, not in a comment, not in a commit message. The snapshots in
   `fixtures/` are synthetic on purpose; use them instead of your own router.
