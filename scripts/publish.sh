@@ -109,7 +109,7 @@ check_readme_versions() {
 			fi
 			echo "✗ $f names $name, which $tag does not publish" >&2
 			bad=1
-		done < <(grep -oE 'routwatch-[0-9][0-9A-Za-z._-]*\.pkg\.tar\.zst(\.sha256)?|routwatch-x86_64-linux-musl(\.sha256)?' "$f" | sort -u)
+		done < <(grep -oE 'routwatch-[0-9][0-9A-Za-z._-]*\.pkg\.tar\.zst(\.sha256)?|routwatch-(x86_64|aarch64)-linux-musl(\.sha256)?|routwatch-(amd64|arm64)\.deb(\.sha256)?|routwatch-(x86_64|aarch64)\.rpm(\.sha256)?' "$f" | sort -u)
 	done
 
 	[[ "$bad" -eq 0 ]] || fail "the docs, the release assets and the tree disagree"

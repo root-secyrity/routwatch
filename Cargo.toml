@@ -30,3 +30,32 @@ libc = "0.2"
 [profile.release]
 lto = true
 strip = true
+
+# Packages of the static musl binary, built by scripts/build-assets.sh. The
+# binary links nothing, so neither package declares a dependency.
+[package.metadata.deb]
+maintainer = "root-secyrity <https://github.com/root-secyrity/routwatch/issues>"
+section = "net"
+priority = "optional"
+depends = ""
+extended-description = "A terminal manager for Huawei LTE/5G CPE routers: signal, traffic, clients, bands, SMS and DNS on one screen, plus a headless mode for status bars and scripts. Writes are confirmed and verified by reading the router back."
+assets = [
+    ["target/release/routwatch", "usr/bin/", "755"],
+    ["target/release/completions/routwatch", "usr/share/bash-completion/completions/routwatch", "644"],
+    ["target/release/completions/_routwatch", "usr/share/zsh/site-functions/_routwatch", "644"],
+    ["target/release/completions/routwatch.fish", "usr/share/fish/vendor_completions.d/routwatch.fish", "644"],
+    ["README.md", "usr/share/doc/routwatch/README.md", "644"],
+    ["NOTICE", "usr/share/doc/routwatch/NOTICE", "644"],
+    ["LICENSE", "usr/share/doc/routwatch/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/routwatch", dest = "/usr/bin/routwatch", mode = "755" },
+    { source = "target/release/completions/routwatch", dest = "/usr/share/bash-completion/completions/routwatch", mode = "644" },
+    { source = "target/release/completions/_routwatch", dest = "/usr/share/zsh/site-functions/_routwatch", mode = "644" },
+    { source = "target/release/completions/routwatch.fish", dest = "/usr/share/fish/vendor_completions.d/routwatch.fish", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/routwatch/README.md", mode = "644", doc = true },
+    { source = "NOTICE", dest = "/usr/share/doc/routwatch/NOTICE", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/routwatch/LICENSE", mode = "644", doc = true },
+]

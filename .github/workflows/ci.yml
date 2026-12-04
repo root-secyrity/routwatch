@@ -161,6 +161,29 @@ jobs:
           echo "routwatch release binary: $((size / 1024 / 1024)) MiB"
           test "$size" -lt 10485760  # packaging promise: under 10 MiB
 
+      # crates.io serves exactly what `cargo package` lists, and the exclude
+      # list in Cargo.toml only removes what it names: a new tracked tree ships
+      # unless someone notices. Every path must match this allowlist, and the
+      # .crate stays under 1 MiB. A CI checkout carries no untracked files, so
+      # the run before `cargo publish` on the owner's machine still guards those.
+      - name: Crate contents
+        run: |
+          set -euo pipefail
+          # Earlier steps unpack tools into the checkout, and cargo refuses a
+          # dirty tree; a clone of the commit holds exactly what is tracked.
+          git clone -q "$GITHUB_WORKSPACE" "$RUNNER_TEMP/crate"
+          cd "$RUNNER_TEMP/crate"
+          list="$RUNNER_TEMP/crate-files.txt"
+          cargo package --list --locked > "$list"
+          if grep -vE '^(src/|tests/|fixtures/|docs/[^/]+\.md$|(Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json|\.gitignore|README\.md|CHANGELOG\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|LICENSE|NOTICE|Makefile)$)' "$list"; then
+            echo "these paths would ship to crates.io: add them to the allowlist or to exclude in Cargo.toml"
+            exit 1
+          fi
+          cargo package --locked --no-verify
+          size=$(stat -c%s target/package/routwatch-*.crate)
+          echo "crate: $(wc -l < "$list") files, $size bytes"
+          test "$size" -lt 1048576
+
   # The same source must build on the distributions people actually run, each
   # with its own libc and a rustup toolchain (distro rustc is older than 1.88).
   distros:
@@ -205,3 +228,56 @@ jobs:
             $BIN --config /tmp/rt.toml --generate-config
             ROUTWATCH_PASSWORD=ci-placeholder $BIN --config /tmp/rt.toml doctor --json | grep -q '"helpers"'
             '
+
+  # The release assets of every architecture in the matrix, built by the same
+  # script the tag runs, so a packaging or runner fault shows up on the pull
+  # request instead of at tag time. Not a required check: it only proves the release path.
+  assets:
+    name: assets (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch }}-unknown-linux-musl
+
+      - name: Toolchain
+        run: |
+          sudo sh -c 'printf "nameserver 1.1.1.1\nnameserver 9.9.9.9\n" > /etc/resolv.conf'
+          sudo apt-get update && sudo apt-get install -y musl-tools rpm
+          cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+
+      - name: Build, smoke-test and package
+        run: bash scripts/build-assets.sh "${{ matrix.arch }}"
+
+      - name: Inspect the packages
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c ./*.sha256
+          dpkg-deb --info routwatch-*.deb
+          dpkg-deb -c routwatch-*.deb
+          rpm -qip routwatch-*.rpm
+          rpm -qlp routwatch-*.rpm
+
+      - name: Install on Debian and Fedora
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          want="routwatch $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          got=$(docker run --rm --dns 1.1.1.1 -v "$PWD/dist:/d:ro" debian:12-slim \
+            sh -c 'dpkg -i /d/routwatch-amd64.deb >/dev/null && routwatch --version')
+          test "$got" = "$want"
+          got=$(docker run --rm --dns 1.1.1.1 -v "$PWD/dist:/d:ro" fedora:41 \
+            sh -c 'rpm -i /d/routwatch-x86_64.rpm && routwatch --version')
+          test "$got" = "$want"
+          echo "both installs print $want"
