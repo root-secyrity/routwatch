@@ -161,6 +161,23 @@ impl PinStatus {
     }
 }
 
+/// One Wi-Fi radio as `wlan/status-switch-settings` lists it. The firmware names
+/// a radio by `index` and a TR-098 path in `ID`, never by band, so the band is not
+/// guessed here (H122-373, WEBUI 11.0.2.21, 2026-12-04: indexes 0 and 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiSwitch {
+    pub index: String,
+    pub id: String,
+    /// `wifienable`; `None` when the element is missing or carries another value.
+    pub enabled: Option<bool>,
+}
+
+impl WifiSwitch {
+    pub fn label(&self) -> String {
+        format!("radio {}", self.index)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceExtras {
     pub pin: Option<PinStatus>,
@@ -168,6 +185,13 @@ pub struct DeviceExtras {
     pub sms_inbox: Vec<SmsMessage>,
     /// Why the inbox could not be read (e.g. "invalid request or session (100005)").
     pub sms_error: Option<String>,
+    /// Empty when the firmware refused the read: an empty list never means "off".
+    #[serde(default)]
+    pub wifi_radios: Vec<WifiSwitch>,
+    /// Whether the firmware offers a cell or frequency lock (`lock_freq_switch` in
+    /// `net/net-feature-switch`); `None` when it did not say.
+    #[serde(default)]
+    pub cell_lock: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -354,6 +378,15 @@ pub struct Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An extras document saved before the Wi-Fi fields existed still loads.
+    #[test]
+    fn extras_written_before_wifi_still_load() {
+        let old = r#"{"pin":null,"mobile_data":true,"sms_inbox":[],"sms_error":null}"#;
+        let x: DeviceExtras = serde_json::from_str(old).expect("old extras");
+        assert!(x.wifi_radios.is_empty());
+        assert_eq!(x.cell_lock, None);
+    }
 
     const LIVE: &str = "<response><DnsStatus>1</DnsStatus><DhcpStartIPAddress>192.168.8.100</DhcpStartIPAddress><DhcpIPAddress>192.168.8.1</DhcpIPAddress><accessipaddress></accessipaddress><homeurl>homerouter.cpe</homeurl><DhcpStatus>1</DhcpStatus><DhcpLanNetmask>255.255.255.0</DhcpLanNetmask><SecondaryDns>192.168.8.1</SecondaryDns><PrimaryDns>192.168.8.1</PrimaryDns><DhcpEndIPAddress>192.168.8.200</DhcpEndIPAddress><DhcpLeaseTime>86400</DhcpLeaseTime></response>";
 

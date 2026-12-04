@@ -153,6 +153,14 @@ pub const PROBE: &[Spec] = &[
         group: "device",
         path: "sntp/get-settings",
     },
+    Spec {
+        group: "clients",
+        path: "wlan/status-switch-settings",
+    },
+    Spec {
+        group: "network",
+        path: "net/net-feature-switch",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

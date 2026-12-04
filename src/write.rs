@@ -29,6 +29,13 @@ pub enum WriteIntent {
     /// The data connection goes off and comes back on, and the ISP may hand the
     /// same lease back: that is a result about the ISP, not a failure to write.
     RenewIp,
+    /// One Wi-Fi radio on or off. `last_on` is decided when the write is
+    /// confirmed: switching off the only radio that is on drops every Wi-Fi client.
+    SetWifi {
+        index: String,
+        on: bool,
+        last_on: bool,
+    },
 }
 
 impl WriteIntent {
@@ -56,6 +63,9 @@ impl WriteIntent {
             }
             WriteIntent::ResetDns => "DNS: router answers DNS itself".to_string(),
             WriteIntent::RenewIp => "renew the WAN address".to_string(),
+            WriteIntent::SetWifi { index, on, .. } => {
+                format!("Wi-Fi radio {index} {}", on_off(*on))
+            }
         }
     }
 }
@@ -648,6 +658,183 @@ pub fn apply_dns(
     }
 }
 
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+/// What a radio write will send, decided in one place so `--dry-run` and the
+/// write itself cannot drift apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiPlan {
+    pub body: String,
+}
+
+/// The text span between `<name>` and `</name>` inside `block`.
+fn element_span(block: &str, name: &str) -> Option<(usize, usize)> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = block.find(&open)? + open.len();
+    let end = start + block[start..].find(&close)?;
+    Some((start, end))
+}
+
+/// The body that switches radio `index` on or off.
+///
+/// `wlan/status-switch-settings` is a nested document (`radios` > `radio`), so the
+/// write echoes every byte the router sent and changes only the `wifienable` text of
+/// the one block whose `index` matches. A document it cannot read exactly (no radio,
+/// a radio without an index, two radios with one index, a target with no
+/// `wifienable`) is refused, never repaired.
+pub fn plan_wifi(inner: &str, index: &str, on: bool) -> Result<WifiPlan, String> {
+    // The exact token: `<radio` alone also matches the `<radios>` wrapper.
+    const OPEN: &str = "<radio>";
+    const CLOSE: &str = "</radio>";
+    let mut blocks = Vec::new();
+    let mut at = 0;
+    while let Some(p) = inner[at..].find(OPEN) {
+        let start = at + p + OPEN.len();
+        let Some(len) = inner[start..].find(CLOSE) else {
+            return Err("a <radio> block has no closing tag: nothing was sent".into());
+        };
+        blocks.push((start, start + len));
+        at = start + len + CLOSE.len();
+    }
+    if blocks.is_empty() {
+        return Err("the router lists no radios: nothing to switch".into());
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut target = None;
+    for &(start, end) in &blocks {
+        let block = &inner[start..end];
+        let Some((vs, ve)) = element_span(block, "index") else {
+            return Err("a radio carries no index, so the document cannot be echoed safely".into());
+        };
+        let found = block[vs..ve].trim();
+        if seen.contains(&found) {
+            return Err(format!("two radios carry index {found}: nothing was sent"));
+        }
+        seen.push(found);
+        if found == index {
+            target = Some((start, end));
+        }
+    }
+    let Some((start, end)) = target else {
+        return Err(format!(
+            "no radio with index {index}; the router lists {}",
+            seen.join(", ")
+        ));
+    };
+    let Some((vs, ve)) = element_span(&inner[start..end], "wifienable") else {
+        return Err(format!(
+            "radio {index} carries no wifienable: nothing was sent"
+        ));
+    };
+    let mut body = String::with_capacity(inner.len() + 64);
+    body.push_str(r#"<?xml version="1.0" encoding="UTF-8"?><request>"#);
+    body.push_str(&inner[..start + vs]);
+    body.push_str(if on { "1" } else { "0" });
+    body.push_str(&inner[start + ve..]);
+    body.push_str("</request>");
+    Ok(WifiPlan { body })
+}
+
+/// Radio write: read the document, echo it with one flag changed, then re-read
+/// until the target radio reports the new state or the window closes.
+pub fn apply_wifi(
+    client: &mut HuaweiClient,
+    index: &str,
+    on: bool,
+    intent: WriteIntent,
+    limits: VerifyLimits,
+    mut sleep: impl FnMut(Duration),
+    progress: &mut dyn FnMut(WriteState),
+) -> WriteState {
+    let word = on_off(on);
+    let (before, inner) = match client.get_wifi_switch() {
+        Ok(doc) => doc,
+        Err(e) => {
+            return WriteState::Failed {
+                intent,
+                err: format!("cannot read wlan/status-switch-settings before writing: {e}"),
+            }
+        }
+    };
+    let landed = |radios: &Vec<crate::model::WifiSwitch>| {
+        radios
+            .iter()
+            .any(|r| r.index == index && r.enabled == Some(on))
+    };
+    if landed(&before) {
+        return WriteState::Success {
+            intent,
+            note: format!("radio {index} is already {word} - nothing sent"),
+        };
+    }
+    let plan = match plan_wifi(&inner, index, on) {
+        Ok(plan) => plan,
+        Err(err) => return WriteState::Failed { intent, err },
+    };
+
+    progress(WriteState::Pending {
+        intent: intent.clone(),
+        since: Instant::now(),
+    });
+    let sent = client.set_wifi(&plan.body);
+    // A refusal is the router's answer and the verdict. A lost response is not:
+    // the change may have landed, so only the read-back can say.
+    if let Err(e) = &sent {
+        if !matches!(e, ApiError::Network(_)) {
+            return WriteState::Failed {
+                intent,
+                err: format!("{}: nothing changed", write_cause(e)),
+            };
+        }
+    }
+    progress(WriteState::Verifying {
+        intent: intent.clone(),
+        since: Instant::now(),
+    });
+    let (hit, attempts, last_err) = poll_with(
+        || client.get_wifi_switch().map(|(radios, _)| radios),
+        landed,
+        limits,
+        &mut sleep,
+    );
+    match (hit, &sent) {
+        (Some(_), Err(e)) => WriteState::Success {
+            intent,
+            note: format!(
+                "{}; read-back confirms radio {index} {word}",
+                write_cause(e)
+            ),
+        },
+        (Some(_), Ok(_)) => WriteState::Success {
+            intent,
+            note: format!(
+                "verified, radio {index} reports {word} ({attempts} read{})",
+                if attempts == 1 { "" } else { "s" }
+            ),
+        },
+        (None, Err(e)) => WriteState::Failed {
+            intent,
+            err: format!("{}; read-back did not confirm", write_cause(e)),
+        },
+        (None, Ok(_)) => WriteState::Failed {
+            intent,
+            err: match last_err {
+                Some(e) => {
+                    format!("radio {index} not confirmed {word}: the last read failed ({e})")
+                }
+                None => format!("mismatch after write: radio {index} did not report {word}"),
+            },
+        },
+    }
+}
+
 /// How a renew ended. An unchanged address is a result about the ISP, not a
 /// failure; a link still down is a failure the caller has to say out loud.
 #[derive(Debug, Clone, PartialEq)]
@@ -969,6 +1156,153 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The inner text of `mock_cpe::RADIOS`.
+    const RADIOS: &str = "<radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>1</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios>";
+
+    fn wifi_intent(on: bool) -> WriteIntent {
+        WriteIntent::SetWifi {
+            index: "1".into(),
+            on,
+            last_on: false,
+        }
+    }
+
+    fn wifi_client(profile: crate::mock_cpe::Profile) -> (crate::mock_cpe::MockCpe, HuaweiClient) {
+        let mock = crate::mock_cpe::MockCpe::start(profile);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        (mock, c)
+    }
+
+    fn quick() -> VerifyLimits {
+        VerifyLimits {
+            reread: Duration::from_millis(10),
+            window: Duration::from_millis(30),
+        }
+    }
+
+    #[test]
+    fn plan_wifi_changes_only_the_target_radio() {
+        let plan = plan_wifi(RADIOS, "1", false).expect("plan");
+        let radios = parse::parse_wifi_switch(&crate::xml::parse(&plan.body).expect("xml"));
+        assert_eq!(radios[0].enabled, Some(true), "radio 0 is untouched");
+        assert_eq!(radios[1].enabled, Some(false), "radio 1 goes off");
+        assert!(
+            plan.body.starts_with("<?xml"),
+            "the body carries the declaration"
+        );
+    }
+
+    #[test]
+    fn plan_wifi_keeps_every_other_byte() {
+        let plan = plan_wifi(RADIOS, "0", false).expect("plan");
+        let inner = crate::xml::inner_of_document(&plan.body);
+        assert_eq!(inner.len(), RADIOS.len(), "one digit replaced by one digit");
+        let diff: Vec<usize> = inner
+            .bytes()
+            .zip(RADIOS.bytes())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(diff.len(), 1, "exactly one byte differs: {diff:?}");
+    }
+
+    #[test]
+    fn plan_wifi_refuses_an_unknown_index() {
+        let err = plan_wifi(RADIOS, "7", true).expect_err("no radio 7");
+        assert!(err.contains("0, 1"), "names what the router lists: {err}");
+        assert!(plan_wifi("<radios></radios>", "0", true).is_err());
+    }
+
+    #[test]
+    fn plan_wifi_refuses_a_duplicate_index() {
+        let twice = "<radios><radio><wifienable>1</wifienable><index>0</index></radio><radio><wifienable>1</wifienable><index>0</index></radio></radios>";
+        let err = plan_wifi(twice, "0", false).expect_err("two radio 0");
+        assert!(err.contains("two radios"), "{err}");
+    }
+
+    #[test]
+    fn apply_wifi_reads_back_the_change() {
+        let (mock, mut c) = wifi_client(crate::mock_cpe::Profile::WifiEcho);
+        let st = apply_wifi(
+            &mut c,
+            "1",
+            false,
+            wifi_intent(false),
+            quick(),
+            |_| {},
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&st, WriteState::Success { note, .. } if note.contains("verified")),
+            "{st:?}"
+        );
+        assert_eq!(mock.posts(), 2, "the login and the one write");
+        let (radios, _) = c.get_wifi_switch().expect("read back");
+        assert_eq!(radios[1].enabled, Some(false));
+        assert_eq!(radios[0].enabled, Some(true));
+    }
+
+    #[test]
+    fn apply_wifi_names_a_silent_revert() {
+        let (_mock, mut c) = wifi_client(crate::mock_cpe::Profile::WifiReverts);
+        let st = apply_wifi(
+            &mut c,
+            "1",
+            false,
+            wifi_intent(false),
+            quick(),
+            |_| {},
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&st, WriteState::Failed { err, .. } if err.contains("mismatch")),
+            "an OK that changed nothing is a failure: {st:?}"
+        );
+    }
+
+    #[test]
+    fn apply_wifi_sends_nothing_when_already_set() {
+        let (mock, mut c) = wifi_client(crate::mock_cpe::Profile::WifiEcho);
+        let st = apply_wifi(
+            &mut c,
+            "1",
+            true,
+            wifi_intent(true),
+            quick(),
+            |_| {},
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&st, WriteState::Success { note, .. } if note.contains("nothing sent")),
+            "{st:?}"
+        );
+        assert_eq!(mock.posts(), 1, "only the login was a POST");
+    }
+
+    #[test]
+    fn apply_wifi_reports_a_refused_post() {
+        // The reference profile serves the document but has no POST route: the
+        // mock answers 404, which is the router refusing the write.
+        let (_mock, mut c) = wifi_client(crate::mock_cpe::Profile::H122373);
+        let mut polled = false;
+        let st = apply_wifi(
+            &mut c,
+            "1",
+            false,
+            wifi_intent(false),
+            quick(),
+            |_| polled = true,
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&st, WriteState::Failed { err, .. } if err.contains("refused")),
+            "{st:?}"
+        );
+        assert!(!polled, "a refusal is the verdict: nothing is polled");
+    }
 
     fn intent() -> WriteIntent {
         WriteIntent::ApplyBands {

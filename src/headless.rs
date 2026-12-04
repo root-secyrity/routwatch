@@ -344,11 +344,18 @@ pub fn fetch_extras(c: &mut HuaweiClient) -> crate::model::DeviceExtras {
         Ok(n) => (parse::parse_sms_list(&n), None),
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
+    let wifi_radios = c.get_wifi_switch().map(|(r, _)| r).unwrap_or_default();
+    let cell_lock = c
+        .get("net/net-feature-switch")
+        .ok()
+        .and_then(|n| parse::parse_cell_lock(&n));
     crate::model::DeviceExtras {
         pin,
         mobile_data,
         sms_inbox,
         sms_error,
+        wifi_radios,
+        cell_lock,
     }
 }
 

@@ -253,6 +253,11 @@ pub fn rows() -> Vec<HelpRow> {
             short: "renew the WAN address",
             full: "renew: the data connection drops for a few seconds and the ISP may keep the lease",
         }),
+        Key(KeyRow {
+            keys: "f / F",
+            short: "Wi-Fi radio 1 / 2 on or off",
+            full: "switch the first / second Wi-Fi radio, then y; the radio list is read back to verify",
+        }),
         Heading("ALIGN (Tab 10)"),
         Key(KeyRow {
             keys: "h",

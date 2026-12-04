@@ -282,6 +282,28 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// List the Wi-Fi radios, or switch one on or off (--allow-write; --dry-run
+    /// prints the body only). The write is verified by reading the radios back.
+    Wifi {
+        /// The radio's index, as the list prints it
+        #[arg(long, value_name = "INDEX")]
+        radio: Option<String>,
+        /// Switch that radio on
+        #[arg(long, conflicts_with = "off", requires = "radio")]
+        on: bool,
+        /// Switch that radio off; its Wi-Fi clients drop
+        #[arg(long, requires = "radio")]
+        off: bool,
+        /// Print the XML that would be sent, change nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Permit the write from a non-interactive command
+        #[arg(long)]
+        allow_write: bool,
+        /// Machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Restart the router - destructive, needs --allow-write; --dry-run prints only
     Restart {
         #[arg(long)]
@@ -678,6 +700,23 @@ fn run(cli: Cli) -> Result<(), ApiError> {
     {
         if !allow_write {
             eprintln!("ip renew switches the data connection off and on: pass --allow-write");
+            return Err(ApiError::Quiet(3));
+        }
+    }
+    // A radio write drops that radio's clients: answered before any config read,
+    // like the other writes, so the rule is the same on a machine never set up.
+    if let Some(Cmd::Wifi {
+        on,
+        off,
+        dry_run,
+        allow_write,
+        ..
+    }) = &cli.cmd
+    {
+        if (*on || *off) && !dry_run && !allow_write {
+            eprintln!(
+                "wifi switches a radio and its clients drop: pass --allow-write, or --dry-run to see the body"
+            );
             return Err(ApiError::Quiet(3));
         }
     }
@@ -1830,6 +1869,123 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 return Err(ApiError::Quiet(1));
             }
             Ok(())
+        }
+        Some(Cmd::Wifi {
+            radio,
+            on,
+            off,
+            dry_run,
+            allow_write: _,
+            json,
+        }) => {
+            let mut client = connect(&cfg, cli.password_stdin)?;
+            let (radios, inner) = match client.get_wifi_switch() {
+                Ok(doc) => doc,
+                Err(e) => {
+                    client.logout();
+                    return Err(e);
+                }
+            };
+            if !on && !off {
+                client.logout();
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({ "radios": radios }))
+                            .unwrap()
+                    );
+                } else if radios.is_empty() {
+                    println!("wifi: the router lists no radios");
+                } else {
+                    for r in &radios {
+                        let state = match r.enabled {
+                            Some(true) => "on",
+                            Some(false) => "off",
+                            None => "not reported",
+                        };
+                        println!("{:<9} {state}", r.label());
+                    }
+                }
+                return Ok(());
+            }
+            // clap requires --radio with --on or --off.
+            let index = radio.unwrap_or_default();
+            let plan = match write::plan_wifi(&inner, &index, on) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    client.logout();
+                    return Err(ApiError::Usage(e));
+                }
+            };
+            if !json {
+                println!("payload: {}", plan.body);
+            }
+            if dry_run {
+                client.logout();
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "radio": index,
+                            "on": on,
+                            "dry_run": true,
+                            "payload": plan.body,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("dry-run: nothing was sent");
+                }
+                return Ok(());
+            }
+            let on_now = radios.iter().filter(|r| r.enabled == Some(true)).count();
+            let target_on = radios
+                .iter()
+                .any(|r| r.index == index && r.enabled == Some(true));
+            let intent = WriteIntent::SetWifi {
+                index: index.clone(),
+                on,
+                last_on: !on && target_on && on_now == 1,
+            };
+            let mut progress = |st: WriteState| eprintln!("  {}", st.label());
+            let settled = write::apply_wifi(
+                &mut client,
+                &index,
+                on,
+                intent,
+                write::VerifyLimits::from_secs(cfg.app.verify_secs),
+                std::thread::sleep,
+                &mut progress,
+            );
+            client.logout();
+            if let Some(path) = routwatch::events::path() {
+                let e = routwatch::events::write_verdict(
+                    routwatch::record::now_unix(),
+                    &settled,
+                    "wifi",
+                );
+                let _ = routwatch::events::append(&path, &e);
+            }
+            let ok = matches!(settled, WriteState::Success { .. });
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "radio": index,
+                        "on": on,
+                        "ok": ok,
+                        "result": settled.label(),
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("result: {}", settled.label());
+            }
+            if ok {
+                Ok(())
+            } else {
+                Err(ApiError::WriteFailed(settled.label()))
+            }
         }
         Some(Cmd::Device { json }) => {
             let mut client = connect(&cfg, cli.password_stdin)?;
@@ -4260,6 +4416,38 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('b') if app.tab == Tab::Device => {
             app.open_input(InputKind::RestartConfirm);
         }
+        // --- Device: Wi-Fi radios. `f` is the first radio the router lists and
+        // Shift+F the second. `F` has no case-free alias: lowercase `f` is the
+        // first radio. ---
+        KeyCode::Char('f') if app.tab == Tab::Device => {
+            let slot = usize::from(shift);
+            let radios = app
+                .extras
+                .as_ref()
+                .map(|x| x.wifi_radios.clone())
+                .unwrap_or_default();
+            if !app.allow_write {
+                app.note("writes are off: start with --allow-write");
+            } else if app.write.is_busy() {
+                app.note("a write is in flight");
+            } else if radios.is_empty() {
+                app.note("radio state not read yet: press R");
+            } else if let Some(r) = radios.get(slot) {
+                match r.enabled {
+                    None => app.note(format!("{} reports no state: press R", r.label())),
+                    Some(now) => {
+                        let on_now = radios.iter().filter(|x| x.enabled == Some(true)).count();
+                        app.write = WriteState::Confirming(WriteIntent::SetWifi {
+                            index: r.index.clone(),
+                            on: !now,
+                            last_on: now && on_now == 1,
+                        });
+                    }
+                }
+            } else {
+                app.note(format!("this router lists {} radio", radios.len()));
+            }
+        }
         // --- Device: renew the address. A capital W: lowercase w belongs to the
         // settings overlay, and f is the dashboard filter. ---
         KeyCode::Char('w') if shift && app.tab == Tab::Device => {
@@ -4324,7 +4512,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             if let Some(tab) = ui::tab_from_key(c) {
                 // A digit always reaches its section, even from Lite/Dense.
                 app.select_tab(tab);
-                if matches!(tab, Tab::Sms | Tab::Device) && app.needs_extras() {
+                if matches!(tab, Tab::Sms | Tab::Device | Tab::Align) && app.needs_extras() {
                     let _ = tx.send(WorkerCmd::Extras);
                     app.mark_extras_requested();
                 }
@@ -4617,6 +4805,13 @@ fn send_apply(app: &mut App, tx: &Sender<WorkerCmd>) {
         }
         WriteIntent::RenewIp => {
             let _ = tx.send(WorkerCmd::Renew {
+                intent: intent.clone(),
+            });
+        }
+        WriteIntent::SetWifi { index, on, .. } => {
+            let _ = tx.send(WorkerCmd::ApplyWifi {
+                index,
+                on,
                 intent: intent.clone(),
             });
         }
@@ -5373,6 +5568,82 @@ mod key_tests {
                 tab.hints()
             );
         }
+    }
+
+    fn radio_extras() -> routwatch::model::DeviceExtras {
+        routwatch::model::DeviceExtras {
+            wifi_radios: vec![
+                routwatch::model::WifiSwitch {
+                    index: "0".into(),
+                    id: String::new(),
+                    enabled: Some(true),
+                },
+                routwatch::model::WifiSwitch {
+                    index: "1".into(),
+                    id: String::new(),
+                    enabled: Some(false),
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_wifi_keys_refuse_without_allow_write() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Device);
+        app.on_extras(radio_extras());
+        handle_key(&mut app, key(KeyCode::Char('f')), &tx);
+        assert_eq!(app.write, WriteState::Idle, "{:?}", app.write);
+        assert!(
+            app.live_notice().unwrap_or("").contains("--allow-write"),
+            "{:?}",
+            app.live_notice()
+        );
+        // Writing on, but the radios were never read: no guess, no modal.
+        app.allow_write = true;
+        app.extras = None;
+        handle_key(&mut app, key(KeyCode::Char('f')), &tx);
+        assert_eq!(app.write, WriteState::Idle, "{:?}", app.write);
+        assert!(
+            app.live_notice().unwrap_or("").contains("press R"),
+            "{:?}",
+            app.live_notice()
+        );
+        assert!(rx.try_recv().is_err(), "nothing reaches the worker");
+    }
+
+    #[test]
+    fn the_wifi_key_opens_the_confirm_modal() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Device);
+        app.allow_write = true;
+        app.on_extras(radio_extras());
+        // Lowercase f: the first radio, on now, so the intent turns it off, and it
+        // is the only one on.
+        handle_key(&mut app, key(KeyCode::Char('f')), &tx);
+        assert_eq!(
+            app.write,
+            WriteState::Confirming(WriteIntent::SetWifi {
+                index: "0".into(),
+                on: false,
+                last_on: true,
+            })
+        );
+        app.write = WriteState::Idle;
+        // Shift+F arrives as Char('F') with SHIFT: the second radio, off now.
+        handle_key(&mut app, shift_key('f'), &tx);
+        assert_eq!(
+            app.write,
+            WriteState::Confirming(WriteIntent::SetWifi {
+                index: "1".into(),
+                on: true,
+                last_on: false,
+            })
+        );
+        assert!(rx.try_recv().is_err(), "the confirm sends nothing");
     }
 
     /// `W` renews from the Device tab alone: on another tab it stays inert, with

@@ -73,6 +73,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 | `e` | every other section | write a Markdown report to `~/.local/share/routwatch/reports/` |
 | `x` `b` | Device | dump every endpoint to JSON · restart the router (type `REBOOT`) |
 | `Shift+W` | Device | renew the WAN address: the confirm names the address now, then `y`; the connection drops for a few seconds and the ISP may keep the lease |
+| `f` `Shift+F` | Device | switch the first / second Wi-Fi radio on or off, then `y`; the radio list is read back to verify (`press R` first if the radios were not read) |
 | `i` | settings overlay | switch the report between `redacted` (default) and `full` |
 
 The event feed is a window over the session log (up to 200 lines, newest at the
@@ -85,8 +86,8 @@ state (`● live`, `● recovering #3 8s`, `● disconnected`), `paused`, the ag
 the last sample (`stale 45s`) and, while a scan runs, the endpoint being read
 (`✓ plmn 3/10`); on a narrow terminal the state is the last thing dropped.
 
-The write keys (`a` on Bands, `d` on Traffic/DNS, `b` and `Shift+W` on Device, `d`
-and `m` on SMS) are the only ones that change the router; `b` on Traffic only moves
+The write keys (`a` on Bands, `d` on Traffic/DNS, `b`, `Shift+W`, `f` and `Shift+F` on
+Device, `d` and `m` on SMS) are the only ones that change the router; `b` on Traffic only moves
 the local budget baseline, which is why it asks for a `y` but dials nothing. All of
 them stay off unless the TUI is started with `--allow-write`; without it the key
 answers `writes are off: start with --allow-write` and sends nothing. The three
