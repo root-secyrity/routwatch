@@ -12,12 +12,10 @@ use crate::ui::dash::{DASH_SPLIT_MIN_W, GAP_W, GUTTER_W, RADIO_ROW_MIN_W, STATS_
 use crate::ui::{render_to_string, tab_from_key};
 use ratatui::style::Color;
 
-/// The three identity hues of the panel contract. A palette that leaves the
-/// background to the terminal, which is the palette these tests draw with,
-/// gets them unchanged.
+/// The identity colours of the panel contract (see `dash.rs`).
 const ID_RSRP: Color = Color::Rgb(0x6c, 0xb2, 0xff);
 const ID_RSRQ: Color = Color::Rgb(0x31, 0xc8, 0xde);
-const ID_SINR: Color = Color::Rgb(0xc4, 0x8f, 0xec);
+const ID_SINR: Color = Color::Rgb(0xd0, 0xd4, 0xdc);
 
 /// The state colour of one step in the palette the test app draws with: the
 /// cells take it from the theme, so the expectation has to come from the same
@@ -555,6 +553,35 @@ fn the_dashboard_state_colours_come_from_the_theme() {
     }
 }
 
+/// SINR's identity is a neutral grey, so it can be told from the blue and cyan
+/// beside it by lightness and chroma alone, and it is legible on the dark
+/// reference a terminal palette is measured against.
+#[test]
+fn the_identity_colours_are_far_apart() {
+    let Color::Rgb(r, g, b) = ID_SINR else {
+        panic!("the identity is an RGB value")
+    };
+    let (max, min) = (r.max(g).max(b) as f64, r.min(g).min(b) as f64);
+    assert!(
+        (max - min) / max < 0.1,
+        "SINR must stay neutral: span/max {:.3}",
+        (max - min) / max
+    );
+    for hue in [ID_RSRP, ID_RSRQ] {
+        let Color::Rgb(r, g, b) = hue else {
+            panic!("the identity is an RGB value")
+        };
+        let (max, min) = (r.max(g).max(b) as f64, r.min(g).min(b) as f64);
+        assert!((max - min) / max > 0.5, "RSRP and RSRQ keep their hue");
+    }
+    let dark = Color::Rgb(0x1a, 0x1b, 0x26);
+    let ratio = crate::theme::contrast(ID_SINR, dark).expect("rgb pair");
+    assert!(
+        ratio >= crate::theme::NONTEXT_FLOOR,
+        "{ratio:.2}:1 on the dark reference"
+    );
+}
+
 #[test]
 fn the_dashboard_identity_colours_come_from_the_theme() {
     use crate::theme::{contrast, NONTEXT_FLOOR};
@@ -566,11 +593,17 @@ fn the_dashboard_identity_colours_come_from_the_theme() {
     assert_eq!(identity_color(&terminal, ID_RSRQ, terminal.value), ID_RSRQ);
     assert_eq!(identity_color(&terminal, ID_SINR, terminal.title), ID_SINR);
 
-    // On a light painted panel the three hues measure 2.03:1, 1.84:1 and
-    // 2.27:1, under the floor for a colour that carries meaning, so each chip
-    // takes its own theme slot.
+    // On a light painted panel each chip takes its own theme slot, as
+    // `identity_color` documents.
     let a = themed("paper", -96.0, -6.0, 1.0);
     let paper = Theme::get("paper");
+    for hue in [ID_RSRP, ID_RSRQ, ID_SINR] {
+        let ratio = contrast(hue, paper.bg).expect("rgb pair");
+        assert!(
+            ratio < NONTEXT_FLOOR,
+            "{ratio:.2}:1 on paper clears the floor"
+        );
+    }
     let frame = render_to_string(&a, 120, 42);
     let buf = buffer_of(&a, 120, 42);
     for (metric, hue, slot) in [
