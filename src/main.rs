@@ -114,6 +114,7 @@ enum Cmd {
     },
     /// Read-only audit: remote management, DNS in use, admin surface
     Privacy {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Print the raw XML of every probed endpoint (contains device data)
@@ -182,6 +183,7 @@ enum Cmd {
     },
     /// Health check in netwatch's doctor --json shape
     Doctor {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Contact the router (reachability, auth, endpoint capabilities)
@@ -193,8 +195,10 @@ enum Cmd {
         /// A subcommand: `advise` reads the logs and changes nothing
         #[command(subcommand)]
         op: Option<BandsCmd>,
+        /// Print every LTE band the device supports, with its mask
         #[arg(long)]
         list: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Comma-separated LTE bands to apply (e.g. 1,3,5)
@@ -226,20 +230,26 @@ enum Cmd {
         /// Comma separated sets, each set its own argument (e.g. --set 1,3 --set 20,28)
         #[arg(long = "set", value_name = "LIST", required = true)]
         sets: Vec<String>,
+        /// Network mode for each set: auto, 4g, 5g
         #[arg(long, default_value = "auto")]
         mode: String,
+        /// NR option when --mode 5g: nsa, sa, both
         #[arg(long)]
         option: Option<String>,
         /// Upper bound in seconds for the link to come back before a set is
         /// called no-service. The wait ends as soon as an address returns.
         #[arg(long, default_value_t = 60)]
         settle: u64,
+        /// Print the plan and send nothing
         #[arg(long)]
         dry_run: bool,
+        /// Permit the band writes from a non-interactive command
         #[arg(long)]
         allow_write: bool,
+        /// Confirm the data the speed tests will spend
         #[arg(long)]
         allow_data: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Do not add the runs to the saved speed history
@@ -258,20 +268,25 @@ enum Cmd {
         /// Hand DNS back to the DHCP server
         #[arg(long)]
         reset: bool,
+        /// Print what would be sent, change nothing
         #[arg(long)]
         dry_run: bool,
+        /// Permit the write from a non-interactive command
         #[arg(long)]
         allow_write: bool,
         /// Send even when the device already holds these values
         #[arg(long)]
         force: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
     /// SMS counters plus one inbox attempt (reports its blocker honestly)
     Sms {
+        /// Also try one read of the inbox (the firmware may refuse it)
         #[arg(long)]
         inbox: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         #[command(subcommand)]
@@ -279,6 +294,7 @@ enum Cmd {
     },
     /// Device details including SIM state and the mobile-data switch
     Device {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -306,21 +322,27 @@ enum Cmd {
     },
     /// Restart the router - destructive, needs --allow-write; --dry-run prints only
     Restart {
+        /// Print what would be sent, restart nothing
         #[arg(long)]
         dry_run: bool,
+        /// Permit the restart from a non-interactive command
         #[arg(long)]
         allow_write: bool,
     },
     /// Ping a host from this machine (local ping, not the router's)
     Ping {
+        /// Host name or address to ping
         host: String,
+        /// Echo requests to send
         #[arg(long, default_value_t = 3)]
         count: u32,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
     /// Dump every probed endpoint (raw XML by default, --json for a full document)
     Dump {
+        /// Where --json writes the document (default: routwatch-dump.json here)
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
         /// One JSON document: parsed snapshot + every raw response
@@ -348,6 +370,7 @@ enum Cmd {
     },
     /// Download/upload test from this host through the CPE (plain HTTP)
     Speedtest {
+        /// Machine-readable JSON (the plan, with --dry-run)
         #[arg(long)]
         json: bool,
         /// Print the plan and exit without sending a byte
@@ -359,14 +382,19 @@ enum Cmd {
         /// Skip the upload
         #[arg(long)]
         download_only: bool,
+        /// Download from this URL instead of the default
         #[arg(long, value_name = "URL")]
         download_url: Option<String>,
+        /// Upload to this URL instead of the default
         #[arg(long, value_name = "URL")]
         upload_url: Option<String>,
+        /// Time cap for the run, in seconds (clamped as the TUI clamps it)
         #[arg(long)]
         seconds: Option<u64>,
+        /// Download cap in MB (clamped as the TUI clamps it)
         #[arg(long)]
         max_mb: Option<u64>,
+        /// Upload cap in MB (clamped as the TUI clamps it)
         #[arg(long)]
         upload_mb: Option<u64>,
         /// Do not add this run to the saved speed history
@@ -391,8 +419,10 @@ enum Cmd {
         /// Signal rows (no network)
         #[arg(long)]
         signal: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
+        /// Rows to print
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
@@ -413,7 +443,9 @@ enum Cmd {
     },
     /// Replay a recording: an interactive TUI, or --json for the frames
     Replay {
+        /// The .rwr recording to play
         file: PathBuf,
+        /// Print the frames as JSON instead of playing them
         #[arg(long)]
         json: bool,
         /// Playback multiplier (4 = four samples per second of wall time)
@@ -499,6 +531,7 @@ enum SmsCmd {
         /// Delete every message in the inbox
         #[arg(long)]
         all: bool,
+        /// Permit the delete from a non-interactive command
         #[arg(long)]
         allow_write: bool,
         /// Confirm the delete; without it the command prints the plan only
@@ -533,6 +566,7 @@ enum CellsCmd {
 enum BandsCmd {
     /// Advice from the logs: what the evidence supports, and what it cannot
     Advise {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Window into the signal log, in seconds
@@ -551,6 +585,7 @@ enum BandsCmd {
 enum ConfigCmd {
     /// Read the settings now and store fingerprints of them
     Snapshot {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -559,11 +594,13 @@ enum ConfigCmd {
         /// A snapshot path, or `latest` for the newest one on disk
         #[arg(long, value_name = "FILE", default_value = "latest")]
         against: String,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
     /// Every snapshot on disk, oldest first
     List {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -573,6 +610,7 @@ enum ConfigCmd {
 enum IncidentsCmd {
     /// Every incident the logs support, newest last
     List {
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -580,6 +618,7 @@ enum IncidentsCmd {
     Show {
         /// The incident id from `incidents list`
         id: String,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -593,6 +632,7 @@ enum AntennaAction {
         /// Window to judge, in seconds
         #[arg(long, default_value_t = routwatch::antenna::WINDOW_SECS)]
         window: u64,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -602,8 +642,10 @@ enum AntennaAction {
 enum IpAction {
     /// Drop the data connection, bring it back, and watch for the address
     Renew {
+        /// Permit the renew from a non-interactive command
         #[arg(long)]
         allow_write: bool,
+        /// Machine-readable JSON
         #[arg(long)]
         json: bool,
         /// Cap on the wait for an address, in seconds (a ceiling, not a duration)

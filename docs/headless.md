@@ -256,6 +256,30 @@ routwatch bands advise --window 86400    # served bands, and what is missing
 routwatch bands advise --scans scan.json # set advice, only from a measured scan
 ```
 
+The rest of the commands, one line each. `routwatch <command> --help` lists every
+flag; the writes among them (`dns --set`/`--reset`, `restart`, `ip renew`, `scan`)
+need `--allow-write`, and `dns` and `restart` print the body with `--dry-run`:
+
+```sh
+routwatch device --json                   # SIM, mobile-data switch, device fields
+routwatch privacy --json                  # remote management, DNS in use, admin surface
+routwatch privacy --save                  # baseline; later: privacy --diff
+routwatch dns                             # the servers in use
+routwatch dns --set 1.1.1.1,9.9.9.9 --dry-run
+routwatch dns --reset --allow-write       # back to the DHCP servers
+routwatch restart --dry-run
+routwatch ip renew --allow-write          # new WAN address, watched until it returns
+routwatch scan --set 1,3 --set 20,28 --dry-run   # see docs/bands.md
+routwatch cells changes --json            # logged cell changes, no network
+routwatch compare --around <ID>           # one cell before and after that change
+routwatch antenna worth --json            # from the saved logs, no network
+routwatch history --signal --limit 50     # saved signal rows, no network
+routwatch record --count 30               # 30 frames into recordings/<date>.rwr
+routwatch replay <file.rwr> --speed 8     # keys: docs/keys.md#replay
+routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
+routwatch preview --tab bands --size 100x30   # one frame, no TTY needed
+```
+
 If you are publishing the output of `dump` somewhere else, prefer
 `dump --redact` over editing a raw file by hand; see
 [`../CONTRIBUTING.md`](../CONTRIBUTING.md) for what a public issue may contain.

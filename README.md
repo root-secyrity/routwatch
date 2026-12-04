@@ -126,7 +126,8 @@ What a write costs on the link, and what was measured on a real device, are in
 `routwatch status --waybar` feeds a status bar, and `snapshot`, `cells`,
 `incidents`, `report`, `capabilities`, `config`, `bands advise`, `sms`,
 `speedtest`, `budget`, `history` and `wifi` answer on stdout, most without a router
-session. Every flag, exit code and `--redact` rule: [`docs/headless.md`](docs/headless.md).
+session. Every command with an example, and every flag, exit code and `--redact`
+rule: [`docs/headless.md`](docs/headless.md).
 
 ## What it does not do
 
