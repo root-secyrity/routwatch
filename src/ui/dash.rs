@@ -69,17 +69,20 @@ pub(crate) const DASH_SPLIT_MIN_H: u16 = 30;
 const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Identity colours: a metric keeps its chip and label colour on every frame,
-/// whatever its readings say. The hues are the panel's own contract, so a
+/// whatever its readings say. The colours are the panel's own contract, so a
 /// palette that leaves the background to the terminal gets them unchanged.
+/// SINR is a neutral light grey: a hue far enough from the blue and cyan beside
+/// it and from the state colours would read as a state of its own.
 const ID_RSRP: Color = Color::Rgb(0x6c, 0xb2, 0xff);
 const ID_RSRQ: Color = Color::Rgb(0x31, 0xc8, 0xde);
-const ID_SINR: Color = Color::Rgb(0xc4, 0x8f, 0xec);
+const ID_SINR: Color = Color::Rgb(0xd0, 0xd4, 0xdc);
 
 /// The chip of one metric on this theme.
 ///
-/// A palette that paints its own panel decides what is legible on it: these
-/// three cool hues measure 1.84:1 to 2.27:1 on `paper`, under the floor for a
-/// colour that carries meaning, so there the chip takes a theme slot instead.
+/// A palette that paints its own panel decides what is legible on it: on
+/// `paper` these colours fall under the floor for a colour that carries
+/// meaning (the dashboard tests assert it), so there the chip takes a theme
+/// slot instead.
 /// Each metric has its own slot, because two metrics sharing a colour would
 /// lose the channel the chip exists to carry.
 pub(crate) fn identity_color(t: &Theme, id: Color, slot: Color) -> Color {

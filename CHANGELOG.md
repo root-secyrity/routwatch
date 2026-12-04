@@ -19,6 +19,8 @@ carries it.
 - **Cell lock is named as unavailable**: the Device tab and the Align context say
   "not offered by this firmware" when the router reports `lock_freq_switch=0`, as the
   H122-373 does.
+- **The SINR chip is a neutral grey**: the dashboard's SINR identity was a violet that
+  read as a state of its own beside the blue RSRP and cyan RSRQ chips.
 
 ## 0.10.6
 
