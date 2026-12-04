@@ -408,6 +408,42 @@ pub fn parse_mobile_data(n: &Node) -> bool {
     n.value("dataswitch") == Some("1")
 }
 
+/// The radios of `wlan/status-switch-settings`, in the order the firmware lists
+/// them. A radio without an `index` cannot be addressed by a write, so it is left
+/// out rather than given one.
+pub fn parse_wifi_switch(n: &Node) -> Vec<WifiSwitch> {
+    let Some(radios) = n.find("radios") else {
+        return Vec::new();
+    };
+    radios
+        .children_named("radio")
+        .filter_map(|r| {
+            let index = r.value("index")?.to_string();
+            Some(WifiSwitch {
+                index,
+                id: r.value("ID").unwrap_or_default().to_string(),
+                enabled: match r.value("wifienable") {
+                    Some("1") => Some(true),
+                    Some("0") => Some(false),
+                    _ => None,
+                },
+            })
+        })
+        .collect()
+}
+
+/// `lock_freq_switch` from `net/net-feature-switch`: the flag the web UI reads
+/// before it offers a cell or frequency lock. H122-373 (WEBUI 11.0.2.21,
+/// 2026-12-04) reports `0`. Unverified: that it refuses every lock path with
+/// 100003 has no test.
+pub fn parse_cell_lock(n: &Node) -> Option<bool> {
+    match n.value("lock_freq_switch") {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
 pub fn parse_dns(n: &Node) -> DnsInfo {
     DnsInfo {
         status: s_of(n, "DnsStatus"),
@@ -483,6 +519,49 @@ pub fn wan_addr(client: &mut HuaweiClient) -> Result<Option<String>, ApiError> {
 mod tests {
     use super::*;
     use crate::xml::parse;
+
+    /// The radio document of `mock_cpe::RADIOS`, with the second radio off.
+    const RADIOS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>0</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios></response>";
+
+    #[test]
+    fn parse_wifi_switch_reads_both_radios() {
+        let radios = parse_wifi_switch(&parse(RADIOS_XML).expect("xml"));
+        assert_eq!(radios.len(), 2);
+        assert_eq!(radios[0].index, "0");
+        assert_eq!(radios[0].enabled, Some(true));
+        assert_eq!(radios[1].index, "1");
+        assert_eq!(radios[1].enabled, Some(false));
+        assert!(radios[1].id.ends_with("Radio.2."));
+    }
+
+    #[test]
+    fn parse_wifi_switch_on_an_empty_document_is_empty() {
+        assert!(parse_wifi_switch(&parse("<response></response>").expect("xml")).is_empty());
+        let no_index = parse(
+            "<response><radios><radio><wifienable>1</wifienable></radio></radios></response>",
+        )
+        .expect("xml");
+        assert!(
+            parse_wifi_switch(&no_index).is_empty(),
+            "no index, no radio"
+        );
+    }
+
+    #[test]
+    fn parse_cell_lock_reads_the_flag() {
+        let off =
+            parse("<response><lock_freq_switch>0</lock_freq_switch></response>").expect("xml");
+        assert_eq!(parse_cell_lock(&off), Some(false));
+        let on = parse("<response><lock_freq_switch>1</lock_freq_switch></response>").expect("xml");
+        assert_eq!(parse_cell_lock(&on), Some(true));
+    }
+
+    #[test]
+    fn parse_cell_lock_absent_is_none() {
+        let absent =
+            parse("<response><select_band_switch>1</select_band_switch></response>").expect("xml");
+        assert_eq!(parse_cell_lock(&absent), None);
+    }
 
     #[test]
     fn a_temperature_outside_the_sane_range_is_not_trusted() {

@@ -355,6 +355,7 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                 WriteIntent::SetDns { .. } => " set dns? ",
                 WriteIntent::ResetDns => " reset dns? ",
                 WriteIntent::RenewIp => " renew wan ip? ",
+                WriteIntent::SetWifi { .. } => " switch wifi radio? ",
             };
             let mut body = vec![intent.label(), String::new()];
             for (key, value) in &p.rows {
@@ -2196,6 +2197,57 @@ mod tests {
         assert!(text.contains("state 257"));
     }
 
+    fn wifi_extras() -> crate::model::DeviceExtras {
+        crate::model::DeviceExtras {
+            wifi_radios: vec![
+                crate::model::WifiSwitch {
+                    index: "0".into(),
+                    id: "InternetGatewayDevice.X_Config.Wifi.Radio.1.".into(),
+                    enabled: Some(true),
+                },
+                crate::model::WifiSwitch {
+                    index: "1".into(),
+                    id: "InternetGatewayDevice.X_Config.Wifi.Radio.2.".into(),
+                    enabled: Some(false),
+                },
+            ],
+            cell_lock: Some(false),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_device_tab_lists_the_radios() {
+        let mut app = fixture_app();
+        app.tab = Tab::Device;
+        app.allow_write = true;
+        app.on_extras(wifi_extras());
+        let text = render_to_string(&app, 120, 30);
+        assert!(text.contains("radio 0 on  (f switches)"), "{text}");
+        assert!(text.contains("radio 1 off  (F switches)"), "{text}");
+        assert!(text.contains("off on this firmware"), "{text}");
+        app.on_extras(crate::model::DeviceExtras::default());
+        let text = render_to_string(&app, 120, 30);
+        assert!(
+            !text.contains("cell lock"),
+            "an unanswered flag draws nothing\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_align_tab_names_the_cell_lock_state() {
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        let before = render_to_string(&app, 120, 40);
+        assert!(!before.contains("cell lock"), "{before}");
+        app.on_extras(wifi_extras());
+        let text = render_to_string(&app, 120, 40);
+        assert!(
+            text.contains("cell lock: not offered by this firmware"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn settings_overlay_renders() {
         let mut app = fixture_app();
@@ -2807,8 +2859,8 @@ mod tests {
     fn help_uses_the_room_a_wide_terminal_has() {
         // The panel must use the width it is given: the short rows are what a
         // narrow terminal sees, so a needle that only exists in the full text
-        // proves the room was used. 120 columns draw the list on 56 lines, so a
-        // 30 row terminal shows the first window and every needle has to come
+        // proves the room was used. 120 columns draw the list on more lines than a
+        // 30 row terminal holds, so it shows the first window and every needle has to come
         // from inside it.
         let text = help_frame(120, 30, false);
         for needle in [
@@ -2992,10 +3044,10 @@ mod tests {
     fn the_help_groups_the_keys_under_a_heading() {
         // Wrapping makes the list taller than its source rows, so the whole
         // list needs the drawn height, not the row count.
-        let text = help_frame(120, 60, false);
+        let text = help_frame(120, 64, false);
         assert!(
             !text.contains("rows 1-"),
-            "a 120x60 frame holds the whole wrapped list, so nothing may be windowed\n{text}"
+            "a 120x64 frame holds the whole wrapped list, so nothing may be windowed\n{text}"
         );
         let lines: Vec<&str> = text.lines().collect();
         let mut at = 0usize;
@@ -3022,14 +3074,14 @@ mod tests {
 
     /// The complaint this round fixes: a description that did not fit was cut and
     /// ended in an ellipsis. The narrowest panel fills the frame, so the frame is
-    /// the panel; at 34x60 the wrapped list is drawn whole, and only the last line
+    /// the panel; at 34x64 the wrapped list is drawn whole, and only the last line
     /// (the footer, one sentence rather than a description) may still be cut.
     #[test]
     fn the_help_never_cuts_a_description_it_can_wrap() {
-        let text = help_frame(34, 60, false);
+        let text = help_frame(34, 64, false);
         assert!(
             !text.contains("rows "),
-            "34x60 must hold the whole wrapped list\n{text}"
+            "34x64 must hold the whole wrapped list\n{text}"
         );
         let panel: Vec<&str> = text
             .lines()

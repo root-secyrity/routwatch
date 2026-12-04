@@ -6,13 +6,13 @@
 //! ```
 //!
 //! Budget, declared before the first request (reads only, one session, serial):
-//!   per_endpoint_latency      32 endpoints x 30 samples = 960 reads
+//!   per_endpoint_latency      every PROBE endpoint x SAMPLES
 //!   the_fast_tier_fits        3 endpoints x 100 samples  = 300 reads
 //!   a_sustained_cadence       500 ms x 30 s x 3 reads     = 180 reads
 //!   one_session_survives      500 ms x 30 s x 3 reads     = 180 reads
 //!   the_push_channel          one read per candidate      = 8 reads
 //!   the_observed_cadence      six samples at 1 s          = 6 collects
-//! Total under 1,700 reads, one login each, no writes beyond login and logout.
+//! One login each, no writes beyond login and logout.
 //!
 //! Measurements land in `DOCK/live/` (untracked) and carry timings and firmware
 //! codes only: no address, SSID, MAC, IMEI or client name is written anywhere.

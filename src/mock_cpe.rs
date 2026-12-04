@@ -82,7 +82,19 @@ pub enum Profile {
     /// The same inbox, but `sms/delete-sms` answers 100003 and nothing is removed,
     /// which is how a firmware without the endpoint behaves.
     SmsRefusesDelete,
+    /// `wlan/status-switch-settings` stores the document a POST sends and serves
+    /// it back: a radio write has a router that keeps what it was told.
+    WifiEcho,
+    /// The same document, but a POST is answered `OK` and nothing is stored: the
+    /// silent revert the read-back exists to catch.
+    WifiReverts,
 }
+
+/// The radio document H122-373 (WEBUI 11.0.2.21) served on 2026-12-04, both on.
+const RADIOS_INNER: &str = "<radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>1</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios>";
+const RADIOS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>1</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios></response>";
+/// The `net/net-feature-switch` document with `lock_freq_switch` 0 (see `parse_cell_lock`).
+const NET_FEATURES: &str = "<response><net_premode_switch>1</net_premode_switch><lteband_switch>0</lteband_switch><select_band_switch>1</select_band_switch><lock_freq_switch>0</lock_freq_switch><antenna_select_switch>0</antenna_select_switch><reconnect_switch>1</reconnect_switch><net_mode_enable>1</net_mode_enable></response>";
 
 /// How long `SwitchWarnsLate` takes to publish the new mask. Shorter than the
 /// tool's own grace period, so a correct tool sees the change on its second read.
@@ -126,7 +138,13 @@ impl Profile {
             | Profile::RenewRefuses
             | Profile::RenewStartsDown
             | Profile::Sms
-            | Profile::SmsRefusesDelete => {}
+            | Profile::SmsRefusesDelete
+            | Profile::WifiEcho
+            | Profile::WifiReverts => {}
+        }
+        if self == Profile::H122373 {
+            routes.push(("/api/wlan/status-switch-settings", RADIOS));
+            routes.push(("/api/net/net-feature-switch", NET_FEATURES));
         }
         match self {
             Profile::DhcpNoDns => routes.push(("/api/dhcp/feature-switch", FEATURE_DNS_HIDDEN)),
@@ -526,6 +544,8 @@ impl MockCpe {
         let sm = Arc::clone(&sms);
         let sms_writes = Arc::new(AtomicUsize::new(0));
         let sw = Arc::clone(&sms_writes);
+        let wifi = Arc::new(Mutex::new(RADIOS_INNER.to_string()));
+        let wf = Arc::clone(&wifi);
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
@@ -541,7 +561,14 @@ impl MockCpe {
                     link_downs: &ld,
                     sms_writes: &sw,
                 };
-                let _ = serve(stream, profile, &counters, &st, &dh, &lk, &sm);
+                let stores = Stores {
+                    state: &st,
+                    dhcp: &dh,
+                    link: &lk,
+                    sms: &sm,
+                    wifi: &wf,
+                };
+                let _ = serve(stream, profile, &counters, &stores);
             }
         });
         MockCpe {
@@ -641,6 +668,17 @@ struct Counters<'a> {
     sms_writes: &'a AtomicUsize,
 }
 
+/// The state a stateful profile keeps between requests, in one handle for the
+/// same reason as `Counters`.
+struct Stores<'a> {
+    state: &'a Mutex<SwitchState>,
+    dhcp: &'a Mutex<DhcpState>,
+    link: &'a Mutex<LinkState>,
+    sms: &'a Mutex<SmsState>,
+    /// The inner text of `wlan/status-switch-settings` for the Wi-Fi profiles.
+    wifi: &'a Mutex<String>,
+}
+
 /// The text between `<tag>` and `</tag>` in a POST body, when it is there.
 fn first_tag(body: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
@@ -654,11 +692,15 @@ fn serve(
     stream: TcpStream,
     profile: Profile,
     counters: &Counters,
-    state: &Mutex<SwitchState>,
-    dhcp: &Mutex<DhcpState>,
-    link: &Mutex<LinkState>,
-    sms: &Mutex<SmsState>,
+    stores: &Stores,
 ) -> std::io::Result<()> {
+    let Stores {
+        state,
+        dhcp,
+        link,
+        sms,
+        wifi,
+    } = stores;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
@@ -767,6 +809,7 @@ fn serve(
     );
 
     let is_sms = matches!(profile, Profile::Sms | Profile::SmsRefusesDelete);
+    let is_wifi = matches!(profile, Profile::WifiEcho | Profile::WifiReverts);
 
     let is_renew = matches!(
         profile,
@@ -881,6 +924,21 @@ fn serve(
                     if row.0 == index {
                         row.3 = false;
                     }
+                }
+            }
+            (200, "<response>OK</response>".to_string())
+        }
+        ("GET", "/api/wlan/status-switch-settings") if is_wifi => {
+            let inner = wifi.lock().map(|w| w.clone()).unwrap_or_default();
+            (
+                200,
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><response>{inner}</response>"),
+            )
+        }
+        ("POST", "/api/wlan/status-switch-settings") if is_wifi => {
+            if profile == Profile::WifiEcho {
+                if let Ok(mut w) = wifi.lock() {
+                    *w = crate::xml::inner_of_document(&payload);
                 }
             }
             (200, "<response>OK</response>".to_string())

@@ -4,6 +4,17 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## Unreleased
+
+- **Switch a Wi-Fi radio on or off**: `routwatch wifi` lists the radios by index and
+  `wifi --radio N --on|--off --allow-write` switches one; on the Device tab `f` and
+  `Shift+F` do the same through the confirm panel. The write echoes the router's own
+  document with one flag changed and is verified by reading the radio list back;
+  `--dry-run` prints the body and sends nothing.
+- **Cell lock is named as unavailable**: the Device tab and the Align context say
+  "not offered by this firmware" when the router reports `lock_freq_switch=0`, as the
+  H122-373 does.
+
 ## 0.10.6
 
 **The Align tab boxes its zones, fills its width, and keeps a ledger of the cells it has read**

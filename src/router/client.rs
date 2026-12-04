@@ -336,6 +336,22 @@ impl HuaweiClient {
         Ok(parse::parse_dhcp(&node).with_raw(&xml::inner_of_document(&raw)))
     }
 
+    /// The radio switch document: the parsed radios and the inner text a write
+    /// echoes. An `<error><code>` body is an error here, never an empty list.
+    pub fn get_wifi_switch(&mut self) -> Result<(Vec<crate::model::WifiSwitch>, String), ApiError> {
+        let raw = self.raw("wlan/status-switch-settings")?;
+        let node = unwrap_document(&raw)?;
+        Ok((
+            parse::parse_wifi_switch(&node),
+            xml::inner_of_document(&raw),
+        ))
+    }
+
+    /// Post a radio switch body built by `write::plan_wifi`.
+    pub fn set_wifi(&mut self, body: &str) -> Result<Node, ApiError> {
+        self.post("wlan/status-switch-settings", body)
+    }
+
     /// Whether this firmware exposes the LAN DHCP DNS setting at all.
     ///
     /// `dhcp/feature-switch` carries `dhcpsdns_display`, the exact flag the web UI's

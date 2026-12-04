@@ -22,6 +22,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "dns",
     "sms",
     "device",
+    "wifi",
     "restart",
     "ping",
     "speedtest",

@@ -662,7 +662,12 @@ fn align_face_of(
     zones: &[AlignZone],
 ) -> Vec<(AlignRow, String)> {
     let verdict = verdict_rows(view, inner_w);
-    let context = context_rows(sig, inner_w);
+    let mut context = context_rows(sig, inner_w);
+    // Said where an aim is read, because a locked cell is what an aimer would ask
+    // for next; nothing is drawn while the firmware has not answered.
+    if app.extras.as_ref().and_then(|x| x.cell_lock) == Some(false) {
+        context.push("  cell lock: not offered by this firmware".to_string());
+    }
     let gauge = hold_band_rows(view, inner_w);
     // Whether the zone is paid for does not depend on where its values land,
     // so the budget asks the packed row; the drawn row is placed on the grid
@@ -4431,6 +4436,33 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
                         "data off".into()
                     },
                     Style::default().fg(if md { t.ok } else { t.warn }),
+                    t.dim,
+                ));
+            }
+            for (slot, r) in x.wifi_radios.iter().enumerate() {
+                let key = if slot == 0 { "f" } else { "F" };
+                let (word, colour) = match r.enabled {
+                    Some(true) => ("on", t.ok),
+                    Some(false) => ("off", t.warn),
+                    None => ("not reported", t.dim),
+                };
+                let hint = if slot < 2 && app.allow_write {
+                    format!("  ({key} switches)")
+                } else {
+                    String::new()
+                };
+                lines.push(kv(
+                    "wifi",
+                    format!("{} {word}{hint}", r.label()),
+                    Style::default().fg(colour),
+                    t.dim,
+                ));
+            }
+            if x.cell_lock == Some(false) {
+                lines.push(kv(
+                    "cell lock",
+                    "off on this firmware".into(),
+                    Style::default().fg(t.dim),
                     t.dim,
                 ));
             }

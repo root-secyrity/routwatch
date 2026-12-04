@@ -95,6 +95,21 @@ pub fn for_intent(intent: &WriteIntent, snap: Option<&Snapshot>) -> Preflight {
                 warning: Some("DNS does not restart the radio".to_string()),
             }
         }
+        WriteIntent::SetWifi { index, on, last_on } => Preflight {
+            rows: vec![
+                ("radio".to_string(), format!("radio {index}")),
+                (
+                    "after".to_string(),
+                    if *on { "on" } else { "off" }.to_string(),
+                ),
+            ],
+            warning: Some(if *last_on {
+                "this is the only radio on: every Wi-Fi client drops until it is back on (Ethernet stays up)"
+                    .to_string()
+            } else {
+                "the radio restarts: its Wi-Fi clients drop for a few seconds".to_string()
+            }),
+        },
         WriteIntent::RenewIp => Preflight {
             rows: vec![
                 (
@@ -169,6 +184,24 @@ mod tests {
             mask: "0".into(),
             option: None,
         }
+    }
+
+    #[test]
+    fn preflight_warns_when_the_last_radio_goes_off() {
+        let last = WriteIntent::SetWifi {
+            index: "0".into(),
+            on: false,
+            last_on: true,
+        };
+        let w = for_intent(&last, None).warning.expect("a warning");
+        assert!(w.contains("every Wi-Fi client drops"), "{w}");
+        let other = WriteIntent::SetWifi {
+            index: "0".into(),
+            on: false,
+            last_on: false,
+        };
+        let w = for_intent(&other, None).warning.expect("a warning");
+        assert!(!w.contains("every Wi-Fi client"), "{w}");
     }
 
     #[test]

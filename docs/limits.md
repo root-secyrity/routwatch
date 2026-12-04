@@ -181,6 +181,28 @@ why each one is stated instead of hidden.
   `editable: false`, so the DNS tab, the dashboard panel and the confirm modal say
   the setting is absent instead of offering it. A router that does not answer the
   endpoint at all is still attempted: a missing flag is not a no.
+- **A Wi-Fi radio write echoes the whole switch document**: `wlan/status-switch-settings`
+  lists every radio by `index` and a TR-098 `ID`, never by band, so the CLI, the
+  Device rows and the keys name a radio by its index and do not guess which band it
+  serves. The write sends the document back with one `wifienable` changed, refuses a
+  document it cannot read exactly, and is verified by re-reading the radio list.
+  On the reference H122-373 (11.0.2.21, 2026-12-04) radio 1 was switched off and
+  back on from Ethernet: each POST was accepted and the first read-back already
+  showed the new state, with no restart element in the body. The body shape and the
+  read-back are guarded by the mock tests in `src/write.rs` and `tests/wifi.rs`.
+  Switching a radio off drops its Wi-Fi clients, and switching off the only radio
+  that is on drops all of them; how long a client takes to rejoin is unverified.
+- **The guest network has no switch**: `wlan/multi-basic-settings` answers on the
+  H122-373 with its key fields empty, so echoing that document could write an empty
+  key. Nothing writes it until a device test shows the key survives.
+- **Cell lock is not offered on the reference firmware**: on H122-373 (11.0.2.21,
+  2026-12-04) `net/net-feature-switch` reports `lock_freq_switch=0` and every lock
+  path tried answered `100003` inside an admin session, so routwatch has no lock
+  write. The Device tab and the Align context say "not offered by this firmware"
+  when the flag reads `0`, and nothing when the firmware does not answer.
+- **The Align tab reads the extras**: its first visit reads the same extras as the
+  SMS and Device tabs (SIM, data switch, inbox, radios, the cell lock flag), which
+  includes one inbox request.
 - **No router-side throughput endpoint**: the H122-373 (HUAWEI 5G CPE Pro 2) WebUI
   `6.0`, whose `/js` bundles are dated 2024-04-02, carries no speed or bandwidth
   test (checked 2026-11-15: the four bundles mention only Wi-Fi channel width and

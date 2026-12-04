@@ -109,13 +109,13 @@ question.
 
 - Reads are free; **writes are confirmed** and verified by reading the router back
   (`mask verified`), so a silent revert is visible.
-- Band/DNS/restart changes need the in-TUI `a` → `y` confirmation, or
+- Band/DNS/Wi-Fi/restart changes need the in-TUI `y` confirmation, or
   `--allow-write` on the CLI. `--dry-run` prints the exact payload and sends nothing.
 - Pressing `d` (or `m`) opens a confirmation panel that lists the indexes it will
   touch and warns that a deleted message cannot be recovered; `y` sends, `n` or
   `Esc` cancels without a POST.
 - The TUI itself starts read-only: `routwatch --allow-write` is what opens the write
-  keys (Bands `a`, Device `b` and `W renew`, SMS `d` and `m`). Without it those
+  keys (Bands `a`, Device `b`, `W renew` and `f`/`F` Wi-Fi, SMS `d` and `m`). Without it those
   keys answer `writes are off: start with --allow-write` and send nothing.
 
 What a write costs on the link, and what was measured on a real device, are in
@@ -125,7 +125,7 @@ What a write costs on the link, and what was measured on a real device, are in
 
 `routwatch status --waybar` feeds a status bar, and `snapshot`, `cells`,
 `incidents`, `report`, `capabilities`, `config`, `bands advise`, `sms`,
-`speedtest`, `budget` and `history` answer on stdout, most without a router
+`speedtest`, `budget`, `history` and `wifi` answer on stdout, most without a router
 session. Every flag, exit code and `--redact` rule: [`docs/headless.md`](docs/headless.md).
 
 ## What it does not do

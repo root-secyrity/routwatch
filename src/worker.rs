@@ -12,8 +12,8 @@ use crate::model::Snapshot;
 use crate::router::bands::BandPayload;
 use crate::router::HuaweiClient;
 use crate::write::{
-    apply_bands_with, apply_dns, renew_ip, run_delete, run_mark_read, RenewOutcome, VerifyLimits,
-    WriteIntent, WriteState,
+    apply_bands_with, apply_dns, apply_wifi, renew_ip, run_delete, run_mark_read, RenewOutcome,
+    VerifyLimits, WriteIntent, WriteState,
 };
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -50,6 +50,12 @@ pub enum Cmd {
     /// Ask the network for a new address: the data connection goes off and comes
     /// back on, and the device is watched for the address it reports.
     Renew {
+        intent: WriteIntent,
+    },
+    /// One radio on or off, verified by reading the radio list back.
+    ApplyWifi {
+        index: String,
+        on: bool,
         intent: WriteIntent,
     },
     /// Local `ping` - never HTTP, runs on its own short-lived thread.
@@ -603,6 +609,28 @@ fn run(
                 }
                 continue;
             }
+            Ok(Cmd::ApplyWifi { index, on, intent }) => {
+                let mut progress = |st: WriteState| {
+                    let _ = ev_tx.send(Ev::Write(st));
+                };
+                let limits = VerifyLimits::from_secs(cfg.app.verify_secs);
+                let settled = apply_wifi(
+                    &mut client,
+                    &index,
+                    on,
+                    intent,
+                    limits,
+                    std::thread::sleep,
+                    &mut progress,
+                );
+                if let Some(path) = log.as_deref() {
+                    let e =
+                        crate::events::write_verdict(crate::record::now_unix(), &settled, "wifi");
+                    let _ = crate::events::append(path, &e);
+                }
+                let _ = ev_tx.send(Ev::Write(settled));
+                continue;
+            }
             Ok(Cmd::Ping(host)) => {
                 spawn_ping(host, ev_tx.clone());
                 continue;
@@ -991,6 +1019,40 @@ mod tests {
         let cfg = cfg_for(mock);
         let password = cfg.router.password.clone();
         spawn_at(cfg, password, log)
+    }
+
+    #[test]
+    fn the_worker_settles_a_wifi_write() {
+        let _home = crate::test_env::isolate_data_home("worker-wifi");
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::WifiEcho);
+        let (tx, rx) = spawn_for(&mock, None);
+        let mut waited = 0u32;
+        while mock.logins() == 0 && waited < 100 {
+            std::thread::sleep(Duration::from_millis(50));
+            waited += 1;
+        }
+        assert!(mock.logins() >= 1, "the worker never logged in");
+        let intent = WriteIntent::SetWifi {
+            index: "1".into(),
+            on: false,
+            last_on: false,
+        };
+        tx.send(Cmd::ApplyWifi {
+            index: "1".into(),
+            on: false,
+            intent,
+        })
+        .unwrap();
+        let settled = loop {
+            match rx.recv_timeout(Duration::from_secs(30)).expect("an answer") {
+                Ev::Write(st) if st.is_settled() => break st,
+                _ => {}
+            }
+        };
+        assert!(
+            matches!(&settled, WriteState::Success { note, .. } if note.contains("verified")),
+            "{settled:?}"
+        );
     }
 
     #[test]

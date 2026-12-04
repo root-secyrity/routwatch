@@ -225,6 +225,17 @@ A delete needs indexes or `--all`: an empty list is refused rather than read as
 "the whole inbox", and the plan is printed even with `--yes`, so the rows about
 to go are on screen in every case.
 
+The Wi-Fi radios have a headless form as well. A list is a read; a switch needs
+`--allow-write` (exit `3` without it, before any connection), and `--dry-run`
+prints the exact body after one read and sends nothing:
+
+```sh
+routwatch wifi                          # one line per radio, by index
+routwatch wifi --json                   # {"radios":[{"index":"0","id":"…","enabled":true}, …]}
+routwatch wifi --radio 1 --off --dry-run
+routwatch wifi --radio 1 --off --allow-write    # verified by reading the list back
+```
+
 Incidents and the document built from one need no router session at all:
 
 ```sh

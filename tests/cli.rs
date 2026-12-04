@@ -1117,6 +1117,17 @@ fn ip_renew_without_allow_write_names_the_flag_and_exits_three() {
 }
 
 #[test]
+fn wifi_without_allow_write_refuses_and_exits_three() {
+    let out = bin()
+        .env("XDG_CONFIG_HOME", NO_CONFIG)
+        .args(["wifi", "--radio", "0", "--off"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("--allow-write"), "{}", stderr(&out));
+}
+
+#[test]
 fn bands_watch_without_set_is_refused_before_any_connection() {
     // A valid config, pointed at a port nothing listens on: if the guard did not
     // fire first, this would fail as a network error instead of naming the flag.

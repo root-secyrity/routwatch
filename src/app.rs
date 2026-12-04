@@ -108,7 +108,7 @@ impl Tab {
             Tab::Network => "p ping host · T speed test · e report",
             Tab::Clients => "j/k select · s sort · c copy mac · e report",
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
-            Tab::Device => "x dump json · b restart · W renew · R extras",
+            Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
             Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
             Tab::Signal => "v view · e report",
             Tab::Align => "h scale · r refresh · P pause",
@@ -1820,6 +1820,15 @@ impl App {
                             note.clone(),
                             true,
                         );
+                    }
+                }
+                // The row must agree with the verdict without waiting for the
+                // next extras read.
+                if let WriteIntent::SetWifi { index, on, .. } = intent {
+                    if let Some(x) = self.extras.as_mut() {
+                        for r in x.wifi_radios.iter_mut().filter(|r| &r.index == index) {
+                            r.enabled = Some(*on);
+                        }
                     }
                 }
                 self.pending_undo = None;
