@@ -4,8 +4,14 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
-## Unreleased
+## 0.11.0
 
+**Switch a Wi-Fi radio from the terminal, and download routwatch for arm64, Debian and Fedora**
+
+- **arm64, .deb and .rpm downloads with build attestations**: each release carries a static
+  musl binary, a .deb and an .rpm for x86_64 and aarch64, each with a `.sha256`, all built by
+  the release workflow and checked with `gh attestation verify <file> --repo
+  root-secyrity/routwatch`. CI builds and installs the packages on every pull request.
 - **Every command flag has a help line**: `--dry-run`, `--allow-write`, `--json` and
   the rest now say what they do in `routwatch <command> --help`.
 - **The key and command lists are complete**: `a` applies a DNS preset, the settings

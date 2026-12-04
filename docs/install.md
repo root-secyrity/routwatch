@@ -7,14 +7,24 @@ This file answers: how do I get routwatch onto this machine, and what goes in
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.10.6/routwatch-git-0.10.6-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-git-0.10.6-1-x86_64.pkg.tar.zst` |
-| Static musl binary | [routwatch-x86_64-linux-musl](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) - a permanent link, links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.11.0/routwatch-git-0.11.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-git-0.11.0-1-x86_64.pkg.tar.zst` |
+| Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - permanent links, link nothing, run on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
+| Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
 | Any distro, from crates.io | `cargo install routwatch --locked` - builds the latest published version into `~/.cargo/bin` |
 | Any distro, from source | `git clone https://github.com/root-secyrity/routwatch.git && cd routwatch && sudo make install` (or `PREFIX=$HOME/.local`) |
 | Build the static binary | `./packaging/musl-build.sh` - needs docker, writes `dist/` |
 | Windows 10/11, via WSL2 | no separate build: `wsl --install -d Ubuntu`, then install the static musl binary inside it ([details](platforms.md#windows)) |
 
-The package is unsigned, so pass pacman a **downloaded file**: `pacman -U <url>`
+Every release file except the Arch package carries a build attestation from the
+GitHub workflow that built it, and each has a `.sha256` beside it:
+
+```sh
+gh attestation verify routwatch-x86_64-linux-musl --repo root-secyrity/routwatch
+sha256sum -c routwatch-x86_64-linux-musl.sha256
+```
+
+The Arch package is unsigned, so pass pacman a **downloaded file**: `pacman -U <url>`
 asks for a detached `.sig` that does not exist and aborts with a 404 on a default
 `SigLevel = Required` system. Downloading first keeps the install local, where the
 file is what it is.

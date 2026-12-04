@@ -26,13 +26,15 @@ identifiers are placeholders. The other nine screens are indexed in
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.10.6/routwatch-git-0.10.6-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-git-0.10.6-1-x86_64.pkg.tar.zst` |
-| Static musl binary | [routwatch-x86_64-linux-musl](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) - links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.11.0/routwatch-git-0.11.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-git-0.11.0-1-x86_64.pkg.tar.zst` |
+| Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
+| Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
 | Any distro, from crates.io | `cargo install routwatch --locked` - builds into `~/.cargo/bin`, needs Rust 1.88+ |
 | Any distro, from source | `git clone https://github.com/root-secyrity/routwatch.git && cd routwatch && sudo make install` |
 | Windows 10/11, via WSL2 | no separate build: install the static binary inside WSL ([details](docs/platforms.md#windows)) |
 
-The package is unsigned, so download the file before handing it to `pacman`
+The Arch package is unsigned, so download the file before handing it to `pacman`
 (passing a URL makes it look for a `.sig` that does not exist).
 [`docs/install.md`](docs/install.md) has the rest: the musl build script, the
 completions, the MSRV 1.88 floor and the glibc notes.
