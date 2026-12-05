@@ -2079,13 +2079,21 @@ mod tests {
     }
 
     #[test]
-    fn traffic_tab_renders_the_dns_panel() {
+    fn traffic_tab_names_the_resolver_in_one_row() {
         let mut app = fixture_app();
         app.tab = Tab::Traffic;
-        let text = render_to_string(&app, 100, 26);
-        assert!(text.contains("DNS"), "dns panel missing\n{text}");
-        assert!(text.contains("203.0.113.53"), "primary DNS missing");
-        assert!(text.contains("d edit DNS"));
+        for (w, h) in [(100, 26), (100, 20)] {
+            let text = render_to_string(&app, w, h);
+            let rows: Vec<&str> = text
+                .lines()
+                .filter(|l| l.contains("203.0.113.53"))
+                .collect();
+            assert_eq!(rows.len(), 1, "{w}x{h}: one resolver row\n{text}");
+            assert!(rows[0].contains("dns"), "{}", rows[0]);
+            assert!(rows[0].contains("tab 8 writes it"), "{}", rows[0]);
+            assert!(!text.contains("┌ DNS"), "{w}x{h}: no DNS panel\n{text}");
+            assert!(text.contains("d edit DNS"), "{w}x{h}: the key stays");
+        }
     }
 
     #[test]

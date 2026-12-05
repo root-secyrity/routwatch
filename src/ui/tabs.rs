@@ -3195,21 +3195,19 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
     // The table gets a panel of its own; below 24 rows the stats panel keeps
     // every fact and names the missing table instead of clipping a row.
     let tall = area.height >= 24;
-    // The stats box is exactly full at ten rows: eight lines, the last of them
-    // the reset row. The rate and the coverage need two more, so a screen with
-    // the room for them gets a box of twelve and a shorter one keeps its reset.
+    // The short stats box is exactly full: its last line is the reset row.
+    // The rate and the coverage need two more rows, so a screen with the room
+    // for them gets the taller box and a shorter one keeps its reset.
     let room = area.height >= 26;
-    let (top, usage_area, dns_area) = if tall {
-        let [a, b, c] = Layout::vertical([
-            Constraint::Length(if room { 12 } else { 10 }),
+    let (top, usage_area) = if tall {
+        let [a, b] = Layout::vertical([
+            Constraint::Length(if room { 13 } else { 11 }),
             Constraint::Min(7),
-            Constraint::Length(7),
         ])
         .areas(area);
-        (a, Some(b), c)
+        (a, Some(b))
     } else {
-        let [a, c] = Layout::vertical([Constraint::Min(8), Constraint::Length(7)]).areas(area);
-        (a, None, c)
+        (area, None)
     };
     let Some(s) = &app.snap else {
         collecting(f, top, "TRAFFIC", t);
@@ -3304,6 +3302,28 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(t.dim),
         )));
     }
+    // The resolver in one row, with the tab that writes it: the servers, the
+    // presets and the write log belong to tab 8, so this tab names the state
+    // and spends its rows on the usage table.
+    let dns_row = match &s.dns {
+        Some(d) => {
+            let mode = if d.editable == Some(false) {
+                "no LAN DHCP DNS setting on this firmware"
+            } else if d.is_manual() {
+                "manual"
+            } else {
+                "router as resolver"
+            };
+            let servers = match (&d.primary, &d.secondary) {
+                (Some(p), Some(sec)) => format!("{p} / {sec}"),
+                (Some(p), None) | (None, Some(p)) => p.clone(),
+                (None, None) => "-".to_string(),
+            };
+            format!("{mode} · {servers} · tab 8 writes it")
+        }
+        None => "dhcp/settings unavailable · tab 8 writes it".to_string(),
+    };
+    lines.push(kv("dns", dns_row, Style::default().fg(t.fg), t.dim));
     lines.push(Line::from(Span::styled(
         // At zero the baseline is set by the first sample; printing a date
         // there would say 1970.
@@ -3322,10 +3342,13 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             "usage table needs 24 rows",
             Style::default().fg(t.dim),
         )));
+        // The rows the table cannot have go to the graph, so a short screen
+        // ends on a reading and not on an empty frame.
+        let rows = (top.height as usize).saturating_sub(lines.len() + 2).max(2);
         lines.extend(crate::ui::chart::spark_auto(
             &app.history_dl,
             top.width.saturating_sub(4) as usize,
-            2,
+            rows,
             t.ok,
             app.chart_opts(),
         ));
@@ -3424,60 +3447,6 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             area,
         );
     }
-
-    // DNS panel - the write target of this tab.
-    let mut dns_lines = Vec::new();
-    match &s.dns {
-        Some(d) => {
-            let manual = d.is_manual();
-            let mode = if manual {
-                "manual".to_string()
-            } else {
-                match &d.lan_ip {
-                    Some(lan) => format!("router as resolver ({lan})"),
-                    None => "router as resolver".to_string(),
-                }
-            };
-            dns_lines.push(kv(
-                "status",
-                mode,
-                Style::default().fg(if manual { t.accent } else { t.fg }),
-                t.dim,
-            ));
-            dns_lines.push(kv(
-                "primary",
-                d.primary.clone().unwrap_or_else(|| "-".into()),
-                Style::default().fg(t.fg),
-                t.dim,
-            ));
-            dns_lines.push(kv(
-                "secondary",
-                d.secondary.clone().unwrap_or_else(|| "-".into()),
-                Style::default().fg(t.fg),
-                t.dim,
-            ));
-            if d.editable == Some(false) {
-                dns_lines.push(kv(
-                    "editable",
-                    "no: this firmware has no LAN DHCP DNS setting".to_string(),
-                    Style::default().fg(t.warn),
-                    t.dim,
-                ));
-            }
-        }
-        None => dns_lines.push(Line::from(Span::styled(
-            "dhcp/settings unavailable",
-            Style::default().fg(t.dim),
-        ))),
-    }
-    dns_lines.push(Line::from(Span::styled(
-        "presets live in tab 8 · writes are verified by a read-back",
-        Style::default().fg(t.dim),
-    )));
-    f.render_widget(
-        Paragraph::new(dns_lines).block(panel("DNS".into(), t)),
-        dns_area,
-    );
 }
 
 // ----------------------------------------------------------------- network
@@ -5500,8 +5469,8 @@ mod tests {
     fn a_short_panel_keeps_its_reset_row() {
         let mut app = fixture_app();
         app.tab = Tab::Traffic;
-        // 24 rows is the tallest screen that still gets the ten row box, and
-        // the reset row is its last line rather than the line it clips.
+        // 24 rows is the tallest screen that still gets the short stats box,
+        // and the reset row is its last line rather than the line it clips.
         let screen = crate::ui::render_to_string(&app, 120, 24);
         assert!(
             screen.contains("reset ") || screen.contains("baseline starts"),
