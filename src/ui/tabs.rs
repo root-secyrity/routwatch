@@ -3541,7 +3541,9 @@ fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) 
             t.dim,
         ),
         kv(
-            "bands",
+            // Channel bandwidth in MHz (`dlbandwidth`/`ulbandwidth`), not the
+            // band numbers the Bands tab selects.
+            "bandwidth",
             format!("{} · {}", opt_s(&sig.dl_bw), opt_s(&sig.ul_bw)),
             Style::default().fg(t.fg),
             t.dim,

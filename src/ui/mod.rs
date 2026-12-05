@@ -2054,6 +2054,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cell_panel_names_bandwidth_not_bands() {
+        let mut app = fixture_app();
+        app.tab = Tab::Network;
+        let text = render_to_string(&app, 120, 36);
+        let row = text
+            .lines()
+            .find(|l| l.contains("20MHz"))
+            .unwrap_or_else(|| panic!("the CELL panel shows the bandwidth:\n{text}"));
+        assert!(row.contains("bandwidth"), "{row}");
+        assert!(!row.contains("bands "), "{row}");
+    }
+
+    #[test]
     fn network_tab_renders_ping_panel_and_result() {
         let mut app = fixture_app();
         app.tab = Tab::Network;
