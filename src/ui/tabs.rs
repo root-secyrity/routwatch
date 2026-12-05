@@ -342,8 +342,9 @@ const ALIGN_ZONE_GAP_MIN_H: usize = 28;
 const ALIGN_STRIP_SURPLUS_MAX: usize = 4;
 
 /// The panel width from which a tall face draws each zone in its own box: the
-/// verdict's two text columns (`ALIGN_TWO_COL_MIN`) plus the two border cells
-/// of the panel and the two of the box.
+/// verdict's two text columns (`ALIGN_TWO_COL_MIN`) plus four cells, the two
+/// borders of a box and the two the flat face spends on its frame, so either
+/// form keeps the verdict's two columns at this width.
 const ALIGN_BOX_MIN_W: u16 = ALIGN_TWO_COL_MIN as u16 + 4;
 
 /// Whether this height pays for a seam between zones.
@@ -446,11 +447,19 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             })
             .collect()
     };
-    let block = panel(format!("ALIGN · {}", cell_line(sig, sample_pci)), t);
+    // The cell the readings belong to, named once: on the panel border when a
+    // flat face draws one, and on the first zone's border when the zones are
+    // boxed, because a frame around boxes repeats a border the boxes already
+    // draw and charges the face two rows and two columns for it.
+    let ident = format!("ALIGN · {}", cell_line(sig, sample_pci));
+    let block = panel(ident.clone(), t);
     // A tall panel draws each zone in a box of its own, the way the dashboard
     // separates its panels; the box's borders sit on the rows the gap tier
     // already charged, so boxing never costs a zone.
     let boxed = inner_h >= ALIGN_ZONE_GAP_MIN_H && area.width >= ALIGN_BOX_MIN_W;
+    // A boxed face owns the whole area: the rows and columns an outer frame
+    // would have spent are the zones' to use.
+    let face_h = if boxed { area.height as usize } else { inner_h };
     // A box is as tall as its rows plus its two borders.
     let own_heights = |face: &[(AlignRow, String)]| -> Vec<u16> {
         align_sections(face.to_vec())
@@ -458,46 +467,61 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             .map(|(_, body)| body.len() as u16 + 2)
             .collect()
     };
-    let draw_column = |f: &mut Frame, face: Vec<(AlignRow, String)>, beside: &[u16], at: Rect| {
-        if !boxed {
-            f.render_widget(Paragraph::new(styled(face)), at);
-            return;
-        }
-        let own = own_heights(&face);
-        let sections = align_sections(face);
-        let heights: Vec<Constraint> = box_heights(&own, beside, at.height)
-            .into_iter()
-            .map(Constraint::Length)
-            .chain(std::iter::once(Constraint::Min(0)))
-            .collect();
-        let slots = Layout::vertical(heights).split(at);
-        for ((title, body), slot) in sections.into_iter().zip(slots.iter()) {
-            f.render_widget(Paragraph::new(styled(body)).block(panel(title, t)), *slot);
-        }
-    };
+    let draw_column =
+        |f: &mut Frame, face: Vec<(AlignRow, String)>, beside: &[u16], at: Rect, lead: bool| {
+            if !boxed {
+                f.render_widget(Paragraph::new(styled(face)), at);
+                return;
+            }
+            let own = own_heights(&face);
+            let sections = align_sections(face);
+            let heights: Vec<Constraint> = box_heights(&own, beside, at.height)
+                .into_iter()
+                .map(Constraint::Length)
+                .chain(std::iter::once(Constraint::Min(0)))
+                .collect();
+            let slots = Layout::vertical(heights).split(at);
+            for (i, ((title, body), slot)) in sections.into_iter().zip(slots.iter()).enumerate() {
+                // The first box of the leading column carries the panel's identity,
+                // so the face names its cell without an outer frame.
+                let title = match (lead && i == 0, title.is_empty()) {
+                    (true, true) => ident.clone(),
+                    (true, false) => format!("{ident} · {title}"),
+                    (false, _) => title,
+                };
+                f.render_widget(Paragraph::new(styled(body)).block(panel(title, t)), *slot);
+            }
+        };
     // A box spends one cell on each side, so its face is built that much
     // narrower and every row keeps the width it was measured against.
     let pad: u16 = if boxed { 2 } else { 0 };
 
     // A terminal this wide leaves the lower half of a single column empty, so
     // the readings and the cells on file move beside the aim instead of under
-    // it. The border is drawn once and the two columns are drawn inside it, so
-    // the panel keeps one title and one frame.
+    // it. A flat face draws one frame around both columns; boxed zones are
+    // their own frames, and the first one carries the panel's title.
     if area.width >= ALIGN_SPLIT_MIN_W {
-        let inner = block.inner(area);
-        f.render_widget(block, area);
+        // Boxed zones close the panel themselves, so the columns are cut from
+        // the whole area; a flat face still needs its frame.
+        let seat = if boxed {
+            area
+        } else {
+            let inner = block.inner(area);
+            f.render_widget(block, area);
+            inner
+        };
         let cols = Layout::horizontal([
             Constraint::Length(ALIGN_COL_LEFT_W + pad),
             Constraint::Length(1),
             Constraint::Min(0),
         ])
-        .split(inner);
+        .split(seat);
         let left = align_face_of(
             &view,
             app,
             sig,
             cols[0].width.saturating_sub(pad) as usize,
-            inner_h,
+            face_h,
             &ALIGN_LEFT_ZONES,
         );
         let right = align_face_of(
@@ -505,7 +529,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             app,
             sig,
             cols[2].width.saturating_sub(pad) as usize,
-            inner_h,
+            face_h,
             &ALIGN_RIGHT_ZONES,
         );
         // Each column lines its boxes up with the other's, so a seam runs
@@ -514,8 +538,8 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
         let (left_own, right_own) = (own_heights(&left), own_heights(&right));
         let facing = |own: &[u16]| own.split_last().map_or(&[][..], |(_, rest)| rest).to_vec();
         let (left_beside, right_beside) = (facing(&right_own), facing(&left_own));
-        draw_column(f, left, &left_beside, cols[0]);
-        draw_column(f, right, &right_beside, cols[2]);
+        draw_column(f, left, &left_beside, cols[0], true);
+        draw_column(f, right, &right_beside, cols[2], false);
         // Two boxes side by side already draw the seam; flat columns get a
         // rule in the gap so the eye can tell where one ends.
         if !boxed {
@@ -527,11 +551,14 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let face = align_face(&view, app, sig, inner_w - pad as usize, inner_h);
+    let face_w = if boxed {
+        area.width.saturating_sub(pad) as usize
+    } else {
+        inner_w
+    };
+    let face = align_face(&view, app, sig, face_w, face_h);
     if boxed {
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        draw_column(f, face, &[], inner);
+        draw_column(f, face, &[], area, true);
     } else {
         f.render_widget(Paragraph::new(styled(face)).block(block), area);
     }
@@ -2891,8 +2918,12 @@ const BANDS_LOG_ROWS: u16 = 6;
 const BANDS_LOG_MIN_H: u16 = BANDS_SERVING_ROWS + BANDS_APPLY_ROWS + BANDS_LOG_ROWS;
 /// The rows the serving panel owns in the left column.
 const BANDS_SERVING_ROWS: u16 = 12;
-/// The rows the apply panel keeps when the log has a band of its own.
+/// The rows the apply panel owns in the left column, whether the write log
+/// sits under it or has a band of its own.
 const BANDS_APPLY_ROWS: u16 = 11;
+/// The floor of the preset box in the wide right column: two borders and four
+/// preset rows. The matrix above it is never sized past this floor.
+const BANDS_PRESETS_MIN_H: u16 = 6;
 
 /// Region 6: settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
@@ -3040,9 +3071,14 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
     .areas(columns);
     let (serving, apply, log) = match wide_log {
         Some(log) => {
-            let [serving, apply] =
-                Layout::vertical([Constraint::Length(BANDS_SERVING_ROWS), Constraint::Min(3)])
-                    .areas(left);
+            // Both panels are fixed lists, so the rows the column has over them
+            // stay bare rather than stretch a box round nothing.
+            let [serving, apply, _] = Layout::vertical([
+                Constraint::Length(BANDS_SERVING_ROWS),
+                Constraint::Length(BANDS_APPLY_ROWS),
+                Constraint::Min(0),
+            ])
+            .areas(left);
             (serving, apply, log)
         }
         None => {
@@ -3055,8 +3091,17 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
             (serving, apply, log)
         }
     };
-    let [matrix, presets] =
-        Layout::vertical([Constraint::Percentage(66), Constraint::Min(6)]).areas(right);
+    // The matrix is as tall as the bands it lists and the preset list takes the
+    // rest of the column: it is the one list here that grows with what the
+    // reader saved.
+    let matrix_rows = matrix_lines(app, right.width as usize - 2, area.width >= 130);
+    let matrix_h =
+        (matrix_rows.len() as u16 + 2).min(right.height.saturating_sub(BANDS_PRESETS_MIN_H));
+    let [matrix, presets] = Layout::vertical([
+        Constraint::Length(matrix_h),
+        Constraint::Min(BANDS_PRESETS_MIN_H),
+    ])
+    .areas(right);
 
     draw_panel(
         f,
@@ -3083,13 +3128,7 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
         ),
         t,
     );
-    draw_panel(
-        f,
-        matrix,
-        "2 BAND MATRIX · 3 MASK BITS",
-        matrix_lines(app, matrix.width as usize - 2, area.width >= 130),
-        t,
-    );
+    draw_panel(f, matrix, "2 BAND MATRIX · 3 MASK BITS", matrix_rows, t);
     draw_panel(
         f,
         presets,
@@ -3168,21 +3207,19 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
     // The table gets a panel of its own; below 24 rows the stats panel keeps
     // every fact and names the missing table instead of clipping a row.
     let tall = area.height >= 24;
-    // The stats box is exactly full at ten rows: eight lines, the last of them
-    // the reset row. The rate and the coverage need two more, so a screen with
-    // the room for them gets a box of twelve and a shorter one keeps its reset.
+    // The short stats box is exactly full: its last line is the reset row.
+    // The rate and the coverage need two more rows, so a screen with the room
+    // for them gets the taller box and a shorter one keeps its reset.
     let room = area.height >= 26;
-    let (top, usage_area, dns_area) = if tall {
-        let [a, b, c] = Layout::vertical([
-            Constraint::Length(if room { 12 } else { 10 }),
+    let (top, usage_area) = if tall {
+        let [a, b] = Layout::vertical([
+            Constraint::Length(if room { 13 } else { 11 }),
             Constraint::Min(7),
-            Constraint::Length(7),
         ])
         .areas(area);
-        (a, Some(b), c)
+        (a, Some(b))
     } else {
-        let [a, c] = Layout::vertical([Constraint::Min(8), Constraint::Length(7)]).areas(area);
-        (a, None, c)
+        (area, None)
     };
     let Some(s) = &app.snap else {
         collecting(f, top, "TRAFFIC", t);
@@ -3277,6 +3314,28 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(t.dim),
         )));
     }
+    // The resolver in one row, with the tab that writes it: the servers, the
+    // presets and the write log belong to tab 8, so this tab names the state
+    // and spends its rows on the usage table.
+    let dns_row = match &s.dns {
+        Some(d) => {
+            let mode = if d.editable == Some(false) {
+                "no LAN DHCP DNS setting on this firmware"
+            } else if d.is_manual() {
+                "manual"
+            } else {
+                "router as resolver"
+            };
+            let servers = match (&d.primary, &d.secondary) {
+                (Some(p), Some(sec)) => format!("{p} / {sec}"),
+                (Some(p), None) | (None, Some(p)) => p.clone(),
+                (None, None) => "-".to_string(),
+            };
+            format!("{mode} · {servers} · tab 8 writes it")
+        }
+        None => "dhcp/settings unavailable · tab 8 writes it".to_string(),
+    };
+    lines.push(kv("dns", dns_row, Style::default().fg(t.fg), t.dim));
     lines.push(Line::from(Span::styled(
         // At zero the baseline is set by the first sample; printing a date
         // there would say 1970.
@@ -3295,10 +3354,13 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             "usage table needs 24 rows",
             Style::default().fg(t.dim),
         )));
+        // The rows the table cannot have go to the graph, so a short screen
+        // ends on a reading and not on an empty frame.
+        let rows = (top.height as usize).saturating_sub(lines.len() + 2).max(2);
         lines.extend(crate::ui::chart::spark_auto(
             &app.history_dl,
             top.width.saturating_sub(4) as usize,
-            2,
+            rows,
             t.ok,
             app.chart_opts(),
         ));
@@ -3397,60 +3459,6 @@ pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
             area,
         );
     }
-
-    // DNS panel - the write target of this tab.
-    let mut dns_lines = Vec::new();
-    match &s.dns {
-        Some(d) => {
-            let manual = d.is_manual();
-            let mode = if manual {
-                "manual".to_string()
-            } else {
-                match &d.lan_ip {
-                    Some(lan) => format!("router as resolver ({lan})"),
-                    None => "router as resolver".to_string(),
-                }
-            };
-            dns_lines.push(kv(
-                "status",
-                mode,
-                Style::default().fg(if manual { t.accent } else { t.fg }),
-                t.dim,
-            ));
-            dns_lines.push(kv(
-                "primary",
-                d.primary.clone().unwrap_or_else(|| "-".into()),
-                Style::default().fg(t.fg),
-                t.dim,
-            ));
-            dns_lines.push(kv(
-                "secondary",
-                d.secondary.clone().unwrap_or_else(|| "-".into()),
-                Style::default().fg(t.fg),
-                t.dim,
-            ));
-            if d.editable == Some(false) {
-                dns_lines.push(kv(
-                    "editable",
-                    "no: this firmware has no LAN DHCP DNS setting".to_string(),
-                    Style::default().fg(t.warn),
-                    t.dim,
-                ));
-            }
-        }
-        None => dns_lines.push(Line::from(Span::styled(
-            "dhcp/settings unavailable",
-            Style::default().fg(t.dim),
-        ))),
-    }
-    dns_lines.push(Line::from(Span::styled(
-        "presets live in tab 8 · writes are verified by a read-back",
-        Style::default().fg(t.dim),
-    )));
-    f.render_widget(
-        Paragraph::new(dns_lines).block(panel("DNS".into(), t)),
-        dns_area,
-    );
 }
 
 // ----------------------------------------------------------------- network
@@ -3475,6 +3483,22 @@ pub(crate) fn visible_rows(height: u16) -> usize {
     (height.saturating_sub(2) as usize).min(crate::history::SHOWN)
 }
 
+/// PING · SPEED with nothing measured: its three hint lines and the borders.
+const NETWORK_PING_IDLE_H: u16 = 5;
+/// SPEED history with no saved run: its one hint line and the borders.
+const NETWORK_HIST_IDLE_H: u16 = 3;
+
+/// Whether this tab has measured anything yet. Every field that makes the
+/// PING · SPEED or the history panel draw more than its hints counts.
+fn network_idle(app: &App) -> bool {
+    app.ping.is_none()
+        && app.speed.is_none()
+        && !app.speed_running
+        && app.speed_error.is_none()
+        && app.speed_context.is_none()
+        && app.history.is_empty()
+}
+
 pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     if area.height < 18 {
@@ -3489,10 +3513,18 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let (link_h, ping_h, hist_h) = split(area.height);
-    let [top, ping_area, hist_area] = Layout::vertical([
+    // An idle tab holds hints, and a hint does not grow with the terminal: the
+    // rows past the content stay unpainted instead of widening CELL | LINK.
+    let (link_h, ping_h, hist_h) = if network_idle(app) {
+        (link_h.min(8), NETWORK_PING_IDLE_H, NETWORK_HIST_IDLE_H)
+    } else {
+        (link_h, ping_h, hist_h)
+    };
+    let [top, ping_area, hist_area, _] = Layout::vertical([
         Constraint::Length(link_h),
         Constraint::Length(ping_h),
         Constraint::Length(hist_h),
+        Constraint::Min(0),
     ])
     .areas(area);
     ping_speed_panel(f, ping_area, app);
@@ -3952,6 +3984,12 @@ pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
         format!("sort {}", app.client_sort.name()),
         Style::default().fg(t.dim),
     )));
+    // The panel ends on its content; a short pane cuts the table, never the box.
+    let used = (lines.len() as u16).saturating_add(2).min(area.height);
+    let area = Rect {
+        height: used,
+        ..area
+    };
     f.render_widget(
         Paragraph::new(lines).block(panel(format!("CLIENTS · {}", clients.len()), t)),
         area,
@@ -4373,10 +4411,22 @@ pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(t.dim),
     )));
 
+    // The menu ends on its last line; the rows below stay unpainted.
+    let used = (lines.len() as u16).saturating_add(2).min(area.height);
+    let area = Rect {
+        height: used,
+        ..area
+    };
     f.render_widget(Paragraph::new(lines).block(panel("DNS".into(), t)), area);
 }
 
 // ------------------------------------------------------------------ device
+
+/// Rows the DEVICE box keeps when the pane is too short to size it to content.
+const DEVICE_INFO_MIN_H: u16 = 12;
+/// Rows reserved for EVENTS under DEVICE: the box shrinks to its entries, but
+/// DEVICE never grows into this reservation.
+const DEVICE_LOG_ROWS: u16 = 9;
 
 pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
@@ -4388,8 +4438,6 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let d = &s.device;
-    let [info_area, log_area] =
-        Layout::vertical([Constraint::Min(12), Constraint::Length(9)]).areas(area);
 
     let mut lines = vec![
         kv(
@@ -4487,6 +4535,19 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
         ))),
     }
     lines.push(Line::from(""));
+    // A pane with room for both floors sizes each box to its content and leaves
+    // the rest unpainted; a smaller one keeps the fixed split.
+    let tall = area.height >= DEVICE_INFO_MIN_H + DEVICE_LOG_ROWS;
+    let [info_area, mut log_area] = if tall {
+        let info_h = (lines.len() as u16 + 2).min(area.height - DEVICE_LOG_ROWS);
+        Layout::vertical([Constraint::Length(info_h), Constraint::Min(0)]).areas(area)
+    } else {
+        Layout::vertical([
+            Constraint::Min(DEVICE_INFO_MIN_H),
+            Constraint::Length(DEVICE_LOG_ROWS),
+        ])
+        .areas(area)
+    };
     f.render_widget(
         Paragraph::new(lines).block(panel("DEVICE".into(), t)),
         info_area,
@@ -4533,6 +4594,9 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
             ]));
             left -= 1;
         }
+    }
+    if tall {
+        log_area.height = (log_lines.len() as u16 + 2).min(log_area.height);
     }
     f.render_widget(
         Paragraph::new(log_lines).block(panel(format!("EVENTS · {}", app.event_log.len()), t)),
@@ -5417,8 +5481,8 @@ mod tests {
     fn a_short_panel_keeps_its_reset_row() {
         let mut app = fixture_app();
         app.tab = Tab::Traffic;
-        // 24 rows is the tallest screen that still gets the ten row box, and
-        // the reset row is its last line rather than the line it clips.
+        // 24 rows is the tallest screen that still gets the short stats box,
+        // and the reset row is its last line rather than the line it clips.
         let screen = crate::ui::render_to_string(&app, 120, 24);
         assert!(
             screen.contains("reset ") || screen.contains("baseline starts"),
@@ -6769,23 +6833,25 @@ mod tests {
 
     #[test]
     fn the_align_body_splits_into_two_columns() {
-        // One border, the left column, one blank gap column, then the right
-        // column: the readings and the cells on file sit beside the aim. A
-        // panel this tall boxes its zones, so the left column is its face plus
-        // the box's two border cells, and each title sits on a box border.
+        // No frame around the columns: the left column's boxes start at the
+        // first cell, then one blank gap column, then the right column, so the
+        // readings and the cells on file sit beside the aim. The left column is
+        // its face plus the box's two border cells, each title sits on a box
+        // border, and the first box carries the panel's title before its own.
         let boxed_left = super::ALIGN_COL_LEFT_W as usize + 2;
         let wide = sweep_lines(150, 44, 46);
         let col = |needle: &str| -> Option<usize> {
             wide.iter()
                 .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
         };
-        assert_eq!(col("VERDICT ·"), Some(3), "{wide:#?}");
+        assert_eq!(col("┌ ALIGN · "), Some(0), "{wide:#?}");
+        assert!(wide[0].contains(" · VERDICT ·"), "{wide:#?}");
         let radio = col("RADIO NOW").expect("the readings title");
         assert_eq!(
             radio,
-            // The border, the left column, the gap, then the box corner and
-            // the space before its title.
-            1 + boxed_left + 1 + 2,
+            // The left column, the gap, then the box corner and the space
+            // before its title.
+            boxed_left + 1 + 2,
             "the readings open the right column: {wide:#?}"
         );
         assert_eq!(col("CELLS SEEN"), Some(radio), "{wide:#?}");
@@ -6795,16 +6861,11 @@ mod tests {
             .find(|l| l.contains("VERDICT ·"))
             .expect("the verdict title row");
         assert!(first.contains("RADIO NOW"), "{first}");
-        // The gap column is blank on every body row, so no left row reaches
-        // into the right column and nothing is cut to make room.
-        let last = wide.len() - 1;
-        for row in &wide[1..last] {
+        // The gap column is blank on every row, so no left row reaches into
+        // the right column and nothing is cut to make room.
+        for row in &wide {
             let chars: Vec<char> = row.chars().collect();
-            assert_eq!(
-                chars[1 + boxed_left],
-                ' ',
-                "the columns do not touch: {row}"
-            );
+            assert_eq!(chars[boxed_left], ' ', "the columns do not touch: {row}");
         }
         // The widest left row fits its column, so no sentence is cut.
         assert!(
@@ -6813,27 +6874,28 @@ mod tests {
         );
 
         // Below the threshold the body is one column: the readings keep their
-        // place under the aim.
+        // place under the aim, on a box of their own.
         let narrow = sweep_lines(120, 34, 46);
         let col = |needle: &str| -> Option<usize> {
             narrow
                 .iter()
                 .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
         };
-        assert_eq!(col("VERDICT ·"), Some(3), "{narrow:#?}");
-        assert_eq!(col("RADIO NOW"), Some(3), "{narrow:#?}");
+        assert!(
+            narrow[0].starts_with("┌ ALIGN · ") && narrow[0].contains(" · VERDICT ·"),
+            "{narrow:#?}"
+        );
+        assert_eq!(col("RADIO NOW"), Some(2), "{narrow:#?}");
 
         // The boundary is the constant itself, found by measurement: the
         // narrowest terminal that draws the readings beside the aim is the
-        // threshold, and every wider one splits too.
+        // threshold, and every wider one splits too. Beside means on the
+        // verdict's title row.
         let split_at = |w: u16| -> bool {
-            let lines = sweep_lines(w, 44, 46);
-            let find = |needle: &str| -> Option<usize> {
-                lines
-                    .iter()
-                    .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
-            };
-            find("VERDICT ·") != find("RADIO NOW")
+            sweep_lines(w, 44, 46)
+                .iter()
+                .find(|l| l.contains("VERDICT ·"))
+                .is_some_and(|l| l.contains("RADIO NOW"))
         };
         let first = (100..200u16)
             .find(|w| split_at(*w))
@@ -6851,26 +6913,25 @@ mod tests {
 
     #[test]
     fn the_align_tab_matches_the_reference_rows() {
-        // The panel takes the whole test area, so its top border is row 0 and
-        // the body starts at row 1. A panel this tall boxes each zone: a box's
-        // top border carries the zone title and its bottom border is the seam,
-        // so the seams are dropped here and every other row is read without
-        // the borders around it. The verdict zone leads with its own title,
-        // then its seven rows, and the strip zone follows with its title above
-        // the ink.
-        let outer = |r: &String| -> String {
-            let text: String = r
-                .chars()
-                .skip(1)
-                .take(r.chars().count().saturating_sub(2))
-                .collect();
-            text.trim().to_string()
-        };
+        // A panel this tall boxes each zone and draws no frame around them, so
+        // row 0 is the verdict box's top border: it carries the panel's title
+        // and then the zone's. A box's bottom border is the seam, so the seams
+        // are dropped here and every other row is read without the borders
+        // around it. The verdict zone leads with its title, then its seven
+        // rows, and the strip zone follows with its title above the ink.
+        let outer = |r: &String| -> String { r.trim().to_string() };
         let inner = |r: &String| -> String {
             let text = outer(r);
             if text.starts_with('┌') {
-                text.trim_matches(|c| matches!(c, '┌' | '┐' | '─' | ' '))
-                    .to_string()
+                let title = text
+                    .trim_matches(|c| matches!(c, '┌' | '┐' | '─' | ' '))
+                    .to_string();
+                // The panel's title is read once, on row 0; the zone's title is
+                // what the rows below are compared to.
+                match title.find("VERDICT") {
+                    Some(at) if title.starts_with("ALIGN · ") => title[at..].to_string(),
+                    _ => title,
+                }
             } else {
                 text.trim_matches('│').trim().to_string()
             }
@@ -6886,13 +6947,14 @@ mod tests {
         };
         let boxed = sweep_lines(120, 34, 35);
         assert!(
-            boxed[1].contains("┌ VERDICT · what to do now ─"),
-            "a tall panel boxes its zones: {}",
-            boxed[1]
+            boxed[0].starts_with("┌ ALIGN · ")
+                && boxed[0].contains(" · VERDICT · what to do now ─"),
+            "a tall panel boxes its zones and names the cell on the first box: {}",
+            boxed[0]
         );
 
         let rows = unboxed(120, 34, 35);
-        let body: Vec<String> = rows[1..9].iter().map(inner).collect();
+        let body: Vec<String> = rows[0..8].iter().map(inner).collect();
         let expected = [
             "VERDICT · what to do now",
             "",
@@ -6909,24 +6971,24 @@ mod tests {
         // The gauge follows the verdict block, under the number it plots: its
         // title, the axis with both ends drawn, then the move in words.
         assert_eq!(
-            inner(&rows[9]),
+            inner(&rows[8]),
             "HOLD BAND · distance from steady",
             "the gauge wears its title: {}",
-            rows[9]
+            rows[8]
         );
-        let axis = inner(&rows[10]);
+        let axis = inner(&rows[9]);
         assert!(
             axis.contains('├') && axis.contains('┤') && axis.ends_with("+3.6 dB"),
             "the axis names both of its ends: {axis}"
         );
-        assert_eq!(inner(&rows[11]), "+0.0 inside the band", "{}", rows[11]);
+        assert_eq!(inner(&rows[10]), "+0.0 inside the band", "{}", rows[10]);
         // The strip block follows under its own title, and its bottom row is
-        // the one that names both ends of the window: one border row, one
-        // verdict title, seven verdict rows, three gauge rows and one strip
-        // title sit above the ink, once the seams are set aside.
+        // the one that names both ends of the window: the verdict title row,
+        // seven verdict rows, three gauge rows and one strip title sit above
+        // the ink, once the seams are set aside.
         let strip_rows = super::strip_block_rows(32);
         assert_eq!(strip_rows, 3, "a 34 row panel buys three strip rows");
-        let title = inner(&rows[12]);
+        let title = inner(&rows[11]);
         assert!(
             title.starts_with("LAST 30 s · SINR · ") && title.contains(" dB"),
             "the strip wears its title and the scale it is drawn against: {title}"
@@ -6939,11 +7001,11 @@ mod tests {
             "a plateau is named, not drawn: {title}"
         );
         assert!(
-            inner(&rows[13]).starts_with("flat at 12.0 dB"),
+            inner(&rows[12]).starts_with("flat at 12.0 dB"),
             "the flat window is a word row: {}",
-            rows[13]
+            rows[12]
         );
-        let axis = inner(&rows[14]);
+        let axis = inner(&rows[13]);
         assert!(
             axis.contains("└─30 s") && axis.ends_with("┤ now"),
             "the time axis closes the flat block: {axis}"
@@ -6952,15 +7014,15 @@ mod tests {
         // A read inside the ramp has a range, so the same rows are the block:
         // its top row carries the high read and the axis closes it.
         let ramp = unboxed(120, 34, 26);
-        let title = inner(&ramp[12]);
+        let title = inner(&ramp[11]);
         assert!(
             title.starts_with("LAST 30 s · SINR · ") && title.contains(" → "),
             "a moving window names both of its ends: {title}"
         );
         assert!(
-            inner(&ramp[13]).contains(" dB ┤"),
+            inner(&ramp[12]).contains(" dB ┤"),
             "the block opens with its scale: {}",
-            ramp[13]
+            ramp[12]
         );
         // The rows no zone asked for raise the block past its three rows by
         // height, so the axis is found rather than counted to.
@@ -6968,7 +7030,7 @@ mod tests {
             .iter()
             .position(|r| inner(r).contains("└─30 s"))
             .expect("the time axis");
-        assert!(axis_at >= 13 + strip_rows, "{ramp:#?}");
+        assert!(axis_at >= 12 + strip_rows, "{ramp:#?}");
         let axis = inner(&ramp[axis_at]);
         assert!(
             axis.contains("└─30 s") && axis.ends_with("┤ now"),
@@ -6978,7 +7040,7 @@ mod tests {
         // A window with nothing to compare against keeps its own two rows and
         // leaves the hold time blank, because no state has held yet.
         let partial = unboxed(120, 34, 3);
-        let body: Vec<String> = partial[1..9].iter().map(inner).collect();
+        let body: Vec<String> = partial[0..8].iter().map(inner).collect();
         let expected = [
             "VERDICT · what to do now",
             "",
@@ -7837,14 +7899,13 @@ mod tests {
         for (w, h) in [(202u16, 49u16), (202, 34)] {
             let rows = align_screen(w, h, 120);
             let h = h as usize;
-            // The first row inside the panel opens one box per column.
-            let tops = corners(&rows[1], '┌');
-            assert_eq!(tops.len(), 2, "{w}x{h}: {}", rows[1]);
-            // Each column's last box closes on the row above the panel's own
-            // bottom border.
-            let floor: Vec<char> = rows[h - 2].chars().collect();
+            // The first row opens one box per column; no frame sits above.
+            let tops = corners(&rows[0], '┌');
+            assert_eq!(tops.len(), 2, "{w}x{h}: {}", rows[0]);
+            // Each column's last box closes on the area's bottom row.
+            let floor: Vec<char> = rows[h - 1].chars().collect();
             for col in &tops {
-                assert_eq!(floor[*col], '└', "{w}x{h}: {}", rows[h - 2]);
+                assert_eq!(floor[*col], '└', "{w}x{h}: {}", rows[h - 1]);
             }
             // The first boxes of both columns close on the same row.
             let first_close = |col: usize| {
@@ -7860,7 +7921,7 @@ mod tests {
         }
         // A boxed single column also runs its last box down to the bottom.
         let rows = align_screen(120, 34, 120);
-        assert_eq!(rows[32].chars().nth(1), Some('└'), "{rows:#?}");
+        assert_eq!(rows[33].chars().next(), Some('└'), "{rows:#?}");
 
         // The rule itself: raised to the facing box, the last box takes the
         // rest; a raise that would starve the last box keeps the own heights;
@@ -7874,9 +7935,14 @@ mod tests {
     #[test]
     fn a_tall_panel_boxes_each_zone() {
         let rows = sweep_lines(120, 40, 46);
+        // The first zone's title follows the panel's on the first box.
+        let on_a_box = |r: &String, title: &str| {
+            r.contains(&format!("┌ {title}"))
+                || (r.starts_with("┌ ALIGN · ") && r.contains(&format!(" · {title}")))
+        };
         for (_, title) in super::ALIGN_ZONE_TITLES {
             assert!(
-                rows.iter().any(|r| r.contains(&format!("┌ {title}"))),
+                rows.iter().any(|r| on_a_box(r, title)),
                 "`{title}` sits on its box's top border: {rows:#?}"
             );
         }
@@ -7898,7 +7964,7 @@ mod tests {
             let rows = sweep_lines(w, 40, 46);
             super::ALIGN_ZONE_TITLES
                 .iter()
-                .filter(|(_, t)| rows.iter().any(|r| r.contains(&format!("┌ {t}"))))
+                .filter(|(_, t)| rows.iter().any(|r| on_a_box(r, t)))
                 .count()
         };
         let one_row = |w: u16| {
@@ -7957,17 +8023,92 @@ mod tests {
             let chars: Vec<char> = row.chars().collect();
             assert_eq!(chars[gap], '│', "the flat columns are ruled apart: {row}");
         }
-        // Boxed, the seam is the two box borders and the gap stays blank.
+        // Boxed, nothing frames the columns: the seam is the two box borders
+        // and the gap stays blank on every row.
         let tall = sweep_lines(150, 44, 46);
-        let first: Vec<char> = tall[1].chars().collect();
-        assert_eq!(first[gap + 1], '┐', "{}", tall[1]);
-        assert_eq!(first[gap + 2], ' ', "{}", tall[1]);
-        assert_eq!(first[gap + 3], '┌', "{}", tall[1]);
-        for row in &tall[1..tall.len() - 1] {
+        let first: Vec<char> = tall[0].chars().collect();
+        assert_eq!(first[gap], '┐', "{}", tall[0]);
+        assert_eq!(first[gap + 1], ' ', "{}", tall[0]);
+        assert_eq!(first[gap + 2], '┌', "{}", tall[0]);
+        for row in &tall {
             let chars: Vec<char> = row.chars().collect();
-            assert_eq!(chars[gap + 2], ' ', "{row}");
+            assert_eq!(chars[gap + 1], ' ', "{row}");
         }
     }
+
+    /// A boxed face names its cell on the first box instead of drawing a frame
+    /// around boxes that already close themselves.
+    #[test]
+    fn the_cell_name_sits_on_the_first_box() {
+        let rows = sweep_lines(130, 34, 46);
+        let first_zone = super::ALIGN_ZONE_TITLES[0].1;
+        assert!(
+            rows[0].starts_with("┌ ALIGN · ") && rows[0].contains(first_zone),
+            "{rows:#?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r.starts_with("│┌")),
+            "no box sits inside a second border: {rows:#?}"
+        );
+    }
+    /// The top row, height and left column of the box whose top border
+    /// carries `title`, measured on the grid rather than taken from the layout.
+    fn box_named(rows: &[String], title: &str) -> (usize, usize, usize) {
+        let probe = format!("┌ {title}");
+        let (top, col) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(y, r)| r.find(&probe).map(|byte| (y, r[..byte].chars().count())))
+            .unwrap_or_else(|| panic!("no box titled {title}:\n{}", rows.join("\n")));
+        let bottom = (top + 1..rows.len())
+            .find(|&y| rows[y].chars().nth(col) == Some('└'))
+            .unwrap_or_else(|| panic!("the {title} box has no bottom:\n{}", rows.join("\n")));
+        (top, bottom - top + 1, col)
+    }
+
+    /// The wide Bands tab sizes the fixed panels to their lists and gives the
+    /// rows over them to the preset list, never below its floor.
+    #[test]
+    fn the_wide_bands_tab_gives_its_surplus_to_the_presets() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        // A 160x48 terminal: the body is two rows shorter.
+        let rows = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
+        let (_, apply_h, _) = box_named(&rows, "4 APPLY / VERIFY");
+        assert_eq!(
+            apply_h,
+            super::BANDS_APPLY_ROWS as usize,
+            "{}",
+            rows.join("\n")
+        );
+        let (m_top, m_h, m_col) = box_named(&rows, "2 BAND MATRIX");
+        let m_w = rows[m_top]
+            .chars()
+            .skip(m_col)
+            .take_while(|&c| c != '┐')
+            .count()
+            + 1;
+        let lines = super::matrix_lines(&app, m_w - 2, true).len();
+        assert_eq!(m_h, lines + 2, "the matrix is its lines plus borders");
+        let (p_top, p_h, _) = box_named(&rows, "5 PRESETS");
+        assert_eq!(p_top, m_top + m_h, "the presets sit under the matrix");
+        let (log_top, _, _) = box_named(&rows, "6 WRITE LOG");
+        assert_eq!(
+            p_top + p_h,
+            log_top,
+            "the presets run down to the write log"
+        );
+
+        // A 160x32 terminal keeps the preset floor however long the matrix is.
+        let short = panel_rows(160, 30, |f, a| super::bands_tab(f, a, &app));
+        let (_, p_h, _) = box_named(&short, "5 PRESETS");
+        assert!(
+            p_h >= super::BANDS_PRESETS_MIN_H as usize,
+            "{p_h} rows:\n{}",
+            short.join("\n")
+        );
+    }
+
     #[test]
     fn the_empty_ledger_keeps_its_reason_in_a_boxed_column() {
         let app = fixture_app();

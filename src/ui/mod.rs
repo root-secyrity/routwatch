@@ -2079,13 +2079,21 @@ mod tests {
     }
 
     #[test]
-    fn traffic_tab_renders_the_dns_panel() {
+    fn traffic_tab_names_the_resolver_in_one_row() {
         let mut app = fixture_app();
         app.tab = Tab::Traffic;
-        let text = render_to_string(&app, 100, 26);
-        assert!(text.contains("DNS"), "dns panel missing\n{text}");
-        assert!(text.contains("203.0.113.53"), "primary DNS missing");
-        assert!(text.contains("d edit DNS"));
+        for (w, h) in [(100, 26), (100, 20)] {
+            let text = render_to_string(&app, w, h);
+            let rows: Vec<&str> = text
+                .lines()
+                .filter(|l| l.contains("203.0.113.53"))
+                .collect();
+            assert_eq!(rows.len(), 1, "{w}x{h}: one resolver row\n{text}");
+            assert!(rows[0].contains("dns"), "{}", rows[0]);
+            assert!(rows[0].contains("tab 8 writes it"), "{}", rows[0]);
+            assert!(!text.contains("┌ DNS"), "{w}x{h}: no DNS panel\n{text}");
+            assert!(text.contains("d edit DNS"), "{w}x{h}: the key stays");
+        }
     }
 
     #[test]
@@ -2243,6 +2251,65 @@ mod tests {
         assert!(text.contains("session live"));
         assert!(text.contains("mobile") && text.contains("data on"));
         assert!(text.contains("state 257"));
+    }
+
+    /// Rows at the bottom of each box that hold nothing, per box in `frame`:
+    /// `(title row, column, blank rows above the bottom border)`.
+    fn trailing_blank_rows(frame: &str) -> Vec<(usize, usize, usize)> {
+        let rows: Vec<Vec<char>> = frame.lines().map(|l| l.chars().collect()).collect();
+        let mut out = Vec::new();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, &c) in row.iter().enumerate() {
+                if c != '┌' {
+                    continue;
+                }
+                let Some(right) = (x + 1..row.len()).find(|&i| row[i] == '┐') else {
+                    continue;
+                };
+                let Some(bottom) = (y + 1..rows.len()).find(|&j| rows[j].get(x) == Some(&'└'))
+                else {
+                    continue;
+                };
+                let blank = (y + 1..bottom)
+                    .rev()
+                    .take_while(|&j| {
+                        rows[j]
+                            .get(x + 1..right)
+                            .is_some_and(|cells| cells.iter().all(|c| *c == ' '))
+                    })
+                    .count();
+                out.push((y, x, blank));
+            }
+        }
+        out
+    }
+
+    /// A tall pane leaves its surplus unpainted under the boxes instead of
+    /// stretching a box around nothing: one closing blank row is a margin, more
+    /// is a box drawn around space.
+    #[test]
+    fn tall_tabs_end_on_their_content() {
+        let extras: crate::model::DeviceExtras =
+            serde_json::from_str(include_str!("../../fixtures/sample-extras.json"))
+                .expect("fixture extras");
+        let mut app = fixture_app();
+        app.on_extras(extras);
+        app.log(crate::app::LogLevel::Info, "inbox: 3 messages");
+        app.log(crate::app::LogLevel::Info, "session live · Test Net · LTE");
+        for tab in [Tab::Clients, Tab::Device, Tab::Dns, Tab::Network] {
+            app.tab = tab;
+            for (w, h) in [(120, 36), (120, 48)] {
+                let frame = render_to_string(&app, w, h);
+                let boxes = trailing_blank_rows(&frame);
+                assert!(!boxes.is_empty(), "{tab:?} {w}x{h} drew no box:\n{frame}");
+                for (y, x, blank) in boxes {
+                    assert!(
+                        blank <= 1,
+                        "{tab:?} {w}x{h}: the box at row {y}, column {x} ends on {blank} blank rows:\n{frame}"
+                    );
+                }
+            }
+        }
     }
 
     fn wifi_extras() -> crate::model::DeviceExtras {
