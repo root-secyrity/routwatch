@@ -2250,7 +2250,7 @@ mod tests {
         assert!(text.contains("EVENTS"), "event log panel missing\n{text}");
         assert!(text.contains("session live"));
         assert!(text.contains("mobile") && text.contains("data on"));
-        assert!(text.contains("state 257"));
+        assert!(text.contains("state ready (257)"));
     }
 
     /// Rows at the bottom of each box that hold nothing, per box in `frame`:

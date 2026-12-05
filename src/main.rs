@@ -2069,7 +2069,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 if let Some(p) = &pin {
                     println!(
                         "sim: state {} · pin {} · retries {} / puk {}{}",
-                        p.sim_state.clone().unwrap_or_default(),
+                        p.sim_state_label(),
                         p.pin_state.clone().unwrap_or_default(),
                         p.pin_retries.clone().unwrap_or_default(),
                         p.puk_retries.clone().unwrap_or_default(),

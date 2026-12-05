@@ -4476,7 +4476,7 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
                     "sim",
                     format!(
                         "state {} · pin opt {} · retries {} / puk {}",
-                        pin.sim_state.clone().unwrap_or_else(|| "-".into()),
+                        pin.sim_state_label(),
                         pin.pin_state.clone().unwrap_or_else(|| "-".into()),
                         pin.pin_retries.clone().unwrap_or_else(|| "-".into()),
                         pin.puk_retries.clone().unwrap_or_else(|| "-".into())
