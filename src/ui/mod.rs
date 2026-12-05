@@ -2245,6 +2245,65 @@ mod tests {
         assert!(text.contains("state 257"));
     }
 
+    /// Rows at the bottom of each box that hold nothing, per box in `frame`:
+    /// `(title row, column, blank rows above the bottom border)`.
+    fn trailing_blank_rows(frame: &str) -> Vec<(usize, usize, usize)> {
+        let rows: Vec<Vec<char>> = frame.lines().map(|l| l.chars().collect()).collect();
+        let mut out = Vec::new();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, &c) in row.iter().enumerate() {
+                if c != '┌' {
+                    continue;
+                }
+                let Some(right) = (x + 1..row.len()).find(|&i| row[i] == '┐') else {
+                    continue;
+                };
+                let Some(bottom) = (y + 1..rows.len()).find(|&j| rows[j].get(x) == Some(&'└'))
+                else {
+                    continue;
+                };
+                let blank = (y + 1..bottom)
+                    .rev()
+                    .take_while(|&j| {
+                        rows[j]
+                            .get(x + 1..right)
+                            .is_some_and(|cells| cells.iter().all(|c| *c == ' '))
+                    })
+                    .count();
+                out.push((y, x, blank));
+            }
+        }
+        out
+    }
+
+    /// A tall pane leaves its surplus unpainted under the boxes instead of
+    /// stretching a box around nothing: one closing blank row is a margin, more
+    /// is a box drawn around space.
+    #[test]
+    fn tall_tabs_end_on_their_content() {
+        let extras: crate::model::DeviceExtras =
+            serde_json::from_str(include_str!("../../fixtures/sample-extras.json"))
+                .expect("fixture extras");
+        let mut app = fixture_app();
+        app.on_extras(extras);
+        app.log(crate::app::LogLevel::Info, "inbox: 3 messages");
+        app.log(crate::app::LogLevel::Info, "session live · Test Net · LTE");
+        for tab in [Tab::Clients, Tab::Device, Tab::Dns, Tab::Network] {
+            app.tab = tab;
+            for (w, h) in [(120, 36), (120, 48)] {
+                let frame = render_to_string(&app, w, h);
+                let boxes = trailing_blank_rows(&frame);
+                assert!(!boxes.is_empty(), "{tab:?} {w}x{h} drew no box:\n{frame}");
+                for (y, x, blank) in boxes {
+                    assert!(
+                        blank <= 1,
+                        "{tab:?} {w}x{h}: the box at row {y}, column {x} ends on {blank} blank rows:\n{frame}"
+                    );
+                }
+            }
+        }
+    }
+
     fn wifi_extras() -> crate::model::DeviceExtras {
         crate::model::DeviceExtras {
             wifi_radios: vec![

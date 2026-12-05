@@ -3475,6 +3475,22 @@ pub(crate) fn visible_rows(height: u16) -> usize {
     (height.saturating_sub(2) as usize).min(crate::history::SHOWN)
 }
 
+/// PING · SPEED with nothing measured: its three hint lines and the borders.
+const NETWORK_PING_IDLE_H: u16 = 5;
+/// SPEED history with no saved run: its one hint line and the borders.
+const NETWORK_HIST_IDLE_H: u16 = 3;
+
+/// Whether this tab has measured anything yet. Every field that makes the
+/// PING · SPEED or the history panel draw more than its hints counts.
+fn network_idle(app: &App) -> bool {
+    app.ping.is_none()
+        && app.speed.is_none()
+        && !app.speed_running
+        && app.speed_error.is_none()
+        && app.speed_context.is_none()
+        && app.history.is_empty()
+}
+
 pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     if area.height < 18 {
@@ -3489,10 +3505,18 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let (link_h, ping_h, hist_h) = split(area.height);
-    let [top, ping_area, hist_area] = Layout::vertical([
+    // An idle tab holds hints, and a hint does not grow with the terminal: the
+    // rows past the content stay unpainted instead of widening CELL | LINK.
+    let (link_h, ping_h, hist_h) = if network_idle(app) {
+        (link_h.min(8), NETWORK_PING_IDLE_H, NETWORK_HIST_IDLE_H)
+    } else {
+        (link_h, ping_h, hist_h)
+    };
+    let [top, ping_area, hist_area, _] = Layout::vertical([
         Constraint::Length(link_h),
         Constraint::Length(ping_h),
         Constraint::Length(hist_h),
+        Constraint::Min(0),
     ])
     .areas(area);
     ping_speed_panel(f, ping_area, app);
@@ -3952,6 +3976,12 @@ pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
         format!("sort {}", app.client_sort.name()),
         Style::default().fg(t.dim),
     )));
+    // The panel ends on its content; a short pane cuts the table, never the box.
+    let used = (lines.len() as u16).saturating_add(2).min(area.height);
+    let area = Rect {
+        height: used,
+        ..area
+    };
     f.render_widget(
         Paragraph::new(lines).block(panel(format!("CLIENTS · {}", clients.len()), t)),
         area,
@@ -4373,10 +4403,22 @@ pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(t.dim),
     )));
 
+    // The menu ends on its last line; the rows below stay unpainted.
+    let used = (lines.len() as u16).saturating_add(2).min(area.height);
+    let area = Rect {
+        height: used,
+        ..area
+    };
     f.render_widget(Paragraph::new(lines).block(panel("DNS".into(), t)), area);
 }
 
 // ------------------------------------------------------------------ device
+
+/// Rows the DEVICE box keeps when the pane is too short to size it to content.
+const DEVICE_INFO_MIN_H: u16 = 12;
+/// Rows reserved for EVENTS under DEVICE: the box shrinks to its entries, but
+/// DEVICE never grows into this reservation.
+const DEVICE_LOG_ROWS: u16 = 9;
 
 pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
@@ -4388,8 +4430,6 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let d = &s.device;
-    let [info_area, log_area] =
-        Layout::vertical([Constraint::Min(12), Constraint::Length(9)]).areas(area);
 
     let mut lines = vec![
         kv(
@@ -4487,6 +4527,19 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
         ))),
     }
     lines.push(Line::from(""));
+    // A pane with room for both floors sizes each box to its content and leaves
+    // the rest unpainted; a smaller one keeps the fixed split.
+    let tall = area.height >= DEVICE_INFO_MIN_H + DEVICE_LOG_ROWS;
+    let [info_area, mut log_area] = if tall {
+        let info_h = (lines.len() as u16 + 2).min(area.height - DEVICE_LOG_ROWS);
+        Layout::vertical([Constraint::Length(info_h), Constraint::Min(0)]).areas(area)
+    } else {
+        Layout::vertical([
+            Constraint::Min(DEVICE_INFO_MIN_H),
+            Constraint::Length(DEVICE_LOG_ROWS),
+        ])
+        .areas(area)
+    };
     f.render_widget(
         Paragraph::new(lines).block(panel("DEVICE".into(), t)),
         info_area,
@@ -4533,6 +4586,9 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
             ]));
             left -= 1;
         }
+    }
+    if tall {
+        log_area.height = (log_lines.len() as u16 + 2).min(log_area.height);
     }
     f.render_widget(
         Paragraph::new(log_lines).block(panel(format!("EVENTS · {}", app.event_log.len()), t)),
