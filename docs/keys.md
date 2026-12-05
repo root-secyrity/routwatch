@@ -38,7 +38,10 @@ handler no longer answers to, so a key added without a row here fails nothing.
 
 While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
 open it owns `j` `k` `PageUp` `PageDown`, so those keys stop moving the list
-underneath until you close it. `?` reopens the help at the top. A section heading in
+underneath until you close it. `?` opens the help on the keys of the section in view,
+in the same order as the tab bar (Signal has no keys of its own, so it opens on the
+global keys); a section near the end opens with the rows above it filling the window,
+and the first `k` moves from there. A section heading in
 the help is drawn as a filled band rather than coloured text, because a terminal
 theme can give the heading colour and the key colour the same value. On Clients and
 on the dashboard's client table `s` sorts, and on Bands `s` saves the ticked merge,

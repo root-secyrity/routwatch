@@ -258,12 +258,6 @@ pub fn rows() -> Vec<HelpRow> {
             short: "Wi-Fi radio 1 / 2 on or off",
             full: "switch the first / second Wi-Fi radio, then y; the radio list is read back to verify",
         }),
-        Heading("ALIGN (Tab 10)"),
-        Key(KeyRow {
-            keys: "h",
-            short: "strip scale: window / fixed",
-            full: "draw the strip against the window's own two reads or the whole SINR range",
-        }),
         Heading("DNS (Tab 8)"),
         Key(KeyRow {
             keys: "Enter / a",
@@ -275,7 +269,24 @@ pub fn rows() -> Vec<HelpRow> {
             short: "type servers / DHCP",
             full: "type servers / back to DHCP; the same pair answers on traffic",
         }),
+        Heading("ALIGN (Tab 10)"),
+        Key(KeyRow {
+            keys: "h",
+            short: "strip scale: window / fixed",
+            full: "draw the strip against the window's own two reads or the whole SINR range",
+        }),
     ]
+}
+
+/// The row of `tab`'s heading, where `?` opens the help: the heading that
+/// starts with the tab's title in capitals. A tab with no keys of its own has
+/// no heading and opens at the top, on the global keys.
+pub fn section_row(tab: crate::app::Tab) -> u16 {
+    let title = tab.title().to_ascii_uppercase();
+    rows()
+        .iter()
+        .position(|row| matches!(row, HelpRow::Heading(h) if h.starts_with(&title)))
+        .map_or(0, |i| i as u16)
 }
 
 /// The key rows alone, without the headings. What a reader that has no frame

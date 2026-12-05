@@ -4399,7 +4399,12 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('?') => {
             app.help = !app.help;
             if app.help {
-                app.help_off = 0;
+                // Opened on the keys of the tab in view. Not clamped against
+                // `help_cap`, which is the last frame's window and goes stale
+                // across a close or a resize: the renderer grows a window that
+                // reaches the last row back from it, and scroll_help starts
+                // from the clamped row.
+                app.help_off = routwatch::ui::help::section_row(app.tab);
             }
         }
         // Esc closes the overlay first; the sections below get it afterwards.
@@ -4689,10 +4694,14 @@ fn scroll_help(app: &mut App, delta: i16) {
     let total = routwatch::ui::help::rows().len() as u16;
     let cap = app.help_cap.get().max(1);
     let max = total.saturating_sub(cap);
+    // A section near the end opens past `max`; the window on screen starts at
+    // `max`, so the first key moves from there rather than spending itself on
+    // the gap.
+    let base = app.help_off.min(max);
     let next = if delta >= 0 {
-        app.help_off.saturating_add(delta as u16)
+        base.saturating_add(delta as u16)
     } else {
-        app.help_off.saturating_sub(delta.unsigned_abs())
+        base.saturating_sub(delta.unsigned_abs())
     };
     app.help_off = next.min(max);
 }
@@ -5394,32 +5403,61 @@ mod key_tests {
         app.client_sel = 2;
         app.dash_sel = 2;
 
+        let base = routwatch::ui::help::section_row(Tab::Dashboard);
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(app.help, "? must open the help");
-        assert_eq!(app.help_off, 0, "a fresh open starts at the top");
+        assert_eq!(app.help_off, base, "a fresh open lands on the tab's keys");
 
         app.help_cap.set(10);
         handle_key(&mut app, key(KeyCode::Char('j')), &tx);
-        assert_eq!(app.help_off, 1, "j must scroll the help");
+        assert_eq!(app.help_off, base + 1, "j must scroll the help");
         handle_key(&mut app, key(KeyCode::Down), &tx);
-        assert_eq!(app.help_off, 2, "Down must scroll the help");
+        assert_eq!(app.help_off, base + 2, "Down must scroll the help");
         handle_key(&mut app, key(KeyCode::PageDown), &tx);
-        assert_eq!(app.help_off, 12, "PgDn pages by the window height");
+        assert_eq!(app.help_off, base + 12, "PgDn pages by the window height");
         handle_key(&mut app, key(KeyCode::Char('k')), &tx);
-        assert_eq!(app.help_off, 11);
+        assert_eq!(app.help_off, base + 11);
         handle_key(&mut app, key(KeyCode::PageUp), &tx);
-        assert_eq!(app.help_off, 1);
+        assert_eq!(app.help_off, base + 1);
         assert_eq!(app.client_sel, 2, "j must not move the selection");
         assert_eq!(app.dash_sel, 2, "j must not move the dashboard cursor");
 
-        // `?` closes it, and the next open starts at the top again.
+        // `?` closes it, and the next open lands on the current tab again,
+        // wherever the last one was scrolled to.
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(!app.help);
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(app.help);
-        assert_eq!(app.help_off, 0);
+        assert_eq!(app.help_off, base);
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.help, "Esc must still close the help");
+
+        // A tab whose keys are all global has no section and opens at the top.
+        app.tab = Tab::Signal;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        assert_eq!(app.help_off, 0);
+    }
+
+    /// `?` opens on the section of the tab in view, and a section that sits
+    /// in the last window still answers the first scroll key.
+    #[test]
+    fn the_help_opens_on_the_current_tab() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.tab = Tab::Bands;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        assert_eq!(app.help_off, routwatch::ui::help::section_row(Tab::Bands));
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+
+        app.tab = Tab::Align;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        let total = routwatch::ui::help::rows().len() as u16;
+        // One frame records the window the renderer drew.
+        let _ = routwatch::ui::render_to_string(&app, 100, 30);
+        let cap = app.help_cap.get();
+        assert!(cap < total, "the list needs a window at 100x30");
+        handle_key(&mut app, key(KeyCode::Char('k')), &tx);
+        assert_eq!(app.help_off, total - cap - 1, "k moves the drawn window");
     }
 
     /// The window stops on the last line, so no key press is dead and the last

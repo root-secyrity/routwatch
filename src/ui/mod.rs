@@ -3283,6 +3283,23 @@ mod tests {
         assert!(seen.len() > 1, "the list must be grouped: {seen:?}");
     }
 
+    /// The tab sections follow the tab bar, so `?` on a later tab never opens
+    /// above an earlier one, and every tab but Signal (whose keys are all
+    /// global) has a section to open on.
+    #[test]
+    fn the_help_headings_follow_the_tab_order() {
+        let mut last = 0;
+        for tab in Tab::ALL {
+            let row = crate::ui::help::section_row(tab);
+            if tab == Tab::Signal {
+                assert_eq!(row, 0, "Signal has no section of its own");
+                continue;
+            }
+            assert!(row > last, "{tab:?} at row {row} sits above row {last}");
+            last = row;
+        }
+    }
+
     #[test]
     fn wide_characters_never_widen_the_frame() {
         use unicode_width::UnicodeWidthStr;
