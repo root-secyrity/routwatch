@@ -1815,7 +1815,8 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     // The widest label the scale can print: `robust_max` may sit half again
     // above the peak for a steady series, so the gutter is sized for that.
     let top_hint = bps((peak * 3 / 2) as f64);
-    let gutter = (top_hint.chars().count() as u16 + 1).clamp(4, 14);
+    // Two cells of the gutter pay for the direction glyph in front of a ceiling.
+    let gutter = (top_hint.chars().count() as u16 + 3).clamp(6, 16);
     if inner.width <= gutter + 8 {
         return;
     }
@@ -1856,9 +1857,11 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("▲ ", Style::default().fg(theme.ok)),
+            // Download is ↓ and upload is ↑ wherever a panel names a direction;
+            // ▲ and ▼ are the sweep's trend glyphs and cannot mean traffic too.
+            Span::styled("↓ ", Style::default().fg(theme.ok)),
             Span::styled(bps(last(&app.history_dl)), Style::default().fg(theme.ok)),
-            Span::styled("  ▼ ", Style::default().fg(theme.accent)),
+            Span::styled("  ↑ ", Style::default().fg(theme.accent)),
             Span::styled(
                 bps(last(&app.history_ul)),
                 Style::default().fg(theme.accent),
@@ -1926,14 +1929,19 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
             },
         );
     };
-    label(plot.y, bps(rx_max as f64));
+    label(plot.y, format!("↓ {}", bps(rx_max as f64)));
     // The zero row needs a row of its own: with `plot.height == 2` the rx half is
     // one row, and a second label there would overwrite the scale with "0".
     if rx_h > 1 {
         label(plot.y + rx_h - 1, "0".to_string());
     }
-    if split {
-        label(plot.y + plot.height - 1, bps(tx_max as f64));
+    // The lower half is upload whether or not the scales split, and a mirrored
+    // plot is only readable once both ceilings name their direction.
+    if plot.height > rx_h {
+        label(
+            plot.y + plot.height - 1,
+            format!("↑ {}", bps(tx_max as f64)),
+        );
     }
 
     // The axis belongs to the drawn region: a narrow plot cannot hold three
@@ -5774,7 +5782,7 @@ mod tests {
             let mid = axis.find("-120s").expect("window midpoint tick");
             let now = axis.rfind("now").expect("now tick");
             assert!(
-                left <= 14,
+                left <= 16,
                 "the start tick sits on the plot's left edge: {axis}"
             );
             let centre = left + (w as usize - 2 - left) / 2;
@@ -5785,6 +5793,25 @@ mod tests {
             assert!(
                 now + 3 >= w as usize - 2,
                 "the now tick sits on the right edge at {w}x{h}: {axis}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_speed_ceilings_name_their_direction() {
+        let app = full_window_app();
+        for (w, h) in [(120u16, 34u16), (220, 50)] {
+            let rows = panel_rows(w, h, |f, a| throughput_panel(f, a, &app));
+            let frame = rows.join("\n");
+            // The live line and the rx ceiling both carry ↓; the live line and
+            // the tx floor both carry ↑, whether or not the scales split.
+            let down = rows.iter().filter(|r| r.contains("↓ ")).count();
+            let up = rows.iter().filter(|r| r.contains("↑ ")).count();
+            assert!(down >= 2, "live line and rx ceiling at {w}x{h}:\n{frame}");
+            assert!(up >= 2, "live line and tx floor at {w}x{h}:\n{frame}");
+            assert!(
+                !frame.contains('▲') && !frame.contains('▼'),
+                "the trend glyphs stay with the sweep at {w}x{h}:\n{frame}"
             );
         }
     }

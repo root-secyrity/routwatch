@@ -3495,7 +3495,7 @@ mod tests {
             .map(|i| start + 1 + i)
             .unwrap_or(lines.len());
         let panel = lines[start..end].join("\n");
-        assert!(panel.contains("peak") || panel.contains("▲"), "{panel}");
+        assert!(panel.contains("peak") || panel.contains("↓"), "{panel}");
         let braille = panel
             .chars()
             .filter(|c| ('\u{2800}'..='\u{28ff}').contains(c))
