@@ -152,12 +152,25 @@ pub struct PinStatus {
 }
 
 impl PinStatus {
-    /// 258/259/260 mean the SIM wants a PIN/PUK on Huawei firmware; 257 is ready.
+    /// 258, 259 and 260 are read as a SIM waiting for a PIN or a PUK. That is
+    /// the Huawei convention, unverified: no locked SIM has been measured here.
     pub fn locked(&self) -> bool {
         matches!(
             self.sim_state.as_deref(),
             Some("258") | Some("259") | Some("260")
         )
+    }
+
+    /// The SIM state as a person reads it. 257 is the ready state: measured on
+    /// an H122-373 at 11.0.2.21(H329SP1C7002), 2026-11-22, beside a connected
+    /// link. Every other code is printed as the router sent it, because none
+    /// has been measured.
+    pub fn sim_state_label(&self) -> String {
+        match self.sim_state.as_deref() {
+            Some("257") => "ready (257)".to_string(),
+            Some(code) => code.to_string(),
+            None => "-".to_string(),
+        }
     }
 }
 
@@ -378,6 +391,18 @@ pub struct Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sim_state_label_keeps_the_raw_code() {
+        let pin = |code: Option<&str>| PinStatus {
+            sim_state: code.map(str::to_string),
+            ..PinStatus::default()
+        };
+        assert_eq!(pin(Some("257")).sim_state_label(), "ready (257)");
+        assert_eq!(pin(Some("258")).sim_state_label(), "258");
+        assert_eq!(pin(Some("1")).sim_state_label(), "1");
+        assert_eq!(pin(None).sim_state_label(), "-");
+    }
 
     /// An extras document saved before the Wi-Fi fields existed still loads.
     #[test]

@@ -302,9 +302,9 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
         if inner_rows(area) >= 8 {
             lines.push(Line::from(""));
         }
-        // A short panel keeps RSRP, then SINR, then RSRQ, out of the rows left
-        // after the fact lines: cutting from the tail would lose SINR first,
-        // and alignment is judged on SINR.
+        // The meters are chosen against the rows left after the fact lines, not
+        // cut from the tail, so a short panel keeps RSRP, then SINR, then RSRQ:
+        // the drop order signal_map uses below.
         let meter_rows = inner_rows(area).saturating_sub(lines.len());
         let wanted = [true, meter_rows >= 3, meter_rows >= 2];
         for (i, (label, value, unit, domain, step)) in [
