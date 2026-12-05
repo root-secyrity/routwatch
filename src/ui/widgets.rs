@@ -27,7 +27,7 @@ pub fn bps(v: f64) -> String {
     } else if bits >= 1e6 {
         format!("{:.2} Mbps", bits / 1e6)
     } else if bits >= 1e3 {
-        format!("{:.1} Kbps", bits / 1e3)
+        format!("{:.1} kbps", bits / 1e3)
     } else {
         format!("{bits:.0} bps")
     }
@@ -41,7 +41,7 @@ pub fn bitrate(bits: f64) -> String {
     } else if bits >= 1e6 {
         format!("{:.2} Mbps", bits / 1e6)
     } else if bits >= 1e3 {
-        format!("{:.1} Kbps", bits / 1e3)
+        format!("{:.1} kbps", bits / 1e3)
     } else {
         format!("{bits:.0} bps")
     }
@@ -217,6 +217,9 @@ mod tests {
         assert_eq!(bytes(1024 * 1024), "1.0 MB");
         assert!(bytes(1024 * 1024 * 1024 * 1024).ends_with("TB"));
         assert_eq!(bps(125_000.0), "1.00 Mbps");
+        // The kilo prefix is lowercase, as SI writes it.
+        assert_eq!(bps(25_000.0), "200.0 kbps");
+        assert_eq!(bitrate(200_000.0), "200.0 kbps");
     }
 
     #[test]
