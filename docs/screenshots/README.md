@@ -24,5 +24,12 @@ single column layout instead. The `CELLS SEEN` zone in it is empty because a
 preview run reads no cells catalog, and the catalog only fills as a running
 instance records the cells it has seen.
 
+[`demo.gif`](demo.gif) is a 27 second capture of one live session: the
+dashboard, a band preset confirmed and verified by reading the router back, the
+Signal and Align tabs, then `routwatch status --json`. It was recorded against a
+local mock router that serves the same placeholder values as the fixtures
+(`Test Net`, `00101`, `192.168.8.x`), at 1920x1080, and scaled to 1280x720 at
+12 frames per second.
+
 The frames are redrawn when a layout changes, from the commit that changed it,
 and the sizes above are what the capture used, not a recommendation.
