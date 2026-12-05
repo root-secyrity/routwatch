@@ -522,6 +522,64 @@ fn temp_data_home(name: &str) -> TempDataHome {
     TempDataHome(d)
 }
 
+#[test]
+fn preview_with_a_fixture_never_reads_the_real_ledger() {
+    // A ledger day no fixture carries (777 GiB, rendered "777.00 GB", two days
+    // before the fixture clock so no time zone makes it today): if it shows up
+    // in a fixture frame, the preview read the ledger in XDG_DATA_HOME.
+    let home = temp_data_home("preview-ledger");
+    let marker_bytes: u64 = 777 * 1024 * 1024 * 1024;
+    write_ledger(
+        &home,
+        &format!(
+            r#"{{"version":1,"base_bytes":0,"reset_at":0,"source":0,"cycle_start":20455,"last_at":1770000000,"last_dl":0,"last_ul":0,"last_total":0,"thr_80":false,"thr_95":false,"days":[{{"day":20484,"dl":{marker_bytes},"ul":0}}],"gaps":[]}}"#
+        ),
+    );
+    let cfg = config("preview-ledger", 250);
+    let args = |extra: &[&'static str]| {
+        let mut v = vec![
+            "--config",
+            cfg.to_str().unwrap(),
+            "preview",
+            "--tab",
+            "traffic",
+            "--fixture",
+            "fixtures/sample-snapshot.json",
+            "--size",
+            "120x36",
+        ];
+        v.extend_from_slice(extra);
+        v.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    let envs = [("XDG_DATA_HOME", home.to_str().unwrap())];
+
+    let plain = args(&[]);
+    let plain: Vec<&str> = plain.iter().map(String::as_str).collect();
+    let out = run(&plain, &envs);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("USAGE"), "the usage panel vanished\n{text}");
+    assert!(
+        !text.contains("777.00 GB"),
+        "a fixture preview read the real ledger\n{text}"
+    );
+
+    let fed = args(&["--usage-fixture", "fixtures/sample-usage.json"]);
+    let fed: Vec<&str> = fed.iter().map(String::as_str).collect();
+    let out = run(&fed, &envs);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        !text.contains("777.00 GB"),
+        "the usage fixture replaces the ledger\n{text}"
+    );
+    // 02-01 of fixtures/sample-usage.json: 8.8e9 bytes down.
+    assert!(
+        text.contains("8.20 GB"),
+        "the rows come from the usage fixture\n{text}"
+    );
+}
+
 /// A usage ledger written by hand, so the budget report has a fixed month to
 /// read. The bytes are the shape `usage.rs` persists; nothing here is measured.
 fn write_ledger(home: &std::path::Path, body: &str) {

@@ -468,6 +468,11 @@ enum Cmd {
         /// (review only: nothing is written back)
         #[arg(long, value_name = "FILE")]
         extras_fixture: Option<PathBuf>,
+        /// Render the usage table from a saved usage ledger; needs --fixture,
+        /// which on its own shows an empty ledger (review only: nothing is
+        /// written back)
+        #[arg(long, value_name = "FILE")]
+        usage_fixture: Option<PathBuf>,
         /// Layout review: open the apply-confirm modal (sends nothing)
         #[arg(long, hide = true)]
         demo_confirm: bool,
@@ -2636,6 +2641,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             ref fixture,
             ref history_fixture,
             ref extras_fixture,
+            ref usage_fixture,
             demo_confirm,
             demo_settings,
             demo_open,
@@ -2660,10 +2666,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 ));
             }
             let mut app = build_app(&cli, &cfg)?;
-            // Read the ledger so the usage table shows the same numbers the TUI
-            // would, but never take the lock and never write: a preview is a
-            // read-only frame.
-            app.usage = routwatch::usage::load(&routwatch::usage::path());
+            app.usage = preview_usage(fixture.as_deref(), usage_fixture.as_deref())?;
             let mut snap: Snapshot = match fixture {
                 Some(path) => {
                     let raw = std::fs::read_to_string(path)
@@ -2790,6 +2793,26 @@ fn graph_choice(
     }
     .map_err(ApiError::Usage)?;
     Ok((choice.style, choice.notice))
+}
+
+/// The ledger a preview renders. A live preview reads the real ledger, without
+/// the lock and without writing, so its usage table matches the TUI. A fixture
+/// preview never opens it: the frame is meant to be shared, and the real month
+/// totals of the machine running it are not the fixture's. `--usage-fixture`
+/// supplies a ledger for that frame and is read strictly.
+fn preview_usage(
+    fixture: Option<&std::path::Path>,
+    usage_fixture: Option<&std::path::Path>,
+) -> Result<routwatch::usage::Usage, ApiError> {
+    match (fixture, usage_fixture) {
+        (None, None) => Ok(routwatch::usage::load(&routwatch::usage::path())),
+        (Some(_), None) => Ok(routwatch::usage::Usage::default()),
+        (Some(_), Some(p)) => routwatch::usage::load_fixture(p)
+            .map_err(|e| ApiError::Config(format!("{}: {e}", p.display()))),
+        (None, Some(_)) => Err(ApiError::Config(
+            "--usage-fixture needs --fixture: a live preview reads the real ledger".to_string(),
+        )),
+    }
 }
 
 /// Say the one line a retired value earns: to stderr for a script, and in the
@@ -6253,6 +6276,32 @@ mod key_tests {
 mod cli_tests {
     use super::{build_app, Cli};
     use clap::Parser;
+
+    #[test]
+    fn preview_usage_never_reads_the_real_ledger_with_a_fixture() {
+        use std::path::Path;
+        let snap = Path::new("fixtures/sample-snapshot.json");
+        let ledger = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/sample-usage.json"
+        ));
+        let empty = super::preview_usage(Some(snap), None).expect("a fixture alone");
+        assert_eq!(empty, routwatch::usage::Usage::default());
+        let loaded = super::preview_usage(Some(snap), Some(ledger)).expect("both");
+        assert!(!loaded.days.is_empty(), "the usage fixture is the ledger");
+        match super::preview_usage(None, Some(ledger)) {
+            Err(super::ApiError::Config(m)) => {
+                assert!(m.contains("--usage-fixture needs --fixture"), "{m}")
+            }
+            other => panic!("refused before any connect: {other:?}"),
+        }
+        match super::preview_usage(Some(snap), Some(Path::new("/nonexistent/usage.json"))) {
+            Err(super::ApiError::Config(m)) => {
+                assert!(m.contains("/nonexistent/usage.json"), "{m}")
+            }
+            other => panic!("a missing usage fixture is an error: {other:?}"),
+        }
+    }
 
     #[test]
     fn a_legacy_cli_value_is_accepted_and_normalised_without_touching_stdout() {

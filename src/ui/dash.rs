@@ -302,7 +302,12 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
         if inner_rows(area) >= 8 {
             lines.push(Line::from(""));
         }
-        for (label, value, unit, domain, step) in [
+        // A short panel keeps RSRP, then SINR, then RSRQ, out of the rows left
+        // after the fact lines: cutting from the tail would lose SINR first,
+        // and alignment is judged on SINR.
+        let meter_rows = inner_rows(area).saturating_sub(lines.len());
+        let wanted = [true, meter_rows >= 3, meter_rows >= 2];
+        for (i, (label, value, unit, domain, step)) in [
             (
                 "RSRP",
                 sig.rsrp_dbm,
@@ -324,7 +329,13 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
                 SINR_DOMAIN,
                 t.sinr_step(sig.sinr_db.unwrap_or(-200.0)),
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !wanted[i] {
+                continue;
+            }
             let (text, colour) = match value {
                 Some(v) => (format!("{v:>4.0} {unit}"), t.step_color(step)),
                 None => ("     -".to_string(), t.dim),
@@ -634,8 +645,9 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     } else {
         map_legend(t, width, cells, dim)
     };
-    // A narrow panel drops SINR, then RSRQ, before it drops the ruler: a metric
-    // with no row is honest, an axis with no row is not.
+    // A narrow panel drops a metric before it drops the ruler: a metric with no
+    // row is honest, an axis with no row is not. RSRQ goes first and SINR
+    // second, because alignment is judged on SINR.
     let metrics = if rows >= 6 {
         3
     } else if rows >= 5 {
@@ -643,6 +655,8 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     } else {
         1
     };
+    let show_sinr = metrics >= 2;
+    let show_rsrq = metrics >= 3;
     let metric = |label: &'static str,
                   id: Color,
                   domain: (f32, f32),
@@ -687,7 +701,7 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
         RSRP_DOMAIN,
         &rsrp,
     ));
-    if metrics >= 2 {
+    if show_rsrq {
         lines.push(metric(
             "RSRQ",
             identity_color(t, ID_RSRQ, t.value),
@@ -695,7 +709,7 @@ fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             &rsrq,
         ));
     }
-    if metrics >= 3 {
+    if show_sinr {
         lines.push(metric(
             "SINR",
             identity_color(t, ID_SINR, t.title),
