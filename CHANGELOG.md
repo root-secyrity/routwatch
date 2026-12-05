@@ -4,6 +4,31 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.11.1
+
+**Clearer readings, tall tabs that end on their content, and help that opens where you are**
+
+- **Speed plot directions use the tool's arrows**: the SPEED plot labels download with ↓ and
+  upload with ↑, because ▲ and ▼ mean a rising or falling trend elsewhere in the tool.
+- **The cell row says bandwidth**: the Network tab's CELL row named its MHz values "bands".
+- **A short dashboard keeps SINR**: the RADIO panel and the signal map drop RSRQ first and
+  keep RSRP and SINR, as `docs/limits.md` already said.
+- **A fixture preview never reads the real usage ledger**: `preview --fixture` shows an empty
+  ledger, and the new `--usage-fixture <FILE>` loads a saved one strictly. A live preview still
+  reads the real ledger.
+- **Tall tabs end on their content**: the Clients, Device, DNS and Network boxes no longer
+  stretch over blank rows, the tall Align tab names the cell on its first box instead of
+  drawing a frame around the boxes, the Traffic tab shows the resolver in one `dns` row instead
+  of a second DNS panel, and the wide Bands tab gives its spare rows to the preset list.
+- **A retired config value goes to the events log**: `graph_style = "dots"` no longer puts a
+  notice in the status bar, where it pushed the key hints off a 120-column screen.
+- **SIM state 257 reads `ready (257)`**: measured on an H122-373; every other code stays raw.
+  JSON output is unchanged.
+- **Bit rates use `kbps`**: the kilo prefix is lowercase in the TUI, the waybar tooltip and the
+  human tables of `speedtest --log` and `scan`.
+- **`?` opens the help on the tab in view**: the help sections follow the tab-bar order, and
+  the Signal tab opens on the global keys.
+
 ## 0.11.0
 
 **Switch a Wi-Fi radio from the terminal, and download routwatch for arm64, Debian and Fedora**
