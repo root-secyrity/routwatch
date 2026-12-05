@@ -642,8 +642,11 @@ why each one is stated instead of hidden.
   line above each title after the first; from 80 cells each zone is drawn in its own box
   with the title on the top border, the row of the first zone in each column becoming the
   box's bottom border, so a box costs the rows the blank lines would have. The boxed left
-  column is 70 cells, the 68 cell rows plus the two borders. In each boxed column the last
-  box runs down to the panel's bottom border, and in two columns a box is raised to the
+  column is 70 cells, the 68 cell rows plus the two borders. A boxed body draws no frame
+  around its boxes: the first box of the left column carries the panel's title and the
+  cell (`ALIGN · <cell> · VERDICT ...`), and the rows and columns a frame would take go to
+  the zones. In each boxed column the last box runs down to the body's bottom row, and in
+  two columns a box is raised to the
   height of the box facing it, so the seams run straight across the panel; a box is never
   cut to line up, so when the raise would leave the last box less than its own rows the
   boxes keep their own heights. A shorter body keeps the flat
