@@ -2918,8 +2918,12 @@ const BANDS_LOG_ROWS: u16 = 6;
 const BANDS_LOG_MIN_H: u16 = BANDS_SERVING_ROWS + BANDS_APPLY_ROWS + BANDS_LOG_ROWS;
 /// The rows the serving panel owns in the left column.
 const BANDS_SERVING_ROWS: u16 = 12;
-/// The rows the apply panel keeps when the log has a band of its own.
+/// The rows the apply panel owns in the left column, whether the write log
+/// sits under it or has a band of its own.
 const BANDS_APPLY_ROWS: u16 = 11;
+/// The floor of the preset box in the wide right column: two borders and four
+/// preset rows. The matrix above it is never sized past this floor.
+const BANDS_PRESETS_MIN_H: u16 = 6;
 
 /// Region 6: settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
@@ -3067,9 +3071,14 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
     .areas(columns);
     let (serving, apply, log) = match wide_log {
         Some(log) => {
-            let [serving, apply] =
-                Layout::vertical([Constraint::Length(BANDS_SERVING_ROWS), Constraint::Min(3)])
-                    .areas(left);
+            // Both panels are fixed lists, so the rows the column has over them
+            // stay bare rather than stretch a box round nothing.
+            let [serving, apply, _] = Layout::vertical([
+                Constraint::Length(BANDS_SERVING_ROWS),
+                Constraint::Length(BANDS_APPLY_ROWS),
+                Constraint::Min(0),
+            ])
+            .areas(left);
             (serving, apply, log)
         }
         None => {
@@ -3082,8 +3091,17 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
             (serving, apply, log)
         }
     };
-    let [matrix, presets] =
-        Layout::vertical([Constraint::Percentage(66), Constraint::Min(6)]).areas(right);
+    // The matrix is as tall as the bands it lists and the preset list takes the
+    // rest of the column: it is the one list here that grows with what the
+    // reader saved.
+    let matrix_rows = matrix_lines(app, right.width as usize - 2, area.width >= 130);
+    let matrix_h =
+        (matrix_rows.len() as u16 + 2).min(right.height.saturating_sub(BANDS_PRESETS_MIN_H));
+    let [matrix, presets] = Layout::vertical([
+        Constraint::Length(matrix_h),
+        Constraint::Min(BANDS_PRESETS_MIN_H),
+    ])
+    .areas(right);
 
     draw_panel(
         f,
@@ -3110,13 +3128,7 @@ fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
         ),
         t,
     );
-    draw_panel(
-        f,
-        matrix,
-        "2 BAND MATRIX · 3 MASK BITS",
-        matrix_lines(app, matrix.width as usize - 2, area.width >= 130),
-        t,
-    );
+    draw_panel(f, matrix, "2 BAND MATRIX · 3 MASK BITS", matrix_rows, t);
     draw_panel(
         f,
         presets,
@@ -8039,6 +8051,64 @@ mod tests {
             "no box sits inside a second border: {rows:#?}"
         );
     }
+    /// The top row, height and left column of the box whose top border
+    /// carries `title`, measured on the grid rather than taken from the layout.
+    fn box_named(rows: &[String], title: &str) -> (usize, usize, usize) {
+        let probe = format!("┌ {title}");
+        let (top, col) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(y, r)| r.find(&probe).map(|byte| (y, r[..byte].chars().count())))
+            .unwrap_or_else(|| panic!("no box titled {title}:\n{}", rows.join("\n")));
+        let bottom = (top + 1..rows.len())
+            .find(|&y| rows[y].chars().nth(col) == Some('└'))
+            .unwrap_or_else(|| panic!("the {title} box has no bottom:\n{}", rows.join("\n")));
+        (top, bottom - top + 1, col)
+    }
+
+    /// The wide Bands tab sizes the fixed panels to their lists and gives the
+    /// rows over them to the preset list, never below its floor.
+    #[test]
+    fn the_wide_bands_tab_gives_its_surplus_to_the_presets() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        // A 160x48 terminal: the body is two rows shorter.
+        let rows = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
+        let (_, apply_h, _) = box_named(&rows, "4 APPLY / VERIFY");
+        assert_eq!(
+            apply_h,
+            super::BANDS_APPLY_ROWS as usize,
+            "{}",
+            rows.join("\n")
+        );
+        let (m_top, m_h, m_col) = box_named(&rows, "2 BAND MATRIX");
+        let m_w = rows[m_top]
+            .chars()
+            .skip(m_col)
+            .take_while(|&c| c != '┐')
+            .count()
+            + 1;
+        let lines = super::matrix_lines(&app, m_w - 2, true).len();
+        assert_eq!(m_h, lines + 2, "the matrix is its lines plus borders");
+        let (p_top, p_h, _) = box_named(&rows, "5 PRESETS");
+        assert_eq!(p_top, m_top + m_h, "the presets sit under the matrix");
+        let (log_top, _, _) = box_named(&rows, "6 WRITE LOG");
+        assert_eq!(
+            p_top + p_h,
+            log_top,
+            "the presets run down to the write log"
+        );
+
+        // A 160x32 terminal keeps the preset floor however long the matrix is.
+        let short = panel_rows(160, 30, |f, a| super::bands_tab(f, a, &app));
+        let (_, p_h, _) = box_named(&short, "5 PRESETS");
+        assert!(
+            p_h >= super::BANDS_PRESETS_MIN_H as usize,
+            "{p_h} rows:\n{}",
+            short.join("\n")
+        );
+    }
+
     #[test]
     fn the_empty_ledger_keeps_its_reason_in_a_boxed_column() {
         let app = fixture_app();
