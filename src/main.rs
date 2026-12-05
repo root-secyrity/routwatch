@@ -2816,11 +2816,13 @@ fn preview_usage(
 }
 
 /// Say the one line a retired value earns: to stderr for a script, and in the
-/// frame for the person watching it.
+/// events log for the person watching. The status bar is for what the router
+/// is doing now; a config value this build reads differently is not that, and
+/// a line there pushes the key hints of the tab off the bar.
 fn report_graph(app: &mut App, notice: Option<String>) {
     if let Some(line) = notice {
         eprintln!("routwatch: {line}");
-        app.note(line);
+        app.log(routwatch::app::LogLevel::Warn, line);
     }
 }
 
@@ -6313,8 +6315,21 @@ mod cli_tests {
             routwatch::theme::GraphStyle::Braille,
             "a retired flag value draws braille"
         );
-        let notice = app.live_notice().expect("the frame carries one line");
-        assert!(notice.contains("retired"), "names the removal: {notice}");
+        let entry = app
+            .event_log
+            .front()
+            .expect("the events log carries one line");
+        assert_eq!(entry.level, routwatch::app::LogLevel::Warn);
+        assert!(
+            entry.msg.contains("retired"),
+            "names the removal: {}",
+            entry.msg
+        );
+        assert!(
+            app.live_notice().is_none(),
+            "the status bar keeps the key hints: {:?}",
+            app.live_notice()
+        );
     }
 
     #[test]
