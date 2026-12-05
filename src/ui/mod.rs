@@ -1903,6 +1903,41 @@ mod tests {
     }
 
     #[test]
+    fn a_short_dashboard_keeps_sinr_before_rsrq() {
+        let mut app = fixture_app();
+        app.tab = Tab::Dashboard;
+        // The rows of the box whose top border carries `title`, borders included.
+        let boxed = |text: &str, title: &str| -> String {
+            let lines: Vec<&str> = text.lines().collect();
+            let start = lines
+                .iter()
+                .position(|l| l.contains(&format!("┌ {title}")))
+                .unwrap_or_else(|| panic!("{title} is drawn:\n{text}"));
+            let end = lines[start..]
+                .iter()
+                .position(|l| l.starts_with('└'))
+                .map(|i| start + i)
+                .unwrap_or(lines.len() - 1);
+            lines[start..=end].join("\n")
+        };
+        let text = render_to_string(&app, 80, 25);
+        for title in ["RADIO", "SIGNAL MAP"] {
+            let panel = boxed(&text, title);
+            assert!(panel.contains("SINR"), "{title} keeps SINR:\n{panel}");
+            assert!(
+                !panel.contains("RSRQ"),
+                "{title} drops RSRQ first:\n{panel}"
+            );
+        }
+        let text = render_to_string(&app, 80, 24);
+        let radio = boxed(&text, "RADIO");
+        assert!(
+            radio.contains("SINR"),
+            "RADIO keeps SINR at 80x24:\n{radio}"
+        );
+    }
+
+    #[test]
     fn a_short_dashboard_drops_the_instrument_band() {
         let mut app = fixture_app();
         let mut snap = crate::model::Snapshot::default();
