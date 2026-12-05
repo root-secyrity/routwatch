@@ -643,6 +643,21 @@ pub fn load(path: &Path) -> Usage {
     }
 }
 
+/// A ledger named on the command line for review. Unlike `load`, a missing,
+/// malformed or other-version file is an error: the reader asked for this file,
+/// and an empty ledger in its place would read as a month with no traffic.
+pub fn load_fixture(path: &Path) -> Result<Usage, String> {
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    let u: Usage = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if u.version != VERSION {
+        return Err(format!(
+            "usage file is version {}, this build reads {VERSION}",
+            u.version
+        ));
+    }
+    Ok(u)
+}
+
 /// Write via a sibling temp file and a rename, with 0600 on the file and 0700
 /// on the directory. A half-written ledger is worse than a stale one.
 pub fn save(path: &Path, u: &Usage) -> io::Result<()> {
@@ -1055,6 +1070,30 @@ mod tests {
         let path = dir.join("usage.json");
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load(&path), Usage::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_usage_fixture_is_read_strictly() {
+        let good = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/sample-usage.json"
+        ));
+        let u = load_fixture(good).expect("the shipped fixture loads");
+        assert_eq!(u.version, VERSION);
+        assert!(!u.days.is_empty(), "the fixture carries days");
+
+        let dir = std::env::temp_dir().join(format!("routwatch-usage-fx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, b"not json").unwrap();
+        assert!(load_fixture(&bad).is_err(), "a parse error is reported");
+        let foreign = dir.join("foreign.json");
+        std::fs::write(&foreign, br#"{"version":999,"days":[]}"#).unwrap();
+        let err = load_fixture(&foreign).unwrap_err();
+        assert!(err.contains("version 999"), "{err}");
+        assert!(load_fixture(&dir.join("missing.json")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
