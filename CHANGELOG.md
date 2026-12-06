@@ -4,6 +4,25 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.11.2
+
+**Wired hosts on the Clients tab, a PATH panel on the Network tab, and an Arch package named routwatch**
+
+- **Wired hosts are listed**: the Clients tab reads `lan/HostInfo` beside the Wi-Fi list and
+  shows the active Ethernet hosts in a `WIRED · N` panel under `WI-FI · N`, which still draws
+  when the Wi-Fi list is refused. A refused read marks the list unsupported; a transient error
+  keeps the last list. `snapshot --json` gains `wired_hosts`, and `--redact`, `share` and the
+  report hide wired names, IPs and MACs. The Dashboard, `status --json` and `--waybar` keep the
+  Wi-Fi count.
+- **The Network tab draws the path**: a PATH panel (clients, CPE, serving cell, operator,
+  internet) sits under the live test panel, now titled `TEST · this host`, and the speed history
+  moves above it. The LINK row counts each host once by MAC across both lists. With saved speed
+  runs, the history shows fewer of them when PATH needs the rows.
+- **The Arch package is `routwatch`**: the release asset is built from `PKGBUILD.release` and
+  conflicts with `routwatch-git`, so `pacman -U` offers to remove an installed `routwatch-git`.
+  A VCS build keeps its `.rNNN.hash` version, and the release recipe fetches its crates before
+  the frozen build.
+
 ## 0.11.1
 
 **Clearer readings, tall tabs that end on their content, and help that opens where you are**
