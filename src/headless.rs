@@ -81,15 +81,17 @@ pub fn step<T>(
     value
 }
 
-/// A read the firmware does not implement is not a broken scan: it is a
-/// capability this model lacks. Record it so the panel can name the gap instead
-/// of showing a zero it never measured.
-fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
-    let refused = matches!(
+/// Whether the firmware refused this read outright rather than failing transiently.
+fn is_endpoint_refusal(e: &ApiError) -> bool {
+    matches!(
         e,
         ApiError::Unsupported(_) | ApiError::Denied(_) | ApiError::Http(404)
-    );
-    if refused && !seen.iter().any(|s| s == id) {
+    )
+}
+
+/// Record a missing capability so the panel names the gap instead of an unmeasured zero.
+fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
+    if is_endpoint_refusal(e) && !seen.iter().any(|s| s == id) {
         seen.push(id.to_string());
     }
 }
@@ -280,16 +282,18 @@ pub fn collect_tier(
             snap.clients = clients;
             // The cable hosts, read after the Wi-Fi list so the refusal order
             // in `unsupported` matches the one-shot collect.
-            snap.wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+            match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "wired");
-                    Some(parse::parse_wired_hosts(&node))
+                    snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
                 }
-                Err(e) => {
+                Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "wired", &e);
-                    None
+                    snap.wired_hosts = None;
                 }
-            };
+                // A failed read cannot replace a measured list with an unknown one.
+                Err(_) => {}
+            }
         }
         Tier::Static => {
             snap.plmn = parse::parse_plmn(&step(trace, Phase::Plmn, || c.get("net/current-plmn"))?);
@@ -1095,6 +1099,14 @@ mod doctor_tests {
         note_unsupported(&mut seen, "clients", &ApiError::Http(404));
         note_unsupported(&mut seen, "clients", &ApiError::Http(404));
         note_unsupported(&mut seen, "clients", &ApiError::Network("reset".into()));
+        for error in [
+            ApiError::Invalid(125002),
+            ApiError::Busy(100004),
+            ApiError::Parse("malformed".into()),
+            ApiError::Http(500),
+        ] {
+            note_unsupported(&mut seen, "wired", &error);
+        }
         assert_eq!(seen, vec!["clients".to_string()], "duplicates or noise");
     }
 
