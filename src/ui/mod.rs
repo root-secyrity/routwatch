@@ -2184,6 +2184,12 @@ mod tests {
         for cell in ["nas-box", "desk-pc", "1000 Mb/s", "static", "DHCP"] {
             assert!(below.contains(cell), "{cell}:\n{text}");
         }
+        // At 80 columns every column stays whole.
+        let text = render_to_string(&app, 80, 24);
+        let below = &text[text.find("WIRED · 2").unwrap_or_else(|| panic!("{text}"))..];
+        for cell in ["source", "static", "DHCP"] {
+            assert!(below.contains(cell), "{cell} cut at 80x24:\n{text}");
+        }
     }
 
     #[test]

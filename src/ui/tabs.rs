@@ -3551,21 +3551,23 @@ fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
 }
 
 /// The LINK `lan` value: the router address and who is behind it. `room` is
-/// the value column; the short form is picked by measuring the long one.
+/// the value column; the first form that fits is drawn, and the address alone
+/// when none does, so a count is never cut mid-word.
 fn lan_summary(s: &Snapshot, room: usize) -> String {
-    match host_counts(s) {
-        (Some(n), Some(w)) => {
-            let full = format!("{} · {} clients · {w} wired", s.router, n + w);
-            if width_of(&full) <= room {
-                full
-            } else {
-                format!("{} · {} · {w} wired", s.router, n + w)
-            }
-        }
-        (Some(n), None) => format!("{} · {n} wi-fi", s.router),
-        (None, Some(w)) => format!("{} · {w} wired", s.router),
-        (None, None) => s.router.clone(),
-    }
+    let r = &s.router;
+    let forms = match host_counts(s) {
+        (Some(n), Some(w)) => vec![
+            format!("{r} · {} clients · {w} wired", n + w),
+            format!("{r} · {} · {w} wired", n + w),
+        ],
+        (Some(n), None) => vec![format!("{r} · {n} wi-fi")],
+        (None, Some(w)) => vec![format!("{r} · {w} wired")],
+        (None, None) => vec![],
+    };
+    forms
+        .into_iter()
+        .find(|f| width_of(f) <= room)
+        .unwrap_or_else(|| r.clone())
 }
 
 /// How the PATH panel draws, picked by the rows `path_budget` grants and by
@@ -4360,16 +4362,17 @@ fn wired_panel(snap: &Snapshot, t: &Theme) -> Option<(String, Vec<Line<'static>>
         }
         return None;
     };
-    // The same columns as the Wi-Fi table up to the MAC, so the two read as one
-    // list split by medium.
+    // The Wi-Fi header's columns up to the MAC, so the two read as one list
+    // split by medium. No row is selectable, so no row carries a marker, and
+    // the rest fits an 80-column terminal.
     let mut lines = vec![Line::from(Span::styled(
         format!(
             "{} {} {} {} {}",
             pad("name", 26),
             pad("ip", 15),
             pad("mac", 18),
-            pad("link", 10),
-            "address"
+            pad("link", 9),
+            "source"
         ),
         Style::default().fg(t.dim),
     ))];
@@ -4387,11 +4390,11 @@ fn wired_panel(snap: &Snapshot, t: &Theme) -> Option<(String, Vec<Line<'static>>
         };
         lines.push(Line::from(Span::styled(
             format!(
-                "  {} {} {} {} {}",
+                "{} {} {} {} {}",
                 pad(h.name.as_deref().unwrap_or("(unnamed)"), 26),
                 pad(h.ip.as_deref().unwrap_or("-"), 15),
                 pad(h.mac.as_deref().unwrap_or("-"), 18),
-                pad(&link, 10),
+                pad(&link, 9),
                 address
             ),
             Style::default().fg(t.fg),
@@ -6149,6 +6152,10 @@ mod tests {
         assert!(lan(&wide).contains("5 clients · 2 wired"), "{wide}");
         let narrow = draw_network(&a, 80, 24);
         assert!(lan(&narrow).contains("5 · 2 wired"), "{narrow}");
+        // Narrower still, the address stands alone rather than a cut count.
+        let row = lan(&draw_network(&a, 60, 20));
+        assert!(row.contains("lan       192.168.8.1 "), "{row}");
+        assert!(!row.contains("· "), "{row}");
         // An unread cable list leaves a Wi-Fi count, never a total.
         a.snap.as_mut().expect("fixture").wired_hosts = None;
         let row = lan(&draw_network(&a, 120, 36));
@@ -6156,8 +6163,6 @@ mod tests {
         assert!(!row.contains("clients"), "{row}");
     }
 
-    /// PATH lives on the idle remainder, the LINK surplus and history down to
-    /// one saved run, and nothing else.
     #[test]
     fn the_path_panel_takes_rows_from_history_only() {
         // Busy: 80x24 has body 21 and no room for the Lines row; 100x30 has 27.
