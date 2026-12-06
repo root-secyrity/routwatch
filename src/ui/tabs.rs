@@ -3519,7 +3519,7 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let (boxes_fit, lines_fit) = match &app.snap {
         Some(s) => (
             inner >= PATH_BOXES_W,
-            width_of(&path_lines(s, t)[0].to_string()) <= inner,
+            width_of(&path_lines(s, t, inner)[0].to_string()) <= inner,
         ),
         // No snapshot, no hops to draw: neither width verdict holds.
         None => (false, false),
@@ -3723,7 +3723,7 @@ fn path_cell_style(s: &Snapshot, t: &Theme) -> Style {
 
 /// The two rows of the Lines form; the first is also the width probe that
 /// decides whether Lines fits.
-fn path_lines(s: &Snapshot, t: &Theme) -> [Line<'static>; 2] {
+fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
     let hops = path_hops(s, t);
     let plain = Style::default().fg(t.fg);
     let arrow = Style::default().fg(t.dim);
@@ -3752,7 +3752,14 @@ fn path_lines(s: &Snapshot, t: &Theme) -> [Line<'static>; 2] {
     ));
     [
         Line::from(chain),
-        Line::from(Span::styled(facts.join(" · "), Style::default().fg(t.dim))),
+        Line::from(Span::styled(
+            if room == 0 {
+                String::new()
+            } else {
+                truncate(&facts.join(" · "), room)
+            },
+            Style::default().fg(t.dim),
+        )),
     ]
 }
 
@@ -3805,7 +3812,7 @@ fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, form: PathForm, t: &Theme
     let room = area.width.saturating_sub(2) as usize;
     let lines: Vec<Line> = match form {
         PathForm::Line => vec![path_line(s, t, room)],
-        PathForm::Lines => path_lines(s, t).into(),
+        PathForm::Lines => path_lines(s, t, room).into(),
         PathForm::Boxes => {
             let plain = Style::default().fg(t.fg);
             let edge = Style::default().fg(t.dim);
@@ -6135,6 +6142,57 @@ mod tests {
             med(&narrow),
             med(&full)
         );
+    }
+
+    #[test]
+    fn the_path_facts_row_never_leaves_the_panel() {
+        let mut app = fixture_app();
+        let snap = app.snap.as_mut().expect("fixture");
+        snap.clients.clear();
+        snap.unsupported.push("clients".into());
+        snap.wired_hosts = None;
+        snap.plmn.name.clear();
+        snap.plmn.numeric.clear();
+        snap.signal.pci = None;
+        snap.signal.band = None;
+        snap.device.wan_ip = None;
+        snap.connection.net_type = "LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA".into();
+        snap.connection.endc = true;
+        let full = "RSRP -95 fair · LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA · ENDC on";
+        let snap = app.snap.as_ref().unwrap();
+        let wide = super::path_lines(snap, &app.theme, 200);
+        assert_eq!(wide[1].to_string(), full);
+        for room in [0, 1, 8, 20, 40, 58, 59, 200] {
+            let lines = super::path_lines(snap, &app.theme, room);
+            assert_eq!(lines[0], wide[0]);
+            let facts = lines[1].to_string();
+            assert!(super::width_of(&facts) <= room, "room {room}: {facts}");
+            if room > 0 && super::width_of(full) > room {
+                assert!(facts.ends_with('…'));
+            }
+        }
+        for width in [60, 61, 70, 80] {
+            let room = width as usize - 2;
+            let chain =
+                super::path_lines(app.snap.as_ref().unwrap(), &app.theme, room)[0].to_string();
+            assert!(super::width_of(&chain) <= room);
+            assert_eq!(path_budget(27, true, false, true).4, Some(PathForm::Lines));
+            let screen = draw_network(&app, width, 30);
+            let rows: Vec<_> = screen.lines().collect();
+            let y = rows
+                .iter()
+                .position(|row| row.contains("PATH"))
+                .expect("PATH panel");
+            assert!(rows[y + 1].contains(&chain), "{screen}");
+            let row = rows[y + 2];
+            assert!(row.starts_with('│') && row.ends_with('│'), "{row}");
+            let inside: String = row.chars().skip(1).take(room).collect();
+            assert_eq!(
+                inside.trim_end(),
+                super::truncate(full, room),
+                "{width}x30: {screen}"
+            );
+        }
     }
 
     #[test]
