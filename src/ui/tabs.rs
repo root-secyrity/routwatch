@@ -5,9 +5,12 @@
 
 use crate::align::{AlignView, Direction, ALIGN_WINDOW_SECS};
 use crate::app::{App, View};
+use crate::model::Snapshot;
 use crate::theme::Theme;
 use crate::ui::active_text_colour;
-use crate::ui::widgets::{bar, bitrate, bps, bytes, dur, kv, opt_f, opt_s, pad, title_style};
+use crate::ui::widgets::{
+    bar, bitrate, bps, bytes, dur, kv, opt_f, opt_s, pad, title_style, width_of,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -3470,7 +3473,7 @@ pub(crate) fn split(height: u16) -> (u16, u16, u16) {
     let hist = height.saturating_sub(15).clamp(0, 14);
     let mut link = 8;
     let ping = height.saturating_sub(hist + link).clamp(7, 11);
-    // Surplus past the ping panel's comfortable size goes to CELL | LINK, which
+    // Surplus past the test panel's comfortable size goes to CELL | LINK, which
     // simply gains blank lines inside its border.
     link += height.saturating_sub(hist + link + ping);
     (link, ping, hist)
@@ -3483,13 +3486,13 @@ pub(crate) fn visible_rows(height: u16) -> usize {
     (height.saturating_sub(2) as usize).min(crate::history::SHOWN)
 }
 
-/// PING · SPEED with nothing measured: its three hint lines and the borders.
+/// TEST · this host with nothing measured: its three hint lines and the borders.
 const NETWORK_PING_IDLE_H: u16 = 5;
 /// SPEED history with no saved run: its one hint line and the borders.
 const NETWORK_HIST_IDLE_H: u16 = 3;
 
 /// Whether this tab has measured anything yet. Every field that makes the
-/// PING · SPEED or the history panel draw more than its hints counts.
+/// TEST · this host or the history panel draw more than its hints counts.
 fn network_idle(app: &App) -> bool {
     app.ping.is_none()
         && app.speed.is_none()
@@ -3502,7 +3505,7 @@ fn network_idle(app: &App) -> bool {
 pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     if area.height < 18 {
-        // Cramped terminal: the ping panel alone, no saved runs.
+        // Cramped terminal: the test panel alone, no saved runs.
         let panel_rows = if area.height >= 12 { 7 } else { 5 };
         let [top, ping_area] =
             Layout::vertical([Constraint::Min(4), Constraint::Length(panel_rows)]).areas(area);
@@ -3512,24 +3515,366 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
         draw_cell_link(f, top, app, t);
         return;
     }
-    let (link_h, ping_h, hist_h) = split(area.height);
-    // An idle tab holds hints, and a hint does not grow with the terminal: the
-    // rows past the content stay unpainted instead of widening CELL | LINK.
-    let (link_h, ping_h, hist_h) = if network_idle(app) {
-        (link_h.min(8), NETWORK_PING_IDLE_H, NETWORK_HIST_IDLE_H)
-    } else {
-        (link_h, ping_h, hist_h)
+    let inner = area.width.saturating_sub(2) as usize;
+    let (boxes_fit, lines_fit) = match &app.snap {
+        Some(s) => (
+            inner >= PATH_BOXES_W,
+            width_of(&path_lines(s, t, inner)[0].to_string()) <= inner,
+        ),
+        // No snapshot, no hops to draw: neither width verdict holds.
+        None => (false, false),
     };
-    let [top, ping_area, hist_area, _] = Layout::vertical([
+    let (link_h, ping_h, hist_h, path_h, form) =
+        path_budget(area.height, network_idle(app), boxes_fit, lines_fit);
+    let [top, hist_area, ping_area, path_area, _] = Layout::vertical([
         Constraint::Length(link_h),
-        Constraint::Length(ping_h),
         Constraint::Length(hist_h),
+        Constraint::Length(ping_h),
+        Constraint::Length(path_h),
         Constraint::Min(0),
     ])
     .areas(area);
     ping_speed_panel(f, ping_area, app);
     speed_history_panel(f, hist_area, app);
     draw_cell_link(f, top, app, t);
+    if let (Some(form), Some(s)) = (form, &app.snap) {
+        path_panel(f, path_area, s, form, t);
+    }
+}
+
+/// Wi-Fi hosts when `wlan/host-list` was read, wired hosts when `lan/HostInfo`
+/// was. `None` is a list the firmware refused or never sent, so a caller
+/// leaves it out instead of counting it as zero.
+fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
+    let wifi = (!s.unsupported.iter().any(|id| id == "clients")).then_some(s.clients.len());
+    (wifi, s.wired_hosts.as_ref().map(Vec::len))
+}
+
+/// Known MACs identify hosts across both documents; unidentified rows remain distinct.
+fn host_total(s: &Snapshot) -> usize {
+    let mut known = std::collections::HashSet::new();
+    let mut unidentified = 0;
+    for mac in s
+        .clients
+        .iter()
+        .map(|c| c.mac.as_deref())
+        .chain(s.wired_hosts.iter().flatten().map(|h| h.mac.as_deref()))
+    {
+        if let Some(mac) = mac.map(str::trim).filter(|mac| !mac.is_empty()) {
+            known.insert(mac.to_ascii_lowercase());
+        } else {
+            unidentified += 1;
+        }
+    }
+    known.len() + unidentified
+}
+
+/// The LINK `lan` value: the router address and who is behind it. `room` is
+/// the value column; the first form that fits is drawn, and the address alone
+/// when none does, so a count is never cut mid-word.
+fn lan_summary(s: &Snapshot, room: usize) -> String {
+    let r = &s.router;
+    let forms = match host_counts(s) {
+        (Some(_), Some(w)) => vec![
+            format!("{r} · {} hosts · {w} wired", host_total(s)),
+            format!("{r} · {} · {w} wired", host_total(s)),
+        ],
+        (Some(n), None) => vec![format!("{r} · {n} wi-fi")],
+        (None, Some(w)) => vec![format!("{r} · {w} wired")],
+        (None, None) => vec![],
+    };
+    forms
+        .into_iter()
+        .find(|f| width_of(f) <= room)
+        .unwrap_or_else(|| r.clone())
+}
+
+/// How the PATH panel draws, picked by the rows `path_budget` grants and by
+/// the measured width, never by a hand count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathForm {
+    /// Five boxes joined by arrows: 6 rows, `PATH_BOXES_W` columns.
+    Boxes,
+    /// The chain on one row and the link facts under it: 4 rows.
+    Lines,
+    /// The chain alone, cut with an ellipsis: 3 rows.
+    Line,
+}
+
+impl PathForm {
+    /// Rows the form needs, borders included.
+    fn rows(self) -> u16 {
+        match self {
+            PathForm::Boxes => 6,
+            PathForm::Lines => 4,
+            PathForm::Line => 3,
+        }
+    }
+}
+
+const PATH_ARROW: &str = " ─▶ ";
+/// Columns inside one box of the Boxes form.
+const PATH_BOX_INNER: usize = 14;
+/// Five boxes of `PATH_BOX_INNER` plus their borders, joined by four arrows.
+const PATH_BOXES_W: usize = 5 * (PATH_BOX_INNER + 2) + 4 * 4;
+
+/// Row budget of the Network tab with the PATH panel: `(link, ping, hist,
+/// path, form)`. PATH takes rows from three sources and no other: the
+/// unpainted remainder of an idle tab, the LINK surplus above 8 rows, then the
+/// history panel down to 3 rows (one saved run). CELL | LINK's 8 rows and the
+/// test panel are never touched, and a busy tab never takes Boxes from history.
+pub(crate) fn path_budget(
+    body: u16,
+    idle: bool,
+    boxes_fit: bool,
+    lines_fit: bool,
+) -> (u16, u16, u16, u16, Option<PathForm>) {
+    let (link, ping, hist) = split(body);
+    let pick = |boxes: bool, lines: bool, room: u16| {
+        if boxes && room >= PathForm::Boxes.rows() {
+            Some(PathForm::Boxes)
+        } else if lines && room >= PathForm::Lines.rows() {
+            Some(PathForm::Lines)
+        } else if room >= PathForm::Line.rows() {
+            Some(PathForm::Line)
+        } else {
+            None
+        }
+    };
+    if idle {
+        // An idle tab holds hints, and a hint does not grow with the terminal:
+        // the rows past the content stay unpainted instead of widening CELL | LINK.
+        let (link, ping, hist) = (link.min(8), NETWORK_PING_IDLE_H, NETWORK_HIST_IDLE_H);
+        let remainder = body.saturating_sub(link + ping + hist);
+        return match pick(boxes_fit, lines_fit, remainder) {
+            Some(form) => (link, ping, hist, form.rows(), Some(form)),
+            None => (link, ping, hist, 0, None),
+        };
+    }
+    let surplus = link.saturating_sub(8);
+    let spare = hist.saturating_sub(3);
+    // Boxes only from the surplus: history keeps its rows for that form.
+    let form = if boxes_fit && surplus >= PathForm::Boxes.rows() {
+        Some(PathForm::Boxes)
+    } else {
+        pick(false, lines_fit, surplus + spare)
+    };
+    match form {
+        Some(form) => {
+            let rows = form.rows();
+            let from_link = rows.min(surplus);
+            (
+                link - from_link,
+                ping,
+                hist - (rows - from_link),
+                rows,
+                Some(form),
+            )
+        }
+        None => (link, ping, hist, 0, None),
+    }
+}
+
+/// The five hops as (top label, second label); the cell hop is index
+/// `PATH_CELL`. An unknown part is dropped, never printed as a dash.
+fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
+    let lan = match host_counts(s) {
+        (Some(_), Some(w)) => (format!("{} hosts", host_total(s)), format!("{w} wired")),
+        (Some(n), None) => (format!("{n} wi-fi"), String::new()),
+        (None, Some(w)) => (format!("{w} wired"), String::new()),
+        (None, None) => ("hosts".to_string(), String::new()),
+    };
+    let sig = &s.signal;
+    let cell = [
+        sig.pci.map(|p| format!("PCI {p}")),
+        sig.band
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .map(band_label),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let cell = if cell.is_empty() { "cell".into() } else { cell };
+    let rsrp = sig
+        .rsrp_dbm
+        .map(|v| format!("RSRP {v:.0} {}", t.rsrp_quality(v)))
+        .unwrap_or_default();
+    let operator = if s.plmn.name.is_empty() {
+        "operator".to_string()
+    } else {
+        s.plmn.name.clone()
+    };
+    [
+        lan,
+        ("CPE".to_string(), s.router.clone()),
+        (cell, rsrp),
+        (operator, s.plmn.numeric.clone()),
+        (
+            "internet".to_string(),
+            s.device.wan_ip.clone().unwrap_or_default(),
+        ),
+    ]
+}
+
+/// Index of the cell hop in `path_hops`.
+const PATH_CELL: usize = 2;
+
+/// A band as the firmware sends it (`3` or `B3`), printed the one way.
+fn band_label(b: &str) -> String {
+    if b.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("B{b}")
+    } else {
+        b.to_string()
+    }
+}
+
+/// The cell hop takes the signal verdict colour every other panel paints;
+/// without a reading it stays in the plain foreground.
+fn path_cell_style(s: &Snapshot, t: &Theme) -> Style {
+    let sig = &s.signal;
+    match crate::theme::worst_step(sig.rsrp_dbm, sig.rsrq_db, sig.sinr_db) {
+        Some(step) => Style::default().fg(t.step_color(step)),
+        None => Style::default().fg(t.fg),
+    }
+}
+
+/// The two rows of the Lines form; the first is also the width probe that
+/// decides whether Lines fits.
+fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
+    let hops = path_hops(s, t);
+    let plain = Style::default().fg(t.fg);
+    let arrow = Style::default().fg(t.dim);
+    let mut chain: Vec<Span> = Vec::new();
+    for (i, (top, second)) in hops.iter().enumerate() {
+        if i > 0 {
+            chain.push(Span::styled(PATH_ARROW, arrow));
+        }
+        let (text, style) = match i {
+            // The wired count belongs to the facts row below.
+            0 => (top.clone(), plain),
+            PATH_CELL => (top.replace(" · ", " "), path_cell_style(s, t)),
+            _ if second.is_empty() => (top.clone(), plain),
+            _ => (format!("{top} {second}"), plain),
+        };
+        chain.push(Span::styled(text, style));
+    }
+    let mut facts: Vec<String> = [&hops[0].1, &hops[PATH_CELL].1, &s.connection.net_type]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .collect();
+    facts.push(format!(
+        "ENDC {}",
+        if s.connection.endc { "on" } else { "off" }
+    ));
+    [
+        Line::from(chain),
+        Line::from(Span::styled(
+            if room == 0 {
+                String::new()
+            } else {
+                truncate(&facts.join(" · "), room)
+            },
+            Style::default().fg(t.dim),
+        )),
+    ]
+}
+
+/// The one-row chain: the shortest label of every hop, cut to `room`.
+fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
+    let hops = path_hops(s, t);
+    let lan = match host_counts(s) {
+        (Some(_), Some(w)) => format!("{} · {w} wired", host_total(s)),
+        _ => hops[0].0.clone(),
+    };
+    let mut cell = hops[PATH_CELL].0.replace(" · ", " ");
+    if let Some(v) = s.signal.rsrp_dbm {
+        cell = format!("{cell} {v:.0}");
+    }
+    let last = s.device.wan_ip.clone().unwrap_or_else(|| "internet".into());
+    let parts = [lan, "CPE".to_string(), cell, hops[3].0.clone(), last];
+    let plain = Style::default().fg(t.fg);
+    let arrow = Style::default().fg(t.dim);
+    let mut spans: Vec<Span> = Vec::new();
+    let mut used = 0usize;
+    for (i, part) in parts.into_iter().enumerate() {
+        let style = if i == PATH_CELL {
+            path_cell_style(s, t)
+        } else {
+            plain
+        };
+        let mut pieces = vec![(part, style)];
+        if i > 0 {
+            pieces.insert(0, (PATH_ARROW.to_string(), arrow));
+        }
+        for (text, style) in pieces {
+            let w = width_of(&text);
+            if used + w > room {
+                let left = room.saturating_sub(used);
+                if left > 0 {
+                    spans.push(Span::styled(truncate(&text, left), style));
+                }
+                return Line::from(spans);
+            }
+            used += w;
+            spans.push(Span::styled(text, style));
+        }
+    }
+    Line::from(spans)
+}
+
+/// Clients, CPE, cell, operator, internet: the router-side chain, drawn from
+/// the snapshot the other panels already read. No hop is measured here.
+fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, form: PathForm, t: &Theme) {
+    let room = area.width.saturating_sub(2) as usize;
+    let lines: Vec<Line> = match form {
+        PathForm::Line => vec![path_line(s, t, room)],
+        PathForm::Lines => path_lines(s, t, room).into(),
+        PathForm::Boxes => {
+            let plain = Style::default().fg(t.fg);
+            let edge = Style::default().fg(t.dim);
+            let bar = "─".repeat(PATH_BOX_INNER);
+            let mut rows: [Vec<Span>; 4] = Default::default();
+            for (i, (top, second)) in path_hops(s, t).iter().enumerate() {
+                let label = if i == PATH_CELL {
+                    path_cell_style(s, t)
+                } else {
+                    plain
+                };
+                // The arrow sits on the first label row; the other rows carry
+                // the same width in blanks so the boxes line up.
+                let (gap, join) = if i > 0 {
+                    ("    ", PATH_ARROW)
+                } else {
+                    ("", "")
+                };
+                rows[0].push(Span::styled(format!("{gap}┌{bar}┐"), edge));
+                rows[1].push(Span::styled(format!("{join}│"), edge));
+                rows[1].push(Span::styled(box_label(top), label));
+                rows[1].push(Span::styled("│", edge));
+                rows[2].push(Span::styled(format!("{gap}│"), edge));
+                rows[2].push(Span::styled(box_label(second), label));
+                rows[2].push(Span::styled("│", edge));
+                rows[3].push(Span::styled(format!("{gap}└{bar}┘"), edge));
+            }
+            rows.into_iter().map(Line::from).collect()
+        }
+    };
+    f.render_widget(Paragraph::new(lines).block(panel("PATH".into(), t)), area);
+}
+
+/// One box label: centred in `PATH_BOX_INNER`, cut with an ellipsis.
+fn box_label(text: &str) -> String {
+    let text = truncate(text, PATH_BOX_INNER);
+    let w = width_of(&text);
+    let left = (PATH_BOX_INNER - w) / 2;
+    format!(
+        "{}{text}{}",
+        " ".repeat(left),
+        " ".repeat(PATH_BOX_INNER - w - left)
+    )
 }
 
 /// CELL and LINK, one block of radio facts and one of the link facts.
@@ -3614,7 +3959,8 @@ fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) 
         ),
         kv(
             "lan",
-            format!("{} · {} clients", s.router, s.clients.len()),
+            // The value column: the panel's inner width minus the kv label.
+            lan_summary(s, right.width.saturating_sub(2 + 10) as usize),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -3798,7 +4144,7 @@ fn ping_speed_panel(f: &mut Frame, area: Rect, app: &App) {
         .map(|(_, line)| line)
         .collect();
     f.render_widget(
-        Paragraph::new(shown).block(panel("PING · SPEED".into(), t)),
+        Paragraph::new(shown).block(panel("TEST · this host".into(), t)),
         area,
     );
 }
@@ -3881,17 +4227,37 @@ pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
         collecting(f, area, "CLIENTS", t);
         return;
     };
+    let wired = wired_panel(snap, t);
+    let wired_need = wired.as_ref().map_or(0, |(_, l)| l.len() as u16 + 2);
+    // Drawn under the Wi-Fi panel, starting at `top` rows into the tab.
+    let draw_wired = |f: &mut Frame, top: u16, rows: u16| {
+        if let Some((title, lines)) = wired {
+            let rows = rows.min(area.height.saturating_sub(top));
+            let rect = Rect {
+                y: area.y + top,
+                height: rows,
+                ..area
+            };
+            f.render_widget(Paragraph::new(lines).block(panel(title, t)), rect);
+        }
+    };
     // A firmware without `wlan/host-list` is not a network with no devices. Say
-    // which one it is instead of drawing an empty table under a "0" title.
+    // which one it is instead of drawing an empty table under a "0" title. The
+    // cable list is a separate read, so it still draws.
     if snap.unsupported.iter().any(|id| id == "clients") {
+        let wifi_h = 3.min(area.height);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "not exposed by this firmware",
                 Style::default().fg(t.warn),
             )))
-            .block(panel("CLIENTS · not exposed".into(), t)),
-            area,
+            .block(panel("WI-FI · not exposed".into(), t)),
+            Rect {
+                height: wifi_h,
+                ..area
+            },
         );
+        draw_wired(f, wifi_h, wired_need);
         return;
     }
     let clients = app.sorted_clients();
@@ -3974,8 +4340,18 @@ pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(t.warn),
         )));
     }
+    // The WIRED panel takes what the Wi-Fi rows leave, and at most half the tab
+    // when both do not fit: the Wi-Fi table, its selection and the sort key
+    // keep the larger share.
+    let wifi_base = lines.len() as u16 + 4;
+    let wired_h = if wifi_base + wired_need <= area.height {
+        wired_need
+    } else {
+        wired_need.min((area.height / 2).max(area.height.saturating_sub(wifi_base)))
+    };
+    let wifi_room = area.height - wired_h;
     // The sort key is always visible; the inspector yields to it on a short pane.
-    let room = area.height.saturating_sub(2) as usize;
+    let room = wifi_room.saturating_sub(2) as usize;
     if lines.len() + inspector.len() + 2 <= room {
         lines.extend(inspector);
     }
@@ -3985,15 +4361,78 @@ pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(t.dim),
     )));
     // The panel ends on its content; a short pane cuts the table, never the box.
-    let used = (lines.len() as u16).saturating_add(2).min(area.height);
-    let area = Rect {
-        height: used,
-        ..area
-    };
+    let used = (lines.len() as u16).saturating_add(2).min(wifi_room);
     f.render_widget(
-        Paragraph::new(lines).block(panel(format!("CLIENTS · {}", clients.len()), t)),
-        area,
+        Paragraph::new(lines).block(panel(format!("WI-FI · {}", clients.len()), t)),
+        Rect {
+            height: used,
+            ..area
+        },
     );
+    draw_wired(f, used, wired_h);
+}
+
+/// The WIRED panel's title and rows. `None` when there is nothing to say: the
+/// cable list was never read and the firmware did not refuse it either (an
+/// older recording, a fixture without the key).
+fn wired_panel(snap: &Snapshot, t: &Theme) -> Option<(String, Vec<Line<'static>>)> {
+    let Some(hosts) = &snap.wired_hosts else {
+        if snap.unsupported.iter().any(|id| id == "wired") {
+            return Some((
+                "WIRED · not exposed".into(),
+                vec![Line::from(Span::styled(
+                    "not exposed by this firmware",
+                    Style::default().fg(t.warn),
+                ))],
+            ));
+        }
+        return None;
+    };
+    // The Wi-Fi header's columns up to the MAC, so the two read as one list
+    // split by medium. No row is selectable, so no row carries a marker, and
+    // the rest fits an 80-column terminal.
+    let mut lines = vec![Line::from(Span::styled(
+        format!(
+            "{} {} {} {} {}",
+            pad("name", 26),
+            pad("ip", 15),
+            pad("mac", 18),
+            pad("link", 9),
+            "source"
+        ),
+        Style::default().fg(t.dim),
+    ))];
+    for h in hosts {
+        let link = h
+            .speed_mbps
+            .map(|m| format!("{m} Mb/s"))
+            .unwrap_or_default();
+        // One rule for the firmware's AddressSource: STATIC reads as a word,
+        // DHCP stays an acronym, and anything else is not guessed at.
+        let address = match h.address_source.as_deref() {
+            Some("STATIC") => "static",
+            Some("DHCP") => "DHCP",
+            _ => "",
+        };
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{} {} {} {} {}",
+                pad(h.name.as_deref().unwrap_or("(unnamed)"), 26),
+                pad(h.ip.as_deref().unwrap_or("-"), 15),
+                pad(h.mac.as_deref().unwrap_or("-"), 18),
+                pad(&link, 9),
+                address
+            ),
+            Style::default().fg(t.fg),
+        )));
+    }
+    if hosts.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no wired hosts reported",
+            Style::default().fg(t.dim),
+        )));
+    }
+    Some((format!("WIRED · {}", hosts.len()), lines))
 }
 
 // --------------------------------------------------------------------- sms
@@ -5375,8 +5814,9 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span, split,
-        throughput_panel, visible_rows, wrap_to_cells, AlignRow, GAUGE_SPAN,
+        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
+        path_budget, split, throughput_panel, visible_rows, wrap_to_cells, AlignRow, PathForm,
+        GAUGE_SPAN,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -5659,7 +6099,7 @@ mod tests {
                 "the three panels fill the body at {h}"
             );
             assert!(link >= 8, "CELL | LINK needs six content lines at {h}");
-            assert!(ping >= 7, "the ping panel keeps its minimum at {h}");
+            assert!(ping >= 7, "the test panel keeps its minimum at {h}");
             assert!(hist <= 14, "history never takes more than its cap at {h}");
             let rows = visible_rows(hist);
             assert!(rows >= last_hist_rows, "growth must not hide a row: {h}");
@@ -5683,27 +6123,28 @@ mod tests {
     #[test]
     fn the_speed_title_counts_the_rows_that_are_drawn() {
         let mut a = app_with_history(10);
-        // 80x24: header 2 + body 21 + footer 1, so four saved rows fit.
+        // 80x24: header 2 + body 21 + footer 1. PATH takes the one-line form
+        // from history, which keeps one saved row.
         let screen = draw_network(&a, 80, 24);
         assert!(
-            screen.contains("4 of 10"),
-            "the title must not claim ten drawn rows"
+            screen.contains("1 of 10"),
+            "the title must not claim ten drawn rows:\n{screen}"
         );
         let screen = draw_network(&a, 100, 30);
-        assert!(screen.contains("10 of 10"), "{screen}");
+        assert!(screen.contains("6 of 10"), "{screen}");
         a.history.truncate(3);
         let screen = draw_network(&a, 100, 30);
         assert!(screen.contains("3 of 10"));
     }
 
-    /// Four rows on screen must not carry the median of ten: the number is
-    /// checkable against the lines below it, or it is noise.
+    /// The rows on screen carry their own median, not the median of ten: the
+    /// number is checkable against the lines below it, or it is noise.
     #[test]
     fn the_median_covers_only_the_rows_on_screen() {
         let a = app_with_history(10);
         let full = draw_network(&a, 100, 30);
         let narrow = draw_network(&a, 80, 24);
-        assert!(narrow.contains("4 of 10"));
+        assert!(narrow.contains("1 of 10"), "{narrow}");
         let med = |screen: &str| -> f64 {
             let at = screen.find("med ").expect("a median") + 4;
             screen[at..]
@@ -5713,12 +6154,340 @@ mod tests {
                 .parse()
                 .expect("a float")
         };
-        let first_four = a.history[..4].iter().map(|e| e.download_bps).sum::<f64>() / 4.0;
+        let first = a.history[0].download_bps;
         assert!(
-            (med(&narrow) - first_four / 1e6).abs() < 0.2,
-            "narrow median {} must be the four drawn rows, not {}",
+            (med(&narrow) - first / 1e6).abs() < 0.2,
+            "narrow median {} must be the one drawn row, not {}",
             med(&narrow),
             med(&full)
+        );
+    }
+
+    #[test]
+    fn the_path_facts_row_never_leaves_the_panel() {
+        let mut app = fixture_app();
+        let snap = app.snap.as_mut().expect("fixture");
+        snap.clients.clear();
+        snap.unsupported.push("clients".into());
+        snap.wired_hosts = None;
+        snap.plmn.name.clear();
+        snap.plmn.numeric.clear();
+        snap.signal.pci = None;
+        snap.signal.band = None;
+        snap.device.wan_ip = None;
+        snap.connection.net_type = "LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA".into();
+        snap.connection.endc = true;
+        let full = "RSRP -95 fair · LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA · ENDC on";
+        let snap = app.snap.as_ref().unwrap();
+        let wide = super::path_lines(snap, &app.theme, 200);
+        assert_eq!(wide[1].to_string(), full);
+        for room in [0, 1, 8, 20, 40, 58, 59, 200] {
+            let lines = super::path_lines(snap, &app.theme, room);
+            assert_eq!(lines[0], wide[0]);
+            let facts = lines[1].to_string();
+            assert!(super::width_of(&facts) <= room, "room {room}: {facts}");
+            if room > 0 && super::width_of(full) > room {
+                assert!(facts.ends_with('…'));
+            }
+        }
+        for width in [60, 61, 70, 80] {
+            let room = width as usize - 2;
+            let chain =
+                super::path_lines(app.snap.as_ref().unwrap(), &app.theme, room)[0].to_string();
+            assert!(super::width_of(&chain) <= room);
+            assert_eq!(path_budget(27, true, false, true).4, Some(PathForm::Lines));
+            let screen = draw_network(&app, width, 30);
+            let rows: Vec<_> = screen.lines().collect();
+            let y = rows
+                .iter()
+                .position(|row| row.contains("PATH"))
+                .expect("PATH panel");
+            assert!(rows[y + 1].contains(&chain), "{screen}");
+            let row = rows[y + 2];
+            assert!(row.starts_with('│') && row.ends_with('│'), "{row}");
+            let inside: String = row.chars().skip(1).take(room).collect();
+            assert_eq!(
+                inside.trim_end(),
+                super::truncate(full, room),
+                "{width}x30: {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn unique_mac_host_totals() {
+        for (wifi, wired, expected) in [
+            (
+                vec![Some("02:ab:00:00:00:01")],
+                vec![Some("02:ab:00:00:00:02")],
+                2,
+            ),
+            (
+                vec![Some("02:ab:00:00:00:01")],
+                vec![Some(" 02:AB:00:00:00:01 ")],
+                1,
+            ),
+            (
+                vec![Some("02:ab:00:00:00:01"), Some("02:AB:00:00:00:01")],
+                vec![],
+                1,
+            ),
+            (
+                vec![],
+                vec![Some("02:ab:00:00:00:01"), Some(" 02:AB:00:00:00:01")],
+                1,
+            ),
+            (
+                vec![None, Some(""), Some(" ")],
+                vec![None, Some(""), Some("  ")],
+                6,
+            ),
+            (vec![], vec![], 0),
+        ] {
+            let snap = crate::model::Snapshot {
+                clients: wifi
+                    .into_iter()
+                    .map(|mac| crate::model::Client {
+                        mac: mac.map(str::to_string),
+                        ..Default::default()
+                    })
+                    .collect(),
+                wired_hosts: Some(
+                    wired
+                        .into_iter()
+                        .map(|mac| crate::model::WiredHost {
+                            mac: mac.map(str::to_string),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            assert_eq!(super::host_total(&snap), expected);
+        }
+    }
+
+    /// Contract pin: wired rows do not alter the Wi-Fi-only output surfaces.
+    #[test]
+    fn network_hosts_do_not_change_wifi_outputs() {
+        let mut app = fixture_app();
+        app.tab = Tab::Dashboard;
+        let baseline = app.snap.as_ref().unwrap().clone();
+        let dashboard = draw_network(&app, 120, 36);
+        let status = crate::headless::status_json(&baseline);
+        let waybar =
+            serde_json::to_value(crate::headless::status_waybar(Some(&baseline), None)).unwrap();
+        assert_eq!(status["clients"], 3);
+        assert_eq!(status["clients_known"], true);
+        assert!(waybar["tooltip"].as_str().unwrap().contains("3 clients"));
+        for wired in [None, Some(vec![]), baseline.wired_hosts.clone()] {
+            app.snap.as_mut().unwrap().wired_hosts = wired;
+            let snap = app.snap.as_ref().unwrap();
+            assert_eq!(crate::headless::status_json(snap), status);
+            assert_eq!(
+                serde_json::to_value(crate::headless::status_waybar(Some(snap), None)).unwrap(),
+                waybar
+            );
+            assert_eq!(draw_network(&app, 120, 36), dashboard);
+        }
+    }
+
+    #[test]
+    fn a_host_in_both_lists_is_one_device_in_the_link_row() {
+        for (busy, width, height) in [(false, 100, 30), (true, 100, 30), (true, 80, 24)] {
+            let mut app = if busy {
+                app_with_history(10)
+            } else {
+                fixture_app()
+            };
+            let snap = app.snap.as_mut().unwrap();
+            snap.clients[0].mac = Some("02:ab:cd:ef:00:10".into());
+            snap.wired_hosts.as_mut().unwrap()[0].mac = Some(" 02:AB:CD:EF:00:10 ".into());
+            let wide = draw_network(&app, 120, 36);
+            let lan = wide.lines().find(|row| row.contains("lan ")).unwrap();
+            assert!(lan.contains("4 hosts · 2 wired"), "{wide}");
+            let screen = draw_network(&app, width, height);
+            let path = screen.split("PATH").nth(1).expect("PATH panel");
+            let expected = if width == 80 {
+                "4 · 2 wired ─▶ CPE"
+            } else {
+                "4 hosts"
+            };
+            assert!(path.contains(expected), "{screen}");
+            assert!(
+                !path.contains("5 clients") && !path.contains("5 hosts"),
+                "{screen}"
+            );
+            app.tab = Tab::Clients;
+            let clients = draw_network(&app, 120, 36);
+            assert!(clients.contains("WI-FI · 3"), "{clients}");
+            assert!(clients.contains("WIRED · 2"), "{clients}");
+        }
+    }
+
+    #[test]
+    fn the_link_row_counts_wired_hosts() {
+        let mut a = fixture_app();
+        a.tab = Tab::Network;
+        let lan = |screen: &str| -> String {
+            screen
+                .lines()
+                .find(|l| l.contains("lan "))
+                .unwrap_or_else(|| panic!("no lan row:\n{screen}"))
+                .to_string()
+        };
+        let wide = draw_network(&a, 120, 36);
+        assert!(lan(&wide).contains("5 hosts · 2 wired"), "{wide}");
+        let narrow = draw_network(&a, 80, 24);
+        assert!(lan(&narrow).contains("5 · 2 wired"), "{narrow}");
+        // Narrower still, the address stands alone rather than a cut count.
+        let row = lan(&draw_network(&a, 60, 20));
+        assert!(row.contains("lan       192.168.8.1 "), "{row}");
+        assert!(!row.contains("· "), "{row}");
+        // An unread cable list leaves a Wi-Fi count, never a total.
+        a.snap.as_mut().expect("fixture").wired_hosts = None;
+        let row = lan(&draw_network(&a, 120, 36));
+        assert!(row.contains("3 wi-fi"), "{row}");
+        assert!(!row.contains("clients"), "{row}");
+    }
+
+    #[test]
+    fn the_path_panel_takes_rows_from_history_only() {
+        // Busy: 80x24 has body 21 and no room for the Lines row; 100x30 has 27.
+        assert_eq!(path_budget(18, false, false, false), (8, 7, 3, 0, None));
+        assert_eq!(
+            path_budget(21, false, false, false),
+            (8, 7, 3, 3, Some(PathForm::Line))
+        );
+        assert_eq!(
+            path_budget(27, false, true, true),
+            (8, 7, 8, 4, Some(PathForm::Lines))
+        );
+        // Idle: CELL | LINK, SPEED 3 and TEST 5 leave the remainder.
+        assert_eq!(path_budget(18, true, false, false), (8, 5, 3, 0, None));
+        assert_eq!(
+            path_budget(21, true, false, true),
+            (8, 5, 3, 4, Some(PathForm::Lines))
+        );
+        assert_eq!(
+            path_budget(21, true, false, false),
+            (8, 5, 3, 3, Some(PathForm::Line))
+        );
+        assert_eq!(
+            path_budget(27, true, true, true),
+            (8, 5, 3, 6, Some(PathForm::Boxes))
+        );
+        for (boxes_fit, lines_fit) in [(false, false), (false, true), (true, true)] {
+            for idle in [false, true] {
+                let mut last_runs = 0;
+                for body in 18..=48u16 {
+                    let at = format!("body {body} idle {idle} boxes {boxes_fit} lines {lines_fit}");
+                    let (link, ping, hist, path, form) =
+                        path_budget(body, idle, boxes_fit, lines_fit);
+                    assert!(link >= 8, "{at}");
+                    if !idle {
+                        assert_eq!(ping, split(body).1, "{at}");
+                    }
+                    assert_eq!(path > 0, form.is_some(), "{at}");
+                    assert_eq!(path, form.map_or(0, PathForm::rows), "{at}");
+                    if path > 0 {
+                        assert!(hist >= 3, "{at}");
+                    }
+                    assert!(link + ping + hist + path <= body, "{at}");
+                    if !idle && form == Some(PathForm::Boxes) {
+                        assert_eq!(hist, split(body).2, "Boxes came from history: {at}");
+                    }
+                    if !idle && body >= 21 {
+                        let runs = visible_rows(hist);
+                        assert!(runs >= last_runs, "a taller tab hid a run: {at}");
+                        last_runs = runs;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_path_panel_picks_its_form_by_room() {
+        let mut idle = fixture_app();
+        idle.tab = Tab::Network;
+        let mut busy = app_with_history(10);
+        busy.tab = Tab::Network;
+
+        let boxes = draw_network(&idle, 100, 30);
+        for label in [
+            "5 hosts",
+            "2 wired",
+            "CPE",
+            "PCI 481 · B1",
+            "RSRP -95 fair",
+            "Test Net",
+            "00101",
+            "internet",
+            "203.0.113.43",
+        ] {
+            assert!(boxes.contains(label), "{label}:\n{boxes}");
+        }
+        assert!(boxes.contains("┌──────────────┐    ┌"), "{boxes}");
+
+        let lines = draw_network(&busy, 100, 30);
+        assert!(
+            lines.contains(
+                "5 hosts ─▶ CPE 192.168.8.1 ─▶ PCI 481 B1 ─▶ Test Net 00101 ─▶ internet 203.0.113.43"
+            ),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("2 wired · RSRP -95 fair · LTE · ENDC off"),
+            "{lines}"
+        );
+
+        let line = draw_network(&busy, 80, 24);
+        assert!(
+            line.contains("5 · 2 wired ─▶ CPE ─▶ PCI 481 B1 -95 ─▶ Test Net ─▶ 203.0.113.43"),
+            "{line}"
+        );
+
+        let small = draw_network(&busy, 60, 20);
+        assert!(!small.contains("PATH"), "{small}");
+    }
+
+    #[test]
+    fn the_path_cell_takes_the_signal_verdict_colour() {
+        let mut a = app_with_history(10);
+        a.tab = Tab::Network;
+        let frame = draw_network(&a, 100, 30);
+        let y = frame
+            .lines()
+            .position(|l| l.contains("─▶ PCI 481 B1"))
+            .unwrap_or_else(|| panic!("no PATH row:\n{frame}"));
+        let x = frame
+            .lines()
+            .nth(y)
+            .and_then(|l| {
+                let byte = l.find("PCI 481 B1")?;
+                Some(l[..byte].chars().count())
+            })
+            .expect("the cell hop");
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| crate::ui::draw(f, &a))
+            .expect("draw network");
+        let buf = terminal.backend().buffer().clone();
+        let sig = &a.snap.as_ref().expect("fixture").signal;
+        let step = crate::theme::worst_step(sig.rsrp_dbm, sig.rsrq_db, sig.sinr_db)
+            .expect("the fixture carries a signal verdict");
+        let want = a.theme.step_color(step);
+        assert_ne!(
+            want, a.theme.fg,
+            "the test cannot tell the verdict from plain text"
+        );
+        assert_eq!(buf[(x as u16, y as u16)].fg, want);
+        assert_eq!(
+            buf[(x as u16 + 9, y as u16)].fg,
+            want,
+            "the band is part of the hop"
         );
     }
 
@@ -5753,14 +6522,31 @@ mod tests {
     }
 
     #[test]
-    fn a_short_terminal_keeps_the_old_two_panel_layout() {
+    fn a_short_terminal_draws_cell_link_and_the_test_panel() {
         let a = app_with_history(10);
         let screen = draw_network(&a, 80, 18);
-        assert!(screen.contains("PING · SPEED"));
+        assert!(screen.contains("TEST · this host"));
         assert!(
             !screen.contains("SPEED · "),
             "no history panel when the body is under 18 rows"
         );
+    }
+
+    #[test]
+    fn the_network_panels_run_history_then_test_then_path() {
+        let idle = fixture_app();
+        let busy = app_with_history(10);
+        for (state, app) in [("idle", &idle), ("busy", &busy)] {
+            let screen = draw_network(app, 100, 30);
+            let row = |title: &str| {
+                screen
+                    .lines()
+                    .position(|l| l.contains(title))
+                    .unwrap_or_else(|| panic!("{state}: no {title}\n{screen}"))
+            };
+            let (hist, test, path) = (row("SPEED · "), row("TEST · this host"), row("PATH"));
+            assert!(hist < test && test < path, "{state}:\n{screen}");
+        }
     }
 
     // ----------------------------------------------------------- plot window

@@ -126,5 +126,21 @@
     "secondary": "203.0.113.54",
     "mode": "manual",
     "manual": true
-  }
+  },
+  "wired_hosts": [
+    {
+      "name": "nas-box",
+      "ip": "192.168.8.10",
+      "mac": "02:00:00:00:00:10",
+      "speed_mbps": 1000,
+      "address_source": "STATIC"
+    },
+    {
+      "name": "desk-pc",
+      "ip": "192.168.8.11",
+      "mac": "02:00:00:00:00:11",
+      "speed_mbps": 1000,
+      "address_source": "DHCP"
+    }
+  ]
 }

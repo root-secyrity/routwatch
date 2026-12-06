@@ -72,6 +72,10 @@ pub const PROBE: &[Spec] = &[
     },
     Spec {
         group: "clients",
+        path: "lan/HostInfo",
+    },
+    Spec {
+        group: "clients",
         path: "wlan/basic-settings",
     },
     Spec {

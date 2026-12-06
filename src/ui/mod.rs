@@ -2114,7 +2114,7 @@ mod tests {
         let mut app = fixture_app();
         app.tab = Tab::Network;
         let text = render_to_string(&app, 100, 26);
-        assert!(text.contains("PING"));
+        assert!(text.contains("TEST · this host"));
         assert!(text.contains("no test yet"));
 
         app.set_ping(crate::worker::PingOutcome {
@@ -2143,9 +2143,8 @@ mod tests {
         assert!(text.contains("sort ip"));
     }
 
-    /// A firmware without `wlan/host-list` gave `clients: []`, and the panel
-    /// drew that as a real zero under a "CLIENTS · 0" title. A fact nobody
-    /// measured must not look like a measurement.
+    /// An unread list is not an empty one: a fact nobody measured must not
+    /// look like a measurement.
     #[test]
     fn clients_tab_says_when_the_firmware_hides_the_list() {
         let mut app = fixture_app();
@@ -2159,16 +2158,70 @@ mod tests {
             text.contains("not exposed by this firmware"),
             "the reason is missing:\n{text}"
         );
-        assert!(
-            !text.contains("CLIENTS · 0"),
-            "an unmeasured list is still titled as zero:\n{text}"
-        );
+        for zero in ["WI-FI · 0", "CLIENTS · 0"] {
+            assert!(
+                !text.contains(zero),
+                "an unmeasured list is still titled as zero:\n{text}"
+            );
+        }
 
         // The plain empty case keeps its own wording: no hosts is not a refusal.
         app.snap.as_mut().expect("fixture").unsupported.clear();
         let text = render_to_string(&app, 100, 20);
         assert!(text.contains("no associated hosts reported"), "{text}");
         assert!(!text.contains("not exposed by this firmware"), "{text}");
+    }
+
+    #[test]
+    fn the_clients_tab_lists_wired_hosts_under_wifi() {
+        let mut app = fixture_app();
+        app.tab = Tab::Clients;
+        let text = render_to_string(&app, 120, 36);
+        let wifi = text.find("WI-FI · 3").unwrap_or_else(|| panic!("{text}"));
+        let wired = text.find("WIRED · 2").unwrap_or_else(|| panic!("{text}"));
+        assert!(wifi < wired, "WIRED sits under WI-FI:\n{text}");
+        let below = &text[wired..];
+        for cell in ["nas-box", "desk-pc", "1000 Mb/s", "static", "DHCP"] {
+            assert!(below.contains(cell), "{cell}:\n{text}");
+        }
+        // At 80 columns every column stays whole.
+        let text = render_to_string(&app, 80, 24);
+        let below = &text[text.find("WIRED · 2").unwrap_or_else(|| panic!("{text}"))..];
+        for cell in ["source", "static", "DHCP"] {
+            assert!(below.contains(cell), "{cell} cut at 80x24:\n{text}");
+        }
+    }
+
+    #[test]
+    fn wired_hosts_render_when_the_host_list_is_refused() {
+        let mut app = fixture_app();
+        app.tab = Tab::Clients;
+        let snap = app.snap.as_mut().expect("fixture snapshot");
+        snap.clients.clear();
+        snap.unsupported = vec!["clients".into()];
+        let text = render_to_string(&app, 120, 36);
+        assert!(text.contains("WI-FI · not exposed"), "{text}");
+        assert!(
+            text.contains("nas-box"),
+            "the cable list is its own read:\n{text}"
+        );
+
+        // The other way round: the Wi-Fi rows stay when the cable list is refused.
+        let mut app = fixture_app();
+        app.tab = Tab::Clients;
+        let snap = app.snap.as_mut().expect("fixture snapshot");
+        snap.wired_hosts = None;
+        snap.unsupported = vec!["wired".into()];
+        let text = render_to_string(&app, 120, 36);
+        assert!(text.contains("WI-FI · 3"), "{text}");
+        assert!(text.contains("living-room-tv"), "{text}");
+        let wired = text
+            .find("WIRED · not exposed")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            text[wired..].contains("not exposed by this firmware"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3728,7 +3781,7 @@ mod tests {
         let text = render_to_string(&app, 120, 40);
         assert!(text.contains("94.00 Mbps"), "{text}");
         assert!(
-            text.contains("this host"),
+            text.contains("through this host"),
             "the direction must be on screen\n{text}"
         );
         assert!(text.contains("LTE B3"), "{text}");
@@ -3803,7 +3856,7 @@ mod tests {
             ..crate::speedtest::SpeedResult::default()
         });
         let text = render_to_string(&app, 80, 24);
-        assert!(text.contains("PING"), "{text}");
+        assert!(text.contains("TEST · this host"), "{text}");
         assert!(text.contains("94.00 Mbps"), "{text}");
     }
 

@@ -194,8 +194,8 @@ fn the_radio_tier_reads_only_the_fast_endpoints() {
 }
 
 #[test]
-fn the_clients_tier_reads_only_the_host_list() {
-    let _home = isolate_data_home("the_clients_tier_reads_only_the_host_list");
+fn the_clients_tier_reads_both_host_documents() {
+    let _home = isolate_data_home("the_clients_tier_reads_both_host_documents");
     let stub = Stub::start();
     let mut c = stub.client();
     stub.clear();
@@ -205,8 +205,11 @@ fn the_clients_tier_reads_only_the_host_list() {
 
     assert_eq!(
         stub.paths_since_login(),
-        vec!["/api/wlan/host-list".to_string()],
-        "the clients tier is the host list and nothing else"
+        vec![
+            "/api/wlan/host-list".to_string(),
+            "/api/lan/HostInfo".to_string(),
+        ],
+        "the clients tier is the two host documents, in this order, and nothing else"
     );
 }
 
@@ -241,12 +244,12 @@ fn the_static_tier_reads_the_remaining_ten() {
     );
 }
 
-/// The three tiers together must cover the fourteen reads of a full collect,
-/// once each: a read left out of every tier would silently freeze a field.
+/// The three tiers together must cover the reads of a full collect, once
+/// each: a read left out of every tier would silently freeze a field.
 #[test]
-fn the_fourteen_reads_are_split_across_the_three_tiers_without_overlap() {
+fn the_fifteen_reads_are_split_across_the_three_tiers_without_overlap() {
     let _home =
-        isolate_data_home("the_fourteen_reads_are_split_across_the_three_tiers_without_overlap");
+        isolate_data_home("the_fifteen_reads_are_split_across_the_three_tiers_without_overlap");
     let stub = Stub::start();
     let mut c = stub.client();
     let mut snap = Snapshot::default();
@@ -268,7 +271,7 @@ fn the_fourteen_reads_are_split_across_the_three_tiers_without_overlap() {
         all, one_pass,
         "the tiers must add up to exactly what one collect reads, with no path twice"
     );
-    assert_eq!(all.len(), 14, "fourteen reads, counted");
+    assert_eq!(all.len(), 15, "fifteen reads, counted");
 }
 
 /// The row must carry the moment of the radio read. The clock is fixed, so a

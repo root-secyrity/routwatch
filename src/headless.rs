@@ -81,15 +81,17 @@ pub fn step<T>(
     value
 }
 
-/// A read the firmware does not implement is not a broken scan: it is a
-/// capability this model lacks. Record it so the panel can name the gap instead
-/// of showing a zero it never measured.
-fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
-    let refused = matches!(
+/// Whether the firmware refused this read outright rather than failing transiently.
+fn is_endpoint_refusal(e: &ApiError) -> bool {
+    matches!(
         e,
         ApiError::Unsupported(_) | ApiError::Denied(_) | ApiError::Http(404)
-    );
-    if refused && !seen.iter().any(|s| s == id) {
+    )
+}
+
+/// Record a missing capability so the panel names the gap instead of an unmeasured zero.
+fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
+    if is_endpoint_refusal(e) && !seen.iter().any(|s| s == id) {
         seen.push(id.to_string());
     }
 }
@@ -146,6 +148,13 @@ pub fn collect_traced(
             Vec::new()
         }
     };
+    let wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+        Ok(node) => Some(parse::parse_wired_hosts(&node)),
+        Err(e) => {
+            note_unsupported(&mut unsupported, "wired", &e);
+            None
+        }
+    };
     let sms =
         step(trace, Phase::Sms, || c.get("sms/sms-count").ok()).map(|n| parse::parse_sms_count(&n));
     let dns = step(trace, Phase::Dns, || c.get("dhcp/settings").ok()).map(|n| parse::parse_dns(&n));
@@ -194,6 +203,7 @@ pub fn collect_traced(
         network_bands_mask,
         unsupported,
         quota,
+        wired_hosts,
     };
     // Best effort, and silent on purpose: a log that cannot be written must not
     // fail a `status` the user asked for. `ROUTWATCH_DISABLE_SIGNAL_LOG` is the
@@ -216,8 +226,8 @@ pub fn collect_traced(
 ///
 /// The tier owns its endpoints and nothing else: the radio tier never writes a
 /// client name, and the static tier never writes a signal value, so a run cannot
-/// publish a half-updated group. The CLI keeps `collect_traced`, which reads all
-/// fourteen in one pass; this is the path the TUI worker schedules.
+/// publish a half-updated group. The CLI keeps `collect_traced`, which reads
+/// every endpoint in one pass; this is the path the TUI worker schedules.
 ///
 /// `now` is the wall clock in unix seconds, passed in because the signal row must
 /// carry the moment of the radio read, not the moment the frame was assembled:
@@ -270,6 +280,20 @@ pub fn collect_tier(
                 }
             };
             snap.clients = clients;
+            // The cable hosts, read after the Wi-Fi list so the refusal order
+            // in `unsupported` matches the one-shot collect.
+            match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+                Ok(node) => {
+                    snap.unsupported.retain(|id| id != "wired");
+                    snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
+                }
+                Err(e) if is_endpoint_refusal(&e) => {
+                    note_unsupported(&mut snap.unsupported, "wired", &e);
+                    snap.wired_hosts = None;
+                }
+                // A failed read cannot replace a measured list with an unknown one.
+                Err(_) => {}
+            }
         }
         Tier::Static => {
             snap.plmn = parse::parse_plmn(&step(trace, Phase::Plmn, || c.get("net/current-plmn"))?);
@@ -1075,6 +1099,14 @@ mod doctor_tests {
         note_unsupported(&mut seen, "clients", &ApiError::Http(404));
         note_unsupported(&mut seen, "clients", &ApiError::Http(404));
         note_unsupported(&mut seen, "clients", &ApiError::Network("reset".into()));
+        for error in [
+            ApiError::Invalid(125002),
+            ApiError::Busy(100004),
+            ApiError::Parse("malformed".into()),
+            ApiError::Http(500),
+        ] {
+            note_unsupported(&mut seen, "wired", &error);
+        }
         assert_eq!(seen, vec!["clients".to_string()], "duplicates or noise");
     }
 

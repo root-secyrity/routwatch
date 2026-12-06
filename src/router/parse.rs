@@ -373,6 +373,32 @@ pub fn parse_clients(n: &Node) -> Vec<Client> {
         .collect()
 }
 
+/// The active cable hosts of `lan/HostInfo`. The document lists every host
+/// the CPE ever leased (65 rows, 7 active on H122-373, 2026-12-06), so a row
+/// counts only when `Active` is 1 and `InterfaceType` is `Ethernet`; the
+/// active Wi-Fi rows are the ones `wlan/host-list` already carries.
+pub fn parse_wired_hosts(n: &Node) -> Vec<WiredHost> {
+    let Some(hosts) = n.find("Hosts") else {
+        return Vec::new();
+    };
+    hosts
+        .children_named("Host")
+        .filter(|h| s_of(h, "Active").as_deref() == Some("1"))
+        .filter(|h| s_of(h, "InterfaceType").as_deref() == Some("Ethernet"))
+        .map(|h| WiredHost {
+            name: s_of(h, "HostName")
+                .filter(|s| !s.is_empty())
+                .or_else(|| s_of(h, "ActualName").filter(|s| !s.is_empty())),
+            ip: s_of(h, "IpAddress")
+                .map(|v| v.split(';').next().unwrap_or("").to_string())
+                .filter(|s| !s.is_empty()),
+            mac: s_of(h, "MacAddress").filter(|s| !s.is_empty()),
+            speed_mbps: u32_of(h, "EthernetSpeed").filter(|v| *v > 0),
+            address_source: s_of(h, "AddressSource").filter(|s| !s.is_empty()),
+        })
+        .collect()
+}
+
 pub fn parse_sms_list(n: &Node) -> Vec<SmsMessage> {
     match n.find("Messages") {
         Some(container) => container
@@ -780,6 +806,31 @@ mod tests {
             .as_deref()
             .map(|ip| !ip.contains(';'))
             .unwrap_or(true)));
+    }
+
+    #[test]
+    fn wired_hosts_keep_only_active_ethernet_rows() {
+        let doc = parse(
+            "<response><Hosts>\
+             <Host><Active>1</Active><InterfaceType>Ethernet</InterfaceType>\
+             <HostName>nas-box</HostName><IpAddress>192.168.8.20;fe80::1</IpAddress>\
+             <MacAddress>02:00:00:00:00:20</MacAddress><EthernetSpeed>1000</EthernetSpeed>\
+             <AddressSource>STATIC</AddressSource></Host>\
+             <Host><Active>0</Active><InterfaceType>Ethernet</InterfaceType>\
+             <HostName>old-pc</HostName><IpAddress>192.168.8.21</IpAddress>\
+             <MacAddress>02:00:00:00:00:21</MacAddress><EthernetSpeed>100</EthernetSpeed></Host>\
+             <Host><Active>1</Active><InterfaceType>Wireless</InterfaceType>\
+             <HostName>phone</HostName><IpAddress>192.168.8.22</IpAddress>\
+             <MacAddress>02:00:00:00:00:22</MacAddress></Host>\
+             </Hosts></response>",
+        )
+        .unwrap();
+        let wired = parse_wired_hosts(&doc);
+        assert_eq!(wired.len(), 1, "{wired:?}");
+        assert_eq!(wired[0].name.as_deref(), Some("nas-box"));
+        assert_eq!(wired[0].ip.as_deref(), Some("192.168.8.20"));
+        assert_eq!(wired[0].speed_mbps, Some(1000));
+        assert_eq!(wired[0].address_source.as_deref(), Some("STATIC"));
     }
 
     #[test]

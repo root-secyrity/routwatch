@@ -26,6 +26,8 @@ pub enum Profile {
     H122373,
     /// A firmware without `wlan/host-list`: the panel must say so, not "0".
     NoHostList,
+    /// A configurable wired response with a working Wi-Fi host endpoint.
+    WiredReadError(u16, &'static str),
     /// A firmware that answers both quota endpoints
     /// (`monitoring/month_statistics`, `monitoring/start_date`). Otherwise the
     /// H122-373 shape.
@@ -117,14 +119,18 @@ impl Profile {
             ("/api/sms/sms-count", SMS_REFUSED),
         ];
         match self {
-            Profile::H122373 | Profile::DnsEcho | Profile::Quota => {
-                routes.push(("/api/wlan/host-list", HOST_LIST))
+            Profile::H122373 | Profile::DnsEcho | Profile::Quota | Profile::WiredReadError(..) => {
+                routes.push(("/api/wlan/host-list", HOST_LIST));
+                routes.push(("/api/lan/HostInfo", HOST_INFO));
             }
             Profile::DhcpStrict
             | Profile::DhcpIgnoresShort
             | Profile::DhcpIgnoresAll
             | Profile::DhcpNoDns
-            | Profile::DhcpWithDns => routes.push(("/api/wlan/host-list", HOST_LIST)),
+            | Profile::DhcpWithDns => {
+                routes.push(("/api/wlan/host-list", HOST_LIST));
+                routes.push(("/api/lan/HostInfo", HOST_INFO));
+            }
             // A 404 is what a firmware that does not implement the endpoint
             // actually returns; the tool must read it as "not exposed".
             Profile::NoHostList => {}
@@ -253,6 +259,16 @@ const BUSY_100004: &str = "<error><code>100004</code><message>Busy</message></er
 const HOST_LIST: &str = r#"<response><Hosts>
 <Host><HostName>living-room-tv</HostName><IpAddress>192.168.8.101</IpAddress><MacAddress>02:00:00:00:00:01</MacAddress><WifiFrequency>5</WifiFrequency></Host>
 <Host><HostName>phone-1</HostName><IpAddress>192.168.8.102</IpAddress><MacAddress>02:00:00:00:00:02</MacAddress><WifiFrequency>5</WifiFrequency></Host>
+</Hosts></response>"#;
+/// Every host the router has seen, in the shape H122-373 serves at
+/// `lan/HostInfo` (measured 2026-12-06): inactive and Wi-Fi rows sit beside the
+/// cable ones, so a parser that skips the `Active` or `InterfaceType` filter
+/// reports more than the two wired hosts.
+const HOST_INFO: &str = r#"<response><Hosts>
+<Host><Active>1</Active><InterfaceType>Ethernet</InterfaceType><HostName>nas-box</HostName><ActualName>nas-box</ActualName><IpAddress>192.168.8.10</IpAddress><MacAddress>02:00:00:00:00:10</MacAddress><EthernetSpeed>1000</EthernetSpeed><AddressSource>STATIC</AddressSource></Host>
+<Host><Active>1</Active><InterfaceType>Ethernet</InterfaceType><HostName>desk-pc</HostName><ActualName>desk-pc</ActualName><IpAddress>192.168.8.11</IpAddress><MacAddress>02:00:00:00:00:11</MacAddress><EthernetSpeed>1000</EthernetSpeed><AddressSource>DHCP</AddressSource></Host>
+<Host><Active>0</Active><InterfaceType>Ethernet</InterfaceType><HostName>old-laptop</HostName><IpAddress>192.168.8.12</IpAddress><MacAddress>02:00:00:00:00:12</MacAddress><EthernetSpeed>0</EthernetSpeed><AddressSource>DHCP</AddressSource></Host>
+<Host><Active>1</Active><InterfaceType>Wireless</InterfaceType><HostName>living-room-tv</HostName><IpAddress>192.168.8.101</IpAddress><MacAddress>02:00:00:00:00:01</MacAddress><EthernetSpeed>0</EthernetSpeed><AddressSource>DHCP</AddressSource></Host>
 </Hosts></response>"#;
 
 /// The inbox a `Profile::Sms` mock keeps between requests. The bodies are
@@ -984,6 +1000,15 @@ fn serve(
             };
             (200, body)
         }
+        ("GET", "/api/lan/HostInfo") if matches!(profile, Profile::WiredReadError(..)) => {
+            let Profile::WiredReadError(status, body) = profile else {
+                unreachable!()
+            };
+            if status == 0 {
+                return Ok(());
+            }
+            (status, body.to_string())
+        }
         ("GET", p) => match profile.routes().into_iter().find(|(route, _)| *route == p) {
             Some((_, body)) => (200, body.to_string()),
             None => (
@@ -1020,6 +1045,123 @@ mod tests {
         let mut client = HuaweiClient::new(mock.addr(), 2000);
         client.login("admin", "demo").expect("mock login");
         (mock, client)
+    }
+
+    /// The tier the TUI schedules reads the cable list too, not only the
+    /// one-shot collect: a field only `collect` filled would freeze in the TUI.
+    #[test]
+    fn the_client_tier_reads_wired_hosts() {
+        let _home = crate::test_env::isolate_data_home("mock-client-tier-wired");
+        let (_mock, mut client) = signed_in(Profile::H122373);
+        let mut snap = crate::model::Snapshot::default();
+        headless::collect_tier(
+            &mut client,
+            &mut snap,
+            crate::worker::Tier::Clients,
+            &|| 1_000,
+            &mut |_, _| {},
+        )
+        .expect("client tier");
+        let wired = snap.wired_hosts.expect("lan/HostInfo was read");
+        let names: Vec<_> = wired.iter().filter_map(|w| w.name.as_deref()).collect();
+        assert_eq!(names, vec!["nas-box", "desk-pc"]);
+        assert!(snap.unsupported.is_empty(), "{:?}", snap.unsupported);
+    }
+
+    #[test]
+    fn a_failed_cable_read_keeps_the_last_list() {
+        let _home = crate::test_env::isolate_data_home("mock-wired-failure");
+        let read = |client: &mut HuaweiClient, snap: &mut crate::model::Snapshot| {
+            headless::collect_tier(
+                client,
+                snap,
+                crate::worker::Tier::Clients,
+                &|| 1_000,
+                &mut |_, _| {},
+            )
+            .expect("client tier");
+        };
+        let (_good, mut good) = signed_in(Profile::H122373);
+        let mut baseline = crate::model::Snapshot::default();
+        read(&mut good, &mut baseline);
+        let expected = serde_json::to_value(&baseline.wired_hosts).unwrap();
+        for (status, body, kind) in [
+            (200, "<error><code>125002</code></error>", "invalid"),
+            (200, BUSY_100004, "busy"),
+            (500, "<response/>", "http"),
+            (200, "<response><broken></response>", "parse"),
+            (0, "", "network"),
+        ] {
+            let (_mock, mut client) = signed_in(Profile::WiredReadError(status, body));
+            let error = client.get("lan/HostInfo").expect_err(kind);
+            assert!(
+                match kind {
+                    "invalid" => matches!(error, crate::error::ApiError::Invalid(125002)),
+                    "busy" => matches!(error, crate::error::ApiError::Busy(100004)),
+                    "http" => matches!(error, crate::error::ApiError::Http(500)),
+                    "parse" => matches!(error, crate::error::ApiError::Parse(_)),
+                    "network" => matches!(error, crate::error::ApiError::Network(_)),
+                    _ => false,
+                },
+                "{kind}: {error:?}"
+            );
+            let mut snap = baseline.clone();
+            read(&mut client, &mut snap);
+            assert_eq!(
+                serde_json::to_value(&snap.wired_hosts).unwrap(),
+                expected,
+                "{kind}"
+            );
+            assert_eq!(snap.clients.len(), 2);
+            assert!(!snap.unsupported.iter().any(|id| id == "wired"), "{kind}");
+            let mut unread = crate::model::Snapshot::default();
+            read(&mut client, &mut unread);
+            assert!(unread.wired_hosts.is_none());
+            assert!(!unread.unsupported.iter().any(|id| id == "wired"));
+        }
+    }
+
+    #[test]
+    fn wired_refusal_and_recovery() {
+        let _home = crate::test_env::isolate_data_home("mock-wired-recovery");
+        let read = |client: &mut HuaweiClient, snap: &mut crate::model::Snapshot| {
+            headless::collect_tier(
+                client,
+                snap,
+                crate::worker::Tier::Clients,
+                &|| 1_000,
+                &mut |_, _| {},
+            )
+            .expect("client tier");
+        };
+        let (_good, mut good) = signed_in(Profile::H122373);
+        let mut baseline = crate::model::Snapshot::default();
+        read(&mut good, &mut baseline);
+        for (status, body) in [(200, NOT_SUPPORT_100002), (200, NO_RIGHT_100003), (404, "")] {
+            let (_mock, mut client) = signed_in(Profile::WiredReadError(status, body));
+            let mut snap = baseline.clone();
+            for _ in 0..2 {
+                read(&mut client, &mut snap);
+                assert!(snap.wired_hosts.is_none());
+                assert_eq!(
+                    snap.unsupported.iter().filter(|id| *id == "wired").count(),
+                    1
+                );
+                assert_eq!(snap.clients.len(), 2);
+            }
+            read(&mut good, &mut snap);
+            assert_eq!(
+                serde_json::to_value(&snap.wired_hosts).unwrap(),
+                serde_json::to_value(&baseline.wired_hosts).unwrap()
+            );
+            assert!(!snap.unsupported.iter().any(|id| id == "wired"));
+        }
+        let (_empty, mut empty) = signed_in(Profile::WiredReadError(
+            200,
+            "<response><Hosts/></response>",
+        ));
+        read(&mut empty, &mut baseline);
+        assert!(baseline.wired_hosts.is_some_and(|hosts| hosts.is_empty()));
     }
 
     /// The quota profile answers both month endpoints: the snapshot carries the
@@ -1061,6 +1203,8 @@ mod tests {
         assert_eq!(snap.signal.rsrp_dbm, Some(-95.0));
         assert_eq!(snap.connection.net_type, "LTE");
         assert_eq!(snap.clients.len(), 2, "host list was not parsed");
+        let wired = snap.wired_hosts.as_ref().expect("lan/HostInfo was read");
+        assert_eq!(wired.len(), 2, "only the active cable rows count");
         assert_eq!(snap.device.software.as_deref(), Some("11.0.2.21"));
         assert_eq!(snap.unsupported, vec!["quota".to_string()]);
     }
@@ -1074,10 +1218,15 @@ mod tests {
         let snap = headless::collect(&mut client, mock.addr()).expect("collect");
 
         assert!(snap.clients.is_empty());
-        // `quota` first: the month read runs before the client read.
+        assert!(snap.wired_hosts.is_none());
+        // Read order: the month counter, then the Wi-Fi list, then the cable list.
         assert_eq!(
             snap.unsupported,
-            vec!["quota".to_string(), "clients".to_string()]
+            vec![
+                "quota".to_string(),
+                "clients".to_string(),
+                "wired".to_string()
+            ]
         );
         // Every other read still worked: one gap is not a broken scan.
         assert_eq!(snap.signal.rsrp_dbm, Some(-95.0));
