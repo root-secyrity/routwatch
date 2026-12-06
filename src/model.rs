@@ -126,6 +126,23 @@ pub struct Client {
     pub associated_secs: u64,
 }
 
+/// A host on one of the CPE's LAN ports, read from `lan/HostInfo`.
+///
+/// `wlan/host-list` carries the Wi-Fi hosts only; the cable hosts appear in
+/// `lan/HostInfo` alone (H122-373, measured 2026-12-06: 2 active Ethernet
+/// hosts, none in the Wi-Fi list), so the two lists add up without overlap.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WiredHost {
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub mac: Option<String>,
+    /// Link speed as the firmware reports it. The unit is inferred as Mb/s
+    /// from a gigabit port reading 1000; Huawei documents none.
+    pub speed_mbps: Option<u32>,
+    /// The firmware's own spelling (`STATIC`, `DHCP`), mapped only when drawn.
+    pub address_source: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NetMode {
     pub network_mode: Option<String>,
@@ -386,6 +403,11 @@ pub struct Snapshot {
     /// `monitoring/month_statistics`; the UI then says "local ledger".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
+    /// Active hosts on the LAN ports. `None` means the read did not happen
+    /// (an older recording, a refusal recorded in `unsupported` as `wired`),
+    /// which the UI never draws as zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wired_hosts: Option<Vec<WiredHost>>,
 }
 
 #[cfg(test)]

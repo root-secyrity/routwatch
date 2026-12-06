@@ -139,7 +139,7 @@ pub fn write(text: &str, path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Client, Device, Signal};
+    use crate::model::{Client, Device, Signal, WiredHost};
 
     fn report() -> DoctorReport {
         DoctorReport {
@@ -188,6 +188,13 @@ mod tests {
                 mac: Some("AA:BB:CC:DD:EE:FF".into()),
                 ..Default::default()
             }],
+            wired_hosts: Some(vec![WiredHost {
+                name: Some("synth-nas".into()),
+                ip: Some("192.0.2.77".into()),
+                mac: Some("02:00:5E:00:00:77".into()),
+                speed_mbps: Some(1000),
+                address_source: Some("STATIC".into()),
+            }]),
             quota: None,
             ..Default::default()
         }
@@ -227,6 +234,9 @@ mod tests {
             "203.0.113.9",
             "AA:BB:CC:DD:EE:FF",
             "Anna's phone",
+            "synth-nas",
+            "192.0.2.77",
+            "02:00:5E:00:00:77",
             "SYNTHCELL-7A3",
             "SYNTHENB4821",
             "49173",

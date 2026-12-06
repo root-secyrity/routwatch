@@ -1,8 +1,10 @@
 //! What the client list actually reports.
 //!
-//! The client tier reads `wlan/host-list` every 30 s and carries six fields:
-//! name, IP, MAC, frequency band, SSID and the seconds the host has been
-//! associated. It carries no per-client traffic and no per-client signal, and
+//! The client tier reads `wlan/host-list` every 30 s and carries six fields per
+//! Wi-Fi client: name, IP, MAC, frequency band, SSID and the seconds the host
+//! has been associated. The cable hosts come from `lan/HostInfo` in the same
+//! tier and are drawn in their own panel, not in this inspector. Neither list
+//! carries per-client traffic or per-client signal, and
 //! this firmware serves no per-client detail path at all (`PROBE` has none, and
 //! the WebUI's host list is one document).
 //!

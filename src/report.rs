@@ -128,6 +128,16 @@ pub fn redacted(snap: &Snapshot) -> Snapshot {
         client.mac = hidden(&client.mac);
         client.ssid = hidden(&client.ssid);
     }
+    // Link speed and address source stay: they describe the cable, not the host.
+    for (i, host) in out.wired_hosts.iter_mut().flatten().enumerate() {
+        host.name = if host.name.is_some() {
+            Some(format!("(wired {})", i + 1))
+        } else {
+            None
+        };
+        host.ip = hidden(&host.ip);
+        host.mac = hidden(&host.mac);
+    }
     out
 }
 
@@ -257,6 +267,22 @@ pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
             );
         }
     }
+    if let Some(wired) = snap.wired_hosts.as_ref() {
+        let _ = writeln!(out, "- wired: {}", wired.len());
+        if red.identity && !wired.is_empty() {
+            out.push_str("\n| name | ip | link |\n|---|---|---|\n");
+            for w in wired {
+                let link = w.speed_mbps.map(|m| format!("{m} Mb/s"));
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} |",
+                    opt(w.name.as_deref()),
+                    opt(w.ip.as_deref()),
+                    opt(link.as_deref())
+                );
+            }
+        }
+    }
 
     out.push_str("\n## Raw snapshot\n\n```json\n");
     let mut value = serde_json::to_value(snap).unwrap_or(serde_json::Value::Null);
@@ -274,6 +300,13 @@ pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
             for client in list {
                 for key in ["name", "mac", "ssid", "ip"] {
                     scrub(client, key);
+                }
+            }
+        }
+        if let Some(list) = value.get_mut("wired_hosts").and_then(|c| c.as_array_mut()) {
+            for host in list {
+                for key in ["name", "mac", "ip"] {
+                    scrub(host, key);
                 }
             }
         }
@@ -334,7 +367,7 @@ pub fn write(snap: &Snapshot, dir: &Path, when: u64, red: Redaction) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Client, Device, DnsInfo, Signal, Snapshot};
+    use crate::model::{Client, Device, DnsInfo, Signal, Snapshot, WiredHost};
 
     fn sample() -> Snapshot {
         let mut s = Snapshot {
@@ -506,6 +539,50 @@ mod tests {
         assert!(json.contains("\"tac\":null"), "{json}");
         // The caller's snapshot is untouched: the function masks a clone.
         assert_eq!(s.signal.cell_id.as_deref(), Some("SYNTHCELL-7A3"));
+    }
+
+    fn wired_sample() -> Snapshot {
+        Snapshot {
+            wired_hosts: Some(vec![WiredHost {
+                name: Some("synth-nas".into()),
+                ip: Some("192.0.2.77".into()),
+                mac: Some("02:00:5E:00:00:77".into()),
+                speed_mbps: Some(1000),
+                address_source: Some("STATIC".into()),
+            }]),
+            ..Default::default()
+        }
+    }
+
+    /// The cable hosts are identity like the Wi-Fi ones; the link speed and the
+    /// address source are the shape a helper reads, so they stay.
+    #[test]
+    fn redaction_hides_wired_hosts() {
+        let out = redacted(&wired_sample());
+        let json = serde_json::to_string(&out).expect("serialize");
+        for secret in ["synth-nas", "192.0.2.77", "02:00:5E:00:00:77"] {
+            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        }
+        let host = &out.wired_hosts.as_ref().expect("list kept")[0];
+        assert_eq!(host.name.as_deref(), Some("(wired 1)"));
+        assert_eq!(host.speed_mbps, Some(1000));
+        assert_eq!(host.address_source.as_deref(), Some("STATIC"));
+    }
+
+    /// The markdown path takes the unredacted snapshot, so both its table and
+    /// its raw JSON block must scrub the cable hosts on their own.
+    #[test]
+    fn the_report_scrubs_wired_identities() {
+        let text = markdown(&wired_sample(), 1_700_000_000, Redaction::redacted());
+        for secret in ["synth-nas", "192.0.2.77", "02:00:5E:00:00:77"] {
+            assert!(!text.contains(secret), "{secret} leaked:\n{text}");
+        }
+        assert!(text.contains("- wired: 1"), "{text}");
+        let open = markdown(&wired_sample(), 1_700_000_000, Redaction::full());
+        assert!(
+            open.contains("| synth-nas | 192.0.2.77 | 1000 Mb/s |"),
+            "{open}"
+        );
     }
 
     /// Without the flag nothing changes - the local view still shows what the

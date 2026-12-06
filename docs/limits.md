@@ -383,8 +383,14 @@ why each one is stated instead of hidden.
   inspector cannot be fresher than the tier: measured 2026-11-19, `wlan/host-list`
   p50 1191 ms, p95 2297 ms, and the pane says how old its data is.
 
+- **Wired hosts come from a second document**: `wlan/host-list` lists Wi-Fi
+  clients only, so the client tier also reads `lan/HostInfo` and keeps the rows
+  with `Active` 1 and `InterfaceType` Ethernet. Two samples on the H122-373,
+  2026-12-06: 533 ms and 583 ms (two reads, so no percentile is claimed). The
+  dashboard client count stays the Wi-Fi count; the Network tab names both.
 - **Reads are grouped by how fast this firmware answers them**: signal, status
-  and traffic on the refresh period, `wlan/host-list` every 30 s, and the ten
+  and traffic on the refresh period, `wlan/host-list` and `lan/HostInfo` every
+  30 s, and the ten
   static documents (device, net-mode, DHCP, SMS count, month counters) every
   60 s. Measured 2026-11-19: `wlan/host-list` p50 1191 ms, p95 2297 ms, the
   worst observed gap 2860 ms - a slower cadence does not shorten that gap, it

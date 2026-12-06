@@ -146,6 +146,13 @@ pub fn collect_traced(
             Vec::new()
         }
     };
+    let wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+        Ok(node) => Some(parse::parse_wired_hosts(&node)),
+        Err(e) => {
+            note_unsupported(&mut unsupported, "wired", &e);
+            None
+        }
+    };
     let sms =
         step(trace, Phase::Sms, || c.get("sms/sms-count").ok()).map(|n| parse::parse_sms_count(&n));
     let dns = step(trace, Phase::Dns, || c.get("dhcp/settings").ok()).map(|n| parse::parse_dns(&n));
@@ -194,6 +201,7 @@ pub fn collect_traced(
         network_bands_mask,
         unsupported,
         quota,
+        wired_hosts,
     };
     // Best effort, and silent on purpose: a log that cannot be written must not
     // fail a `status` the user asked for. `ROUTWATCH_DISABLE_SIGNAL_LOG` is the
@@ -216,8 +224,8 @@ pub fn collect_traced(
 ///
 /// The tier owns its endpoints and nothing else: the radio tier never writes a
 /// client name, and the static tier never writes a signal value, so a run cannot
-/// publish a half-updated group. The CLI keeps `collect_traced`, which reads all
-/// fourteen in one pass; this is the path the TUI worker schedules.
+/// publish a half-updated group. The CLI keeps `collect_traced`, which reads
+/// every endpoint in one pass; this is the path the TUI worker schedules.
 ///
 /// `now` is the wall clock in unix seconds, passed in because the signal row must
 /// carry the moment of the radio read, not the moment the frame was assembled:
@@ -270,6 +278,18 @@ pub fn collect_tier(
                 }
             };
             snap.clients = clients;
+            // The cable hosts, read after the Wi-Fi list so the refusal order
+            // in `unsupported` matches the one-shot collect.
+            snap.wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+                Ok(node) => {
+                    snap.unsupported.retain(|id| id != "wired");
+                    Some(parse::parse_wired_hosts(&node))
+                }
+                Err(e) => {
+                    note_unsupported(&mut snap.unsupported, "wired", &e);
+                    None
+                }
+            };
         }
         Tier::Static => {
             snap.plmn = parse::parse_plmn(&step(trace, Phase::Plmn, || c.get("net/current-plmn"))?);

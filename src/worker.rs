@@ -340,7 +340,8 @@ pub enum Tier {
     /// `device/signal`, `monitoring/status`, `monitoring/traffic-statistics`:
     /// what the panels behind the header repaint every second.
     Radio,
-    /// `wlan/host-list`: the slowest read in the tree, and nothing else.
+    /// `wlan/host-list` and `lan/HostInfo`: the two host documents, the slowest
+    /// reads in the tree, and nothing else.
     Clients,
     /// The rest of the collection: identity, network mode, bands, DNS, SMS,
     /// quota and temperature.
