@@ -128,9 +128,9 @@ pub struct Client {
 
 /// A host on one of the CPE's LAN ports, read from `lan/HostInfo`.
 ///
-/// `wlan/host-list` carries the Wi-Fi hosts only; the cable hosts appear in
-/// `lan/HostInfo` alone (H122-373, measured 2026-12-06: 2 active Ethernet
-/// hosts, none in the Wi-Fi list), so the two lists add up without overlap.
+/// H122-373, measured 2026-12-06: active Ethernet hosts did not overlap the
+/// Wi-Fi list. Combined totals still deduplicate MACs across both documents;
+/// that measurement does not establish disjoint lists on other firmware.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WiredHost {
     pub name: Option<String>,

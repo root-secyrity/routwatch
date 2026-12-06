@@ -3550,15 +3550,34 @@ fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
     (wifi, s.wired_hosts.as_ref().map(Vec::len))
 }
 
+/// Known MACs identify hosts across both documents; unidentified rows remain distinct.
+fn host_total(s: &Snapshot) -> usize {
+    let mut known = std::collections::HashSet::new();
+    let mut unidentified = 0;
+    for mac in s
+        .clients
+        .iter()
+        .map(|c| c.mac.as_deref())
+        .chain(s.wired_hosts.iter().flatten().map(|h| h.mac.as_deref()))
+    {
+        if let Some(mac) = mac.map(str::trim).filter(|mac| !mac.is_empty()) {
+            known.insert(mac.to_ascii_lowercase());
+        } else {
+            unidentified += 1;
+        }
+    }
+    known.len() + unidentified
+}
+
 /// The LINK `lan` value: the router address and who is behind it. `room` is
 /// the value column; the first form that fits is drawn, and the address alone
 /// when none does, so a count is never cut mid-word.
 fn lan_summary(s: &Snapshot, room: usize) -> String {
     let r = &s.router;
     let forms = match host_counts(s) {
-        (Some(n), Some(w)) => vec![
-            format!("{r} · {} clients · {w} wired", n + w),
-            format!("{r} · {} · {w} wired", n + w),
+        (Some(_), Some(w)) => vec![
+            format!("{r} · {} hosts · {w} wired", host_total(s)),
+            format!("{r} · {} · {w} wired", host_total(s)),
         ],
         (Some(n), None) => vec![format!("{r} · {n} wi-fi")],
         (None, Some(w)) => vec![format!("{r} · {w} wired")],
@@ -3660,7 +3679,7 @@ pub(crate) fn path_budget(
 /// `PATH_CELL`. An unknown part is dropped, never printed as a dash.
 fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
     let lan = match host_counts(s) {
-        (Some(n), Some(w)) => (format!("{} clients", n + w), format!("{w} wired")),
+        (Some(_), Some(w)) => (format!("{} hosts", host_total(s)), format!("{w} wired")),
         (Some(n), None) => (format!("{n} wi-fi"), String::new()),
         (None, Some(w)) => (format!("{w} wired"), String::new()),
         (None, None) => ("hosts".to_string(), String::new()),
@@ -3767,7 +3786,7 @@ fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
 fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
     let hops = path_hops(s, t);
     let lan = match host_counts(s) {
-        (Some(n), Some(w)) => format!("{} · {w} wired", n + w),
+        (Some(_), Some(w)) => format!("{} · {w} wired", host_total(s)),
         _ => hops[0].0.clone(),
     };
     let mut cell = hops[PATH_CELL].0.replace(" · ", " ");
@@ -6196,6 +6215,117 @@ mod tests {
     }
 
     #[test]
+    fn unique_mac_host_totals() {
+        for (wifi, wired, expected) in [
+            (
+                vec![Some("02:ab:00:00:00:01")],
+                vec![Some("02:ab:00:00:00:02")],
+                2,
+            ),
+            (
+                vec![Some("02:ab:00:00:00:01")],
+                vec![Some(" 02:AB:00:00:00:01 ")],
+                1,
+            ),
+            (
+                vec![Some("02:ab:00:00:00:01"), Some("02:AB:00:00:00:01")],
+                vec![],
+                1,
+            ),
+            (
+                vec![],
+                vec![Some("02:ab:00:00:00:01"), Some(" 02:AB:00:00:00:01")],
+                1,
+            ),
+            (
+                vec![None, Some(""), Some(" ")],
+                vec![None, Some(""), Some("  ")],
+                6,
+            ),
+            (vec![], vec![], 0),
+        ] {
+            let snap = crate::model::Snapshot {
+                clients: wifi
+                    .into_iter()
+                    .map(|mac| crate::model::Client {
+                        mac: mac.map(str::to_string),
+                        ..Default::default()
+                    })
+                    .collect(),
+                wired_hosts: Some(
+                    wired
+                        .into_iter()
+                        .map(|mac| crate::model::WiredHost {
+                            mac: mac.map(str::to_string),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            assert_eq!(super::host_total(&snap), expected);
+        }
+    }
+
+    /// Contract pin: wired rows do not alter the Wi-Fi-only output surfaces.
+    #[test]
+    fn network_hosts_do_not_change_wifi_outputs() {
+        let mut app = fixture_app();
+        app.tab = Tab::Dashboard;
+        let baseline = app.snap.as_ref().unwrap().clone();
+        let dashboard = draw_network(&app, 120, 36);
+        let status = crate::headless::status_json(&baseline);
+        let waybar =
+            serde_json::to_value(crate::headless::status_waybar(Some(&baseline), None)).unwrap();
+        assert_eq!(status["clients"], 3);
+        assert_eq!(status["clients_known"], true);
+        assert!(waybar["tooltip"].as_str().unwrap().contains("3 clients"));
+        for wired in [None, Some(vec![]), baseline.wired_hosts.clone()] {
+            app.snap.as_mut().unwrap().wired_hosts = wired;
+            let snap = app.snap.as_ref().unwrap();
+            assert_eq!(crate::headless::status_json(snap), status);
+            assert_eq!(
+                serde_json::to_value(crate::headless::status_waybar(Some(snap), None)).unwrap(),
+                waybar
+            );
+            assert_eq!(draw_network(&app, 120, 36), dashboard);
+        }
+    }
+
+    #[test]
+    fn a_host_in_both_lists_is_one_device_in_the_link_row() {
+        for (busy, width, height) in [(false, 100, 30), (true, 100, 30), (true, 80, 24)] {
+            let mut app = if busy {
+                app_with_history(10)
+            } else {
+                fixture_app()
+            };
+            let snap = app.snap.as_mut().unwrap();
+            snap.clients[0].mac = Some("02:ab:cd:ef:00:10".into());
+            snap.wired_hosts.as_mut().unwrap()[0].mac = Some(" 02:AB:CD:EF:00:10 ".into());
+            let wide = draw_network(&app, 120, 36);
+            let lan = wide.lines().find(|row| row.contains("lan ")).unwrap();
+            assert!(lan.contains("4 hosts · 2 wired"), "{wide}");
+            let screen = draw_network(&app, width, height);
+            let path = screen.split("PATH").nth(1).expect("PATH panel");
+            let expected = if width == 80 {
+                "4 · 2 wired ─▶ CPE"
+            } else {
+                "4 hosts"
+            };
+            assert!(path.contains(expected), "{screen}");
+            assert!(
+                !path.contains("5 clients") && !path.contains("5 hosts"),
+                "{screen}"
+            );
+            app.tab = Tab::Clients;
+            let clients = draw_network(&app, 120, 36);
+            assert!(clients.contains("WI-FI · 3"), "{clients}");
+            assert!(clients.contains("WIRED · 2"), "{clients}");
+        }
+    }
+
+    #[test]
     fn the_link_row_counts_wired_hosts() {
         let mut a = fixture_app();
         a.tab = Tab::Network;
@@ -6207,7 +6337,7 @@ mod tests {
                 .to_string()
         };
         let wide = draw_network(&a, 120, 36);
-        assert!(lan(&wide).contains("5 clients · 2 wired"), "{wide}");
+        assert!(lan(&wide).contains("5 hosts · 2 wired"), "{wide}");
         let narrow = draw_network(&a, 80, 24);
         assert!(lan(&narrow).contains("5 · 2 wired"), "{narrow}");
         // Narrower still, the address stands alone rather than a cut count.
@@ -6286,7 +6416,7 @@ mod tests {
 
         let boxes = draw_network(&idle, 100, 30);
         for label in [
-            "5 clients",
+            "5 hosts",
             "2 wired",
             "CPE",
             "PCI 481 · B1",
@@ -6303,7 +6433,7 @@ mod tests {
         let lines = draw_network(&busy, 100, 30);
         assert!(
             lines.contains(
-                "5 clients ─▶ CPE 192.168.8.1 ─▶ PCI 481 B1 ─▶ Test Net 00101 ─▶ internet 203.0.113.43"
+                "5 hosts ─▶ CPE 192.168.8.1 ─▶ PCI 481 B1 ─▶ Test Net 00101 ─▶ internet 203.0.113.43"
             ),
             "{lines}"
         );
