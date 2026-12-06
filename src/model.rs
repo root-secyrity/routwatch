@@ -128,9 +128,10 @@ pub struct Client {
 
 /// A host on one of the CPE's LAN ports, read from `lan/HostInfo`.
 ///
-/// H122-373, measured 2026-12-06: active Ethernet hosts did not overlap the
-/// Wi-Fi list. Combined totals still deduplicate MACs across both documents;
-/// that measurement does not establish disjoint lists on other firmware.
+/// H122-373, measured 2026-12-06, unverified by any test: active Ethernet
+/// hosts did not overlap the Wi-Fi list. Combined totals still deduplicate
+/// MACs across both documents (`unique_mac_host_totals`); that measurement
+/// does not establish disjoint lists on other firmware.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WiredHost {
     pub name: Option<String>,
