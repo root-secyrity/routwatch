@@ -35,7 +35,7 @@ fail() {
 # Set README_FILE to point the check at a fixture.
 check_readme_versions() {
 	local readme="${README_FILE:-README.md}"
-	local pkg recipe vcs slug tag newest assets v name f installed bad=0
+	local pkg recipe vcs slug tag newest assets v name f installed installed_base bad=0
 	local files=("$readme")
 
 	pkg="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
@@ -80,7 +80,11 @@ check_readme_versions() {
 		bad=1
 	fi
 	installed="$(pacman -Q routwatch 2>/dev/null | awk '{print $2}')"
-	if [[ -n "$installed" && "${installed%%-*}" != "$pkg" ]]; then
+	installed_base="${installed%%-*}"
+	if [[ "$installed_base" =~ ^(.+)\.r[0-9]+\.[[:xdigit:]]+$ ]]; then
+		installed_base="${BASH_REMATCH[1]}"
+	fi
+	if [[ -n "$installed" && "$installed_base" != "$pkg" ]]; then
 		echo "✗ pacman has routwatch $installed; the tree carries $pkg" >&2
 		bad=1
 	fi
@@ -109,11 +113,11 @@ check_readme_versions() {
 			fi
 			echo "✗ $f names $name, which $tag does not publish" >&2
 			bad=1
-		done < <(grep -oE 'routwatch-[0-9][0-9A-Za-z._-]*\.pkg\.tar\.zst(\.sha256)?|routwatch-(x86_64|aarch64)-linux-musl(\.sha256)?|routwatch-(amd64|arm64)\.deb(\.sha256)?|routwatch-(x86_64|aarch64)\.rpm(\.sha256)?' "$f" | sort -u)
+		done < <(grep -oE 'routwatch(-git)?-[0-9][0-9A-Za-z._-]*\.pkg\.tar\.zst(\.sha256)?|routwatch-(x86_64|aarch64)-linux-musl(\.sha256)?|routwatch-(amd64|arm64)\.deb(\.sha256)?|routwatch-(x86_64|aarch64)\.rpm(\.sha256)?' "$f" | sort -u)
 	done
 
 	[[ "$bad" -eq 0 ]] || fail "the docs, the release assets and the tree disagree"
-	echo "✓ version $pkg is one number in Cargo.toml, both recipes, the docs, $tag and pacman"
+	echo "version $pkg agrees in Cargo.toml, both recipes, the docs, $tag and pacman base ${installed_base:-not installed} (installed ${installed:-none})"
 }
 check_readme_versions
 
