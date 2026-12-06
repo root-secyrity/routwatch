@@ -2114,7 +2114,7 @@ mod tests {
         let mut app = fixture_app();
         app.tab = Tab::Network;
         let text = render_to_string(&app, 100, 26);
-        assert!(text.contains("PING"));
+        assert!(text.contains("TEST · this host"));
         assert!(text.contains("no test yet"));
 
         app.set_ping(crate::worker::PingOutcome {
@@ -3781,7 +3781,7 @@ mod tests {
         let text = render_to_string(&app, 120, 40);
         assert!(text.contains("94.00 Mbps"), "{text}");
         assert!(
-            text.contains("this host"),
+            text.contains("through this host"),
             "the direction must be on screen\n{text}"
         );
         assert!(text.contains("LTE B3"), "{text}");
@@ -3856,7 +3856,7 @@ mod tests {
             ..crate::speedtest::SpeedResult::default()
         });
         let text = render_to_string(&app, 80, 24);
-        assert!(text.contains("PING"), "{text}");
+        assert!(text.contains("TEST · this host"), "{text}");
         assert!(text.contains("94.00 Mbps"), "{text}");
     }
 

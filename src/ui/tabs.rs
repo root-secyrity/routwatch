@@ -3473,7 +3473,7 @@ pub(crate) fn split(height: u16) -> (u16, u16, u16) {
     let hist = height.saturating_sub(15).clamp(0, 14);
     let mut link = 8;
     let ping = height.saturating_sub(hist + link).clamp(7, 11);
-    // Surplus past the ping panel's comfortable size goes to CELL | LINK, which
+    // Surplus past the test panel's comfortable size goes to CELL | LINK, which
     // simply gains blank lines inside its border.
     link += height.saturating_sub(hist + link + ping);
     (link, ping, hist)
@@ -3486,13 +3486,13 @@ pub(crate) fn visible_rows(height: u16) -> usize {
     (height.saturating_sub(2) as usize).min(crate::history::SHOWN)
 }
 
-/// PING · SPEED with nothing measured: its three hint lines and the borders.
+/// TEST · this host with nothing measured: its three hint lines and the borders.
 const NETWORK_PING_IDLE_H: u16 = 5;
 /// SPEED history with no saved run: its one hint line and the borders.
 const NETWORK_HIST_IDLE_H: u16 = 3;
 
 /// Whether this tab has measured anything yet. Every field that makes the
-/// PING · SPEED or the history panel draw more than its hints counts.
+/// TEST · this host or the history panel draw more than its hints counts.
 fn network_idle(app: &App) -> bool {
     app.ping.is_none()
         && app.speed.is_none()
@@ -3505,7 +3505,7 @@ fn network_idle(app: &App) -> bool {
 pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     if area.height < 18 {
-        // Cramped terminal: the ping panel alone, no saved runs.
+        // Cramped terminal: the test panel alone, no saved runs.
         let panel_rows = if area.height >= 12 { 7 } else { 5 };
         let [top, ping_area] =
             Layout::vertical([Constraint::Min(4), Constraint::Length(panel_rows)]).areas(area);
@@ -3526,10 +3526,10 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     };
     let (link_h, ping_h, hist_h, path_h, form) =
         path_budget(area.height, network_idle(app), boxes_fit, lines_fit);
-    let [top, ping_area, hist_area, path_area, _] = Layout::vertical([
+    let [top, hist_area, ping_area, path_area, _] = Layout::vertical([
         Constraint::Length(link_h),
-        Constraint::Length(ping_h),
         Constraint::Length(hist_h),
+        Constraint::Length(ping_h),
         Constraint::Length(path_h),
         Constraint::Min(0),
     ])
@@ -3602,8 +3602,8 @@ const PATH_BOXES_W: usize = 5 * (PATH_BOX_INNER + 2) + 4 * 4;
 /// Row budget of the Network tab with the PATH panel: `(link, ping, hist,
 /// path, form)`. PATH takes rows from three sources and no other: the
 /// unpainted remainder of an idle tab, the LINK surplus above 8 rows, then the
-/// history panel down to 3 rows (one saved run). CELL | LINK's 8 rows and PING
-/// are never touched, and a busy tab never takes Boxes from history.
+/// history panel down to 3 rows (one saved run). CELL | LINK's 8 rows and the
+/// test panel are never touched, and a busy tab never takes Boxes from history.
 pub(crate) fn path_budget(
     body: u16,
     idle: bool,
@@ -4118,7 +4118,7 @@ fn ping_speed_panel(f: &mut Frame, area: Rect, app: &App) {
         .map(|(_, line)| line)
         .collect();
     f.render_widget(
-        Paragraph::new(shown).block(panel("PING · SPEED".into(), t)),
+        Paragraph::new(shown).block(panel("TEST · this host".into(), t)),
         area,
     );
 }
@@ -6073,7 +6073,7 @@ mod tests {
                 "the three panels fill the body at {h}"
             );
             assert!(link >= 8, "CELL | LINK needs six content lines at {h}");
-            assert!(ping >= 7, "the ping panel keeps its minimum at {h}");
+            assert!(ping >= 7, "the test panel keeps its minimum at {h}");
             assert!(hist <= 14, "history never takes more than its cap at {h}");
             let rows = visible_rows(hist);
             assert!(rows >= last_hist_rows, "growth must not hide a row: {h}");
@@ -6175,7 +6175,7 @@ mod tests {
             path_budget(27, false, true, true),
             (8, 7, 8, 4, Some(PathForm::Lines))
         );
-        // Idle: CELL | LINK, PING 5 and SPEED 3 leave the remainder.
+        // Idle: CELL | LINK, SPEED 3 and TEST 5 leave the remainder.
         assert_eq!(path_budget(18, true, false, false), (8, 5, 3, 0, None));
         assert_eq!(
             path_budget(21, true, false, true),
@@ -6334,14 +6334,31 @@ mod tests {
     }
 
     #[test]
-    fn a_short_terminal_keeps_the_old_two_panel_layout() {
+    fn a_short_terminal_draws_cell_link_and_the_test_panel() {
         let a = app_with_history(10);
         let screen = draw_network(&a, 80, 18);
-        assert!(screen.contains("PING · SPEED"));
+        assert!(screen.contains("TEST · this host"));
         assert!(
             !screen.contains("SPEED · "),
             "no history panel when the body is under 18 rows"
         );
+    }
+
+    #[test]
+    fn the_network_panels_run_history_then_test_then_path() {
+        let idle = fixture_app();
+        let busy = app_with_history(10);
+        for (state, app) in [("idle", &idle), ("busy", &busy)] {
+            let screen = draw_network(app, 100, 30);
+            let row = |title: &str| {
+                screen
+                    .lines()
+                    .position(|l| l.contains(title))
+                    .unwrap_or_else(|| panic!("{state}: no {title}\n{screen}"))
+            };
+            let (hist, test, path) = (row("SPEED · "), row("TEST · this host"), row("PATH"));
+            assert!(hist < test && test < path, "{state}:\n{screen}");
+        }
     }
 
     // ----------------------------------------------------------- plot window
