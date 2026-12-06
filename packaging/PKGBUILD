@@ -13,9 +13,10 @@ _pkgname=routwatch
 # away from the tree has no manifest for pkgver() to read either. So the seed
 # is read from the manifest here rather than typed, and pkgver() below still
 # recomputes the full VCS version from the clone at build time.
+# Seed only the placeholder so a makepkg reload preserves its computed version.
 pkgver=0.0.0
 _manifest="$(dirname "${BASH_SOURCE[0]:-.}")/../Cargo.toml"
-if [[ -r "$_manifest" ]]; then
+if [[ $pkgver == 0.0.0 && -r "$_manifest" ]]; then
 	pkgver="$(grep -m1 '^version' "$_manifest" 2>/dev/null | cut -d'"' -f2 || true)"
 	pkgver="${pkgver:-0.0.0}"
 fi

@@ -69,6 +69,12 @@ options=('!lto' '!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('6ff5c19e21d98702f8df3ef2b0f905b5babe151bda8eacbe3dcba808f050f1ea')
 
+prepare() {
+	cd "$pkgname-$pkgver"
+	export RUSTUP_TOOLCHAIN=stable
+	cargo fetch --locked
+}
+
 build() {
 	cd "$pkgname-$pkgver"
 	export CARGO_TARGET_DIR=target
