@@ -67,7 +67,7 @@ provides=('routwatch')
 conflicts=('routwatch-git')
 options=('!lto' '!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('6ff5c19e21d98702f8df3ef2b0f905b5babe151bda8eacbe3dcba808f050f1ea')
+sha256sums=('34cdd7c4f94626449ce91f84877b8b8c12bec7ef20d6c6348033ee8a85cb38b8')
 
 prepare() {
 	cd "$pkgname-$pkgver"
