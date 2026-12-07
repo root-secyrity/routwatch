@@ -42,7 +42,7 @@ jobs:
       - name: Build, smoke-test and package
         run: bash scripts/build-assets.sh "${{ matrix.arch }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: assets-${{ matrix.arch }}
           path: dist/
@@ -57,7 +57,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: assets-*
           path: dist
@@ -67,7 +67,7 @@ jobs:
       # `gh attestation verify <file> --repo root-secyrity/routwatch`. The Arch
       # package is built and uploaded by hand after the checksum PR, so it has
       # no attestation.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
 
