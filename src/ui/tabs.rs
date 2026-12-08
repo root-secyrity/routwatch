@@ -5133,8 +5133,12 @@ fn guard_line(app: &App) -> Option<(String, Style)> {
     None
 }
 
-/// Rows of the LINK · PHY panel: two borders and four lines per leg.
+/// Rows of the LINK · PHY panel: its borders and one line per `PhyLeg` row.
 const PHY_H: u16 = 6;
+
+// The LINK · PHY domains cite 3GPP tables from the author's and the plan
+// review's reading; no spec text is on this host, so the table numbers are
+// unverified here.
 
 /// Top MCS index the bar spans. LTE: TS 36.213 Table 7.1.7.1-1 (DL) and Table
 /// 8.6.1-1 (UL, where 29..31 are redundancy versions, not a higher modulation).
@@ -5146,14 +5150,18 @@ const CQI_TOP: f32 = 15.0;
 
 /// UE transmit power domain in dBm. The top is power class 3 (TS 36.101 6.2.2
 /// and TS 38.101-1 6.2.1); the floor is the minimum output power of TS 36.101
-/// 6.3.2 and TS 38.101-1 6.3.1. The table numbers are unverified on this host.
+/// 6.3.2 and TS 38.101-1 6.3.1.
 const UE_TX: (f32, f32) = (-40.0, 23.0);
 
 /// Widest PHY bar: past this a wider terminal only stretches the same reading.
 const PHY_BAR_MAX: usize = 24;
 
-/// The PHY panel only takes rows the graphs can spare: SIGNAL GRAPHS keeps 11
-/// rows (two per series), and the strip loses its spacer row while it shows.
+/// Narrowest PHY bar: below this a bar no longer shows where the value sits.
+const PHY_BAR_MIN: usize = 4;
+
+/// The PHY panel only takes rows the graphs can spare, and the strip loses its
+/// spacer row while it shows. `phy_panel_yields_to_the_graphs` holds the
+/// boundary.
 fn phy_fits(body_h: u16, top_h: u16, guard: bool) -> bool {
     body_h >= top_h + PHY_H + 1 + u16::from(guard) + 11
 }
@@ -5177,7 +5185,7 @@ enum PhySeg {
 
 /// Lays one PHY row out in `width` cells. The bars share what the texts leave,
 /// the first bar takes the odd cell, no bar grows past `PHY_BAR_MAX`, and a bar
-/// under four cells is dropped while its texts stay.
+/// that would be narrower than `PHY_BAR_MIN` is dropped while its texts stay.
 fn phy_line(segs: Vec<PhySeg>, width: usize, t: &Theme) -> Line<'static> {
     let in_domain = |v: &Option<f32>, lo: f32, hi: f32| v.is_some_and(|v| (lo..=hi).contains(&v));
     let texts: usize = segs
@@ -5203,7 +5211,7 @@ fn phy_line(segs: Vec<PhySeg>, width: usize, t: &Theme) -> Line<'static> {
                     continue;
                 }
                 let cells = (room / bars + std::mem::take(&mut share)).min(PHY_BAR_MAX);
-                if cells < 4 {
+                if cells < PHY_BAR_MIN {
                     continue;
                 }
                 if let Some((on, off)) = v.and_then(|v| phy_bar(v, lo, hi, cells)) {
@@ -5217,7 +5225,7 @@ fn phy_line(segs: Vec<PhySeg>, width: usize, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The four rows of one leg: heading, MCS, CQI and transmit power.
+/// One leg's rows: heading, MCS, CQI and transmit power.
 struct PhyLeg {
     heading: String,
     dl_mcs: Option<u8>,
@@ -5308,7 +5316,7 @@ fn link_phy(f: &mut Frame, area: Rect, app: &App, s: &Snapshot) {
                 .unwrap_or_else(|| "-".into())
         )),
     };
-    // Two legs of 38 cells and a gap, or the LTE leg alone.
+    // Both legs in halves when they fit, or the LTE leg alone.
     let Some(nr) = sig.nr.as_ref().filter(|_| inner.width >= 77) else {
         let lines = phy_leg_lines(&lte, inner.width as usize, t);
         f.render_widget(Paragraph::new(lines), inner);
@@ -5467,7 +5475,7 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The NR leg's three gauges.
+/// The NR leg's gauges.
 fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
     vec![
         Metric {
@@ -5500,7 +5508,7 @@ fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
     ]
 }
 
-/// The LTE leg's four gauges.
+/// The LTE leg's gauges.
 fn lte_metrics(s: &crate::model::Snapshot) -> Vec<Metric> {
     vec![
         Metric {
@@ -5644,9 +5652,9 @@ fn facts_line(
     Line::from(facts)
 }
 
-/// Both NSA legs fit side by side: the wide layout, two legs of 34 cells
-/// (label 6, value 11, quality 6, three gaps, ruler 8) and a gap, and the
-/// five gauge rows plus the note and the facts line.
+/// Both NSA legs fit side by side: the wide layout, room for two full gauge
+/// legs and a gap, and rows for the gauges, the bars note and the facts line.
+/// `nsa_gauges_show_both_legs_side_by_side` holds the width boundary.
 fn legs_fit(inner_w: u16, inner_h: u16, wide: bool) -> bool {
     wide && inner_w >= 69 && inner_h >= 7
 }

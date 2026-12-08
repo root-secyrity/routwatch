@@ -78,9 +78,10 @@ why each one is stated instead of hidden.
   (0–5 bars) and the ENDC flag keep arriving. The signal panel then shows the bars
   and says which `nr` fields did arrive (`nrearfcn`, bandwidths, rank, BLER, CQI,
   TX power) rather than inventing dBm; it switches to the full gauges the moment
-  any one of `nrrsrp`, `nrrsrq` or `nrsinr` carries a value. When the terminal is
-  wide enough (120 columns), the LTE anchor's gauges stay beside the NR leg, bars
-  or gauges, instead of the NR view hiding them.
+  any one of `nrrsrp`, `nrrsrq` or `nrsinr` carries a value. When the signal
+  panel is wide enough for two legs (a 120-column terminal is, a 100-column one is
+  not), the LTE anchor's gauges stay beside the NR leg, bars or gauges, instead of
+  the NR view hiding them.
 - **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their
