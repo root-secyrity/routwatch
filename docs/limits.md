@@ -80,15 +80,20 @@ why each one is stated instead of hidden.
   TX power) rather than inventing dBm; it switches to the full gauges the moment
   any one of `nrrsrp`, `nrrsrq` or `nrsinr` carries a value. When the signal
   panel is wide enough for two legs (a 120-column terminal is, a 100-column one is
-  not), the LTE anchor's gauges stay beside the NR leg, bars or gauges, instead of
-  the NR view hiding them.
+  not), the LTE anchor's gauges stay in view instead of the NR view hiding them:
+  beside the NR gauges or the list of NR fields in even halves, and with the bars
+  alone the bars sit on the LTE heading, which gives the LTE gauges the full width.
 - **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their
-  rows. A value outside its domain prints its number with no bar: an uplink MCS of
-  29 to 31 is a redundancy version, not a higher modulation. PUCCH power is read
-  from the same `<txpower>` text as PUSCH (H122-373 on 11.0.2.21, captured
-  2026-10-21 and 2026-11-22); on firmware that sends another shape it shows `-`.
+  rows. Every bar of the panel has one width and starts at one of two columns.
+  With NSA and an NR PHY value, each leg takes a column with one row per metric,
+  which costs two more rows; when the graphs cannot spare them the panel shows the
+  LTE leg alone. A value outside its domain prints its number with no bar: an
+  uplink MCS of 29 to 31 is a redundancy version, not a higher modulation. PUCCH
+  power is read from the same `<txpower>` text as PUSCH (H122-373 on 11.0.2.21,
+  captured 2026-10-21 and 2026-11-22); on firmware that sends another shape it
+  shows `-`.
 - **A weak CQI is a reading, not a cause**: the signal panel prints `CQI 6 weak`
   and below, the number alone at 7 and above, and `-` when the firmware sends
   none (127 means none and is dropped at parse). The cut is a fixed 6 and is not
