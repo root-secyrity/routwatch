@@ -2553,10 +2553,12 @@ mod tests {
         let app = fixture_5g_app();
         let text = render_to_string(&app, 120, 40);
         // The aux line of the base frame already holds `BLER 0.0%`, so only the
-        // text after the panel title counts.
+        // text after the panel title counts. The grid pads its columns, so the
+        // runs of spaces collapse before the checks.
         let (_, phy) = text
             .split_once("LINK · PHY")
             .unwrap_or_else(|| panic!("no LINK · PHY panel\n{text}"));
+        let phy = collapse(phy);
         for want in ["PUSCH 2 dBm", "PUCCH 1 dBm", "BLER 0.0%", "rank 4"] {
             assert!(phy.contains(want), "{want} missing from the panel\n{text}");
         }
@@ -2566,6 +2568,114 @@ mod tests {
                 !small.contains("LINK · PHY"),
                 "the graphs keep their rows at {w}x{h}\n{small}"
             );
+        }
+    }
+
+    /// Text with every run of whitespace folded to one space.
+    fn collapse(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The rows inside the LINK · PHY panel: after its title row, before its
+    /// closing corner. Empty when the frame has no such panel.
+    fn phy_rows(text: &str) -> Vec<String> {
+        text.lines()
+            .skip_while(|l| !l.contains("LINK · PHY"))
+            .skip(1)
+            .take_while(|l| !l.starts_with('└'))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Every bar on the PHY rows as (start column, length).
+    fn phy_bar_runs(rows: &[String]) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        for row in rows {
+            let mut start = None;
+            for (i, c) in row.chars().chain([' ']).enumerate() {
+                match (matches!(c, '█' | '░'), start) {
+                    (true, None) => start = Some(i),
+                    (false, Some(s)) => {
+                        runs.push((s, i - s));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        runs
+    }
+
+    /// One bar width for the whole panel and two columns of bars, so the
+    /// eye reads every value against the same scale.
+    #[test]
+    fn link_phy_bars_share_one_column_and_width() {
+        let mut lte = fixture_app();
+        lte.view = View::Gauges;
+        // LTE: MCS UL 30 is outside the index domain and draws no bar.
+        // 5G: five LTE bars and four NR bars (BLER has no domain).
+        for (app, want) in [(lte, 4usize), (fixture_5g_app(), 9)] {
+            let text = render_to_string(&app, 120, 40);
+            let runs = phy_bar_runs(&phy_rows(&text));
+            assert_eq!(runs.len(), want, "bar count\n{text}");
+            let widths: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.1).collect();
+            assert_eq!(widths.len(), 1, "one bar width: {runs:?}\n{text}");
+            let starts: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.0).collect();
+            assert_eq!(starts.len(), 2, "two bar columns: {runs:?}\n{text}");
+        }
+    }
+
+    #[test]
+    fn nsa_link_phy_takes_a_row_per_metric() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        let rows = phy_rows(&text);
+        assert_eq!(rows.len(), 6, "a heading and five metrics\n{text}");
+        let phy = collapse(&rows.join("\n"));
+        for want in [
+            "MCS DL 27/13",
+            "MCS UL 3",
+            "CQI 14",
+            "PUSCH 2 dBm",
+            "PUCCH 1 dBm",
+            "MCS DL 28",
+            "MCS UL 12",
+            "CQI 10",
+            "TX -25 dBm",
+            "BLER 0.0%",
+            "rank 4",
+        ] {
+            assert!(phy.contains(want), "{want} missing\n{text}");
+        }
+        // The two extra rows come out of the graphs, which still draw every
+        // series at the smallest height that holds them.
+        let short = render_to_string(&app, 120, 32);
+        assert_eq!(phy_rows(&short).len(), 6, "\n{short}");
+        let (_, graphs) = short
+            .split_once("SIGNAL GRAPHS")
+            .unwrap_or_else(|| panic!("no graphs\n{short}"));
+        for label in ["RSRP", "RSRQ", "SINR"] {
+            assert!(graphs.contains(label), "{label} missing at 120x32\n{short}");
+        }
+    }
+
+    #[test]
+    fn nsa_link_phy_falls_back_to_lte_when_short() {
+        let app = fixture_5g_app();
+        for (w, h, both) in [
+            (120, 31, false),
+            (120, 32, true),
+            (79, 40, true),
+            (78, 40, false),
+        ] {
+            let text = render_to_string(&app, w, h);
+            let phy = collapse(&phy_rows(&text).join("\n"));
+            assert!(
+                phy.contains("PUSCH"),
+                "the LTE leg stays at {w}x{h}\n{text}"
+            );
+            assert_eq!(phy.contains("NR · N41"), both, "NR leg at {w}x{h}\n{text}");
+            assert_eq!(phy.contains("BLER"), both, "NR rows at {w}x{h}\n{text}");
         }
     }
 

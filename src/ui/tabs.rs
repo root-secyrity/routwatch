@@ -5060,10 +5060,17 @@ pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
     let wide = area.width >= 90;
     let top_h = if wide { 9 } else { 7 };
     let guard = guard_line(app);
-    let show_phy = phy_fits(area.height, top_h, guard.is_some());
+    // The NSA rows when the screen can spare them, else the single leg.
+    let phy_h = [
+        phy_height(s.signal.nr.as_ref(), area.width.saturating_sub(2)),
+        PHY_H,
+    ]
+    .into_iter()
+    .find(|&h| phy_fits(area.height, top_h, guard.is_some(), h));
+    let show_phy = phy_h.is_some();
     let mut rows = vec![Constraint::Length(top_h)];
-    if show_phy {
-        rows.push(Constraint::Length(PHY_H));
+    if let Some(h) = phy_h {
+        rows.push(Constraint::Length(h));
         rows.push(Constraint::Length(1));
     } else {
         rows.push(Constraint::Length(2));
@@ -5133,8 +5140,13 @@ fn guard_line(app: &App) -> Option<(String, Style)> {
     None
 }
 
-/// Rows of the LINK · PHY panel: its borders and one line per `PhyLeg` row.
+/// Rows of the LINK · PHY panel with one leg: its borders, the headings and
+/// three metric rows.
 const PHY_H: u16 = 6;
+
+/// Rows of the LINK · PHY panel with both NSA legs: its borders, the headings
+/// and one row per metric.
+const PHY_H_NSA: u16 = 8;
 
 // The LINK · PHY domains cite 3GPP tables from the author's and the plan
 // review's reading; no spec text is on this host, so the table numbers are
@@ -5162,8 +5174,8 @@ const PHY_BAR_MIN: usize = 4;
 /// The PHY panel only takes rows the graphs can spare, and the strip loses its
 /// spacer row while it shows. `phy_panel_yields_to_the_graphs` holds the
 /// boundary.
-fn phy_fits(body_h: u16, top_h: u16, guard: bool) -> bool {
-    body_h >= top_h + PHY_H + 1 + u16::from(guard) + 11
+fn phy_fits(body_h: u16, top_h: u16, guard: bool, phy_h: u16) -> bool {
+    body_h >= top_h + phy_h + 1 + u16::from(guard) + 11
 }
 
 /// A bar over a spec domain, as its filled and empty parts. None outside the
@@ -5177,188 +5189,199 @@ fn phy_bar(value: f32, lo: f32, hi: f32, cells: usize) -> Option<(String, String
     Some(("█".repeat(filled), "░".repeat(cells - filled)))
 }
 
-/// One part of a PHY row: text, or a bar over `(value, lo, hi)`.
-enum PhySeg {
-    Text(String, Style),
-    Bar(Option<f32>, f32, f32),
+/// One PHY metric: label, printed value and, when it has a spec domain, the
+/// bar over `(value, lo, hi)`.
+struct PhyRow {
+    label: &'static str,
+    value: String,
+    bar: Option<(f32, f32, f32)>,
 }
 
-/// Lays one PHY row out in `width` cells. The bars share what the texts leave,
-/// the first bar takes the odd cell, no bar grows past `PHY_BAR_MAX`, and a bar
-/// that would be narrower than `PHY_BAR_MIN` is dropped while its texts stay.
-fn phy_line(segs: Vec<PhySeg>, width: usize, t: &Theme) -> Line<'static> {
-    let in_domain = |v: &Option<f32>, lo: f32, hi: f32| v.is_some_and(|v| (lo..=hi).contains(&v));
-    let texts: usize = segs
-        .iter()
-        .map(|s| match s {
-            PhySeg::Text(x, _) => width_of(x),
-            PhySeg::Bar(..) => 0,
-        })
-        .sum();
-    let bars = segs
-        .iter()
-        .filter(|s| matches!(s, PhySeg::Bar(v, lo, hi) if in_domain(v, *lo, *hi)))
-        .count();
-    // One space before each bar, and one free cell at the right edge.
-    let room = width.saturating_sub(texts + bars + 1);
-    let mut share = if bars > 0 { room % bars } else { 0 };
-    let mut spans = Vec::new();
-    for seg in segs {
-        match seg {
-            PhySeg::Text(x, style) => spans.push(Span::styled(x, style)),
-            PhySeg::Bar(v, lo, hi) => {
-                if !in_domain(&v, lo, hi) {
-                    continue;
-                }
-                let cells = (room / bars + std::mem::take(&mut share)).min(PHY_BAR_MAX);
-                if cells < PHY_BAR_MIN {
-                    continue;
-                }
-                if let Some((on, off)) = v.and_then(|v| phy_bar(v, lo, hi, cells)) {
-                    spans.push(Span::raw(" "));
-                    spans.push(Span::styled(on, Style::default().fg(t.accent)));
-                    spans.push(Span::styled(off, Style::default().fg(t.dim)));
-                }
-            }
-        }
+/// Bar cells for a PHY column `col_w` wide: label 7, value 10, a space before
+/// the bar and one free cell after it. No bar grows past `PHY_BAR_MAX`, and 0
+/// means no bars once one would be narrower than `PHY_BAR_MIN`.
+fn phy_bar_width(col_w: usize) -> usize {
+    let cells = col_w.saturating_sub(19).min(PHY_BAR_MAX);
+    if cells < PHY_BAR_MIN {
+        0
+    } else {
+        cells
     }
-    Line::from(spans)
 }
 
-/// One leg's rows: heading, MCS, CQI and transmit power.
-struct PhyLeg {
+/// One column of the PHY grid: the heading, then one row per metric with the
+/// label, the value and the bar in fixed columns, so every bar of the panel
+/// starts and ends at the same cells.
+fn phy_column(
     heading: String,
-    dl_mcs: Option<u8>,
-    dl_mcs_secondary: Option<u8>,
-    ul_mcs: Option<u8>,
-    cqi: Option<u8>,
-    cqi_tail: Option<String>,
-    tx_label: &'static str,
-    tx_dbm: Option<f32>,
-    tx_tail: Option<String>,
-}
-
-fn phy_leg_lines(leg: &PhyLeg, width: usize, t: &Theme) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(t.dim);
-    let val = Style::default().fg(t.fg);
-    let num = |v: Option<u8>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-    let dl = match (leg.dl_mcs, leg.dl_mcs_secondary) {
-        (Some(p), Some(s)) => format!("{p}/{s}"),
-        (p, _) => num(p),
-    };
-    let f = |v: Option<u8>| v.map(f32::from);
-    let mut lines = vec![Line::from(vec![Span::styled(
-        leg.heading.clone(),
+    rows: &[PhyRow],
+    width: usize,
+    bar_w: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(Span::styled(
+        truncate(&heading, width),
         Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-    )])];
-    lines.push(phy_line(
-        vec![
-            PhySeg::Text(pad("MCS", 4), dim),
-            PhySeg::Text(format!("DL {dl}"), val),
-            PhySeg::Bar(f(leg.dl_mcs), 0.0, MCS_TOP),
-            PhySeg::Text(format!(" UL {}", num(leg.ul_mcs)), val),
-            PhySeg::Bar(f(leg.ul_mcs), 0.0, MCS_TOP),
-        ],
-        width,
-        t,
-    ));
-    let mut cqi = vec![
-        PhySeg::Text(pad("CQI", 4), dim),
-        PhySeg::Text(cqi_label(leg.cqi), val),
-        PhySeg::Bar(f(leg.cqi), 0.0, CQI_TOP),
-    ];
-    if let Some(tail) = &leg.cqi_tail {
-        cqi.push(PhySeg::Text(format!(" {tail}"), val));
+    ))];
+    for row in rows {
+        let mut spans = vec![
+            Span::styled(pad(row.label, 7), Style::default().fg(t.dim)),
+            Span::styled(pad(&row.value, 10), Style::default().fg(t.fg)),
+        ];
+        let bar = row
+            .bar
+            .filter(|_| bar_w > 0)
+            .and_then(|(v, lo, hi)| phy_bar(v, lo, hi, bar_w));
+        if let Some((on, off)) = bar {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(on, Style::default().fg(t.accent)));
+            spans.push(Span::styled(off, Style::default().fg(t.dim)));
+        }
+        lines.push(Line::from(spans));
     }
-    lines.push(phy_line(cqi, width, t));
-    let tx = leg
-        .tx_dbm
-        .map(|v| format!("{v:.0} dBm"))
-        .unwrap_or_else(|| "-".into());
-    let mut row = vec![
-        PhySeg::Text(pad("TX", 4), dim),
-        PhySeg::Text(format!("{}{tx}", leg.tx_label), val),
-        PhySeg::Bar(leg.tx_dbm, UE_TX.0, UE_TX.1),
-    ];
-    if let Some(tail) = &leg.tx_tail {
-        row.push(PhySeg::Text(format!(" {tail}"), val));
-    }
-    lines.push(phy_line(row, width, t));
     lines
 }
 
+fn dbm_row(label: &'static str, v: Option<f32>) -> PhyRow {
+    PhyRow {
+        label,
+        value: v
+            .map(|v| format!("{v:.0} dBm"))
+            .unwrap_or_else(|| "-".into()),
+        bar: v.map(|v| (v, UE_TX.0, UE_TX.1)),
+    }
+}
+
+fn index_row(label: &'static str, value: String, v: Option<u8>, top: f32) -> PhyRow {
+    PhyRow {
+        label,
+        value,
+        bar: v.map(|v| (f32::from(v), 0.0, top)),
+    }
+}
+
+fn index_text(v: Option<u8>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
+}
+
+/// The LTE leg's metrics, in the order the NSA column prints them: MCS DL,
+/// MCS UL, CQI, PUSCH, PUCCH.
+fn lte_phy_rows(sig: &crate::model::Signal) -> Vec<PhyRow> {
+    let dl = match (sig.dl_mcs, sig.dl_mcs_secondary) {
+        (Some(p), Some(s)) => format!("{p}/{s}"),
+        (p, _) => index_text(p),
+    };
+    vec![
+        index_row("MCS DL", dl, sig.dl_mcs, MCS_TOP),
+        index_row("MCS UL", index_text(sig.ul_mcs), sig.ul_mcs, MCS_TOP),
+        index_row("CQI", cqi_label(sig.cqi), sig.cqi, CQI_TOP),
+        dbm_row("PUSCH", sig.pusch_dbm),
+        dbm_row("PUCCH", sig.pucch_dbm),
+    ]
+}
+
+/// The NR leg's metrics: MCS DL, MCS UL, CQI, TX and BLER, which has no spec
+/// domain and so no bar.
+fn nr_phy_rows(nr: &crate::model::Nr) -> Vec<PhyRow> {
+    vec![
+        index_row("MCS DL", index_text(nr.dl_mcs), nr.dl_mcs, MCS_TOP),
+        index_row("MCS UL", index_text(nr.ul_mcs), nr.ul_mcs, MCS_TOP),
+        index_row("CQI", cqi_label(nr.cqi), nr.cqi, CQI_TOP),
+        dbm_row("TX", nr.txpower_dbm),
+        PhyRow {
+            label: "BLER",
+            value: nr
+                .bler_pct
+                .map(|b| format!("{b:.1}%"))
+                .unwrap_or_else(|| "-".into()),
+            bar: None,
+        },
+    ]
+}
+
+/// Rows the LINK · PHY panel wants for this snapshot at panel inner width
+/// `inner_w`: the NSA height when the NR leg has a PHY value to show and both
+/// legs fit side by side, the single-leg height otherwise. Bandwidth or rank
+/// alone stays on the SIGNAL panel's list and draws no column of dashes.
+fn phy_height(nr: Option<&crate::model::Nr>, inner_w: u16) -> u16 {
+    let has_phy = nr.is_some_and(|n| {
+        n.dl_mcs.is_some()
+            || n.ul_mcs.is_some()
+            || n.cqi.is_some()
+            || n.txpower_dbm.is_some()
+            || n.bler_pct.is_some()
+    });
+    if has_phy && inner_w >= 77 {
+        PHY_H_NSA
+    } else {
+        PHY_H
+    }
+}
+
 /// LINK · PHY: bandwidth, MCS, CQI and transmit power per leg. The bars show
-/// where a value sits in its spec domain; they carry no verdict.
+/// where a value sits in its spec domain; they carry no verdict. One leg
+/// splits into a DL and an UL column; NSA gives each leg a column and each
+/// metric a row, and falls back to the LTE leg when the area is short.
 fn link_phy(f: &mut Frame, area: Rect, app: &App, s: &Snapshot) {
     let t = &app.theme;
     let block = panel("LINK · PHY".to_string(), t);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let sig = &s.signal;
-    let dash = |v: Option<&str>| v.unwrap_or("-").to_string();
-    let lte = PhyLeg {
-        heading: format!(
-            "LTE · DL {} · UL {}",
-            dash(sig.dl_bw.as_deref()),
-            dash(sig.ul_bw.as_deref())
-        ),
-        dl_mcs: sig.dl_mcs,
-        dl_mcs_secondary: sig.dl_mcs_secondary,
-        ul_mcs: sig.ul_mcs,
-        cqi: sig.cqi,
-        cqi_tail: None,
-        tx_label: "PUSCH ",
-        tx_dbm: sig.pusch_dbm,
-        tx_tail: Some(format!(
-            "PUCCH {}",
-            sig.pucch_dbm
-                .map(|v| format!("{v:.0} dBm"))
-                .unwrap_or_else(|| "-".into())
-        )),
+    let bw = |v: Option<&str>| v.map(bw_text).unwrap_or_else(|| "-".into());
+    let band = sig.band.as_deref().unwrap_or("-");
+    let (left, right) = legs_halves(inner);
+    let bar_w = phy_bar_width(left.width as usize);
+    let nsa = sig.nr.as_ref().filter(|nr| {
+        phy_height(Some(nr), inner.width) == PHY_H_NSA && inner.height >= PHY_H_NSA - 2
+    });
+    let (lhs, rhs) = if let Some(nr) = nsa {
+        let lte = phy_column(
+            format!(
+                "LTE · {band} · DL {} · UL {}",
+                bw(sig.dl_bw.as_deref()),
+                bw(sig.ul_bw.as_deref())
+            ),
+            &lte_phy_rows(sig),
+            left.width as usize,
+            bar_w,
+            t,
+        );
+        let mut heading = format!(
+            "NR · {} · DL {} · UL {}",
+            nr.band.as_deref().unwrap_or("-"),
+            bw(nr.dl_bw.as_deref()),
+            bw(nr.ul_bw.as_deref())
+        );
+        if let Some(r) = nr.rank {
+            heading.push_str(&format!(" · rank {r}"));
+        }
+        let nr_col = phy_column(heading, &nr_phy_rows(nr), right.width as usize, bar_w, t);
+        (lte, nr_col)
+    } else {
+        let mut rows = lte_phy_rows(sig).into_iter();
+        let (mcs_dl, mcs_ul, cqi) = (rows.next(), rows.next(), rows.next());
+        let dl_rows: Vec<PhyRow> = [mcs_dl, cqi].into_iter().flatten().collect();
+        let ul_rows: Vec<PhyRow> = [mcs_ul].into_iter().flatten().chain(rows).collect();
+        (
+            phy_column(
+                format!("LTE · {band} · DL {}", bw(sig.dl_bw.as_deref())),
+                &dl_rows,
+                left.width as usize,
+                bar_w,
+                t,
+            ),
+            phy_column(
+                format!("UL {}", bw(sig.ul_bw.as_deref())),
+                &ul_rows,
+                right.width as usize,
+                bar_w,
+                t,
+            ),
+        )
     };
-    // Both legs in halves when they fit, or the LTE leg alone.
-    let Some(nr) = sig.nr.as_ref().filter(|_| inner.width >= 77) else {
-        let lines = phy_leg_lines(&lte, inner.width as usize, t);
-        f.render_widget(Paragraph::new(lines), inner);
-        return;
-    };
-    let mut heading = format!(
-        "NR · DL {} · UL {}",
-        dash(nr.dl_bw.as_deref()),
-        dash(nr.ul_bw.as_deref())
-    );
-    if let Some(r) = nr.rank {
-        heading.push_str(&format!(" · rank {r}"));
-    }
-    let nr_leg = PhyLeg {
-        heading,
-        dl_mcs: nr.dl_mcs,
-        dl_mcs_secondary: None,
-        ul_mcs: nr.ul_mcs,
-        cqi: nr.cqi,
-        cqi_tail: nr.bler_pct.map(|b| format!("BLER {b:.1}%")),
-        tx_label: "",
-        tx_dbm: nr.txpower_dbm,
-        tx_tail: None,
-    };
-    let left_w = (inner.width - 1) / 2;
-    let left = Rect {
-        width: left_w,
-        ..inner
-    };
-    let right = Rect {
-        x: inner.x + left_w + 1,
-        width: inner.width - left_w - 1,
-        ..inner
-    };
-    f.render_widget(
-        Paragraph::new(phy_leg_lines(&lte, left.width as usize, t)),
-        left,
-    );
-    f.render_widget(
-        Paragraph::new(phy_leg_lines(&nr_leg, right.width as usize, t)),
-        right,
-    );
+    f.render_widget(Paragraph::new(lhs), left);
+    f.render_widget(Paragraph::new(rhs), right);
 }
 
 /// One signal metric: value, physical domain and its two 3GPP thresholds.
@@ -6233,7 +6256,7 @@ mod tests {
     use super::{
         align_body, align_face, bw_text, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
         path_budget, phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells,
-        AlignRow, PathForm, GAUGE_SPAN, MCS_TOP,
+        AlignRow, PathForm, GAUGE_SPAN, MCS_TOP, PHY_H, PHY_H_NSA,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -6379,11 +6402,13 @@ mod tests {
 
     #[test]
     fn phy_panel_yields_to_the_graphs() {
-        assert!(phy_fits(27, 9, false));
-        assert!(!phy_fits(26, 9, false));
-        assert!(phy_fits(28, 9, true));
-        assert!(!phy_fits(27, 9, true));
-        assert!(phy_fits(25, 7, false));
+        assert!(phy_fits(27, 9, false, PHY_H));
+        assert!(!phy_fits(26, 9, false, PHY_H));
+        assert!(phy_fits(28, 9, true, PHY_H));
+        assert!(!phy_fits(27, 9, true, PHY_H));
+        assert!(phy_fits(25, 7, false, PHY_H));
+        assert!(phy_fits(29, 9, false, PHY_H_NSA));
+        assert!(!phy_fits(28, 9, false, PHY_H_NSA));
     }
 
     #[test]
