@@ -5140,8 +5140,8 @@ fn guard_line(app: &App) -> Option<(String, Style)> {
     None
 }
 
-/// Rows of the LINK · PHY panel with one leg: its borders, the headings and
-/// three metric rows.
+/// Rows of the LINK · PHY panel with one leg: its borders, the heading and the
+/// taller column's rows.
 const PHY_H: u16 = 6;
 
 /// Rows of the LINK · PHY panel with both NSA legs: its borders, the headings
@@ -5197,9 +5197,10 @@ struct PhyRow {
     bar: Option<(f32, f32, f32)>,
 }
 
-/// Bar cells for a PHY column `col_w` wide: label 7, value 10, a space before
-/// the bar and one free cell after it. No bar grows past `PHY_BAR_MAX`, and 0
-/// means no bars once one would be narrower than `PHY_BAR_MIN`.
+/// Bar cells for a PHY column `col_w` wide: what is left after the label and
+/// value columns `phy_column` pads, a space before the bar and one free cell
+/// after it. No bar grows past `PHY_BAR_MAX`, and 0 means no bars once one
+/// would be narrower than `PHY_BAR_MIN`.
 fn phy_bar_width(col_w: usize) -> usize {
     let cells = col_w.saturating_sub(19).min(PHY_BAR_MAX);
     if cells < PHY_BAR_MIN {
@@ -5775,8 +5776,8 @@ fn two_legs(
     }
 
     let mut lte_head = heading("LTE", s.signal.band.as_deref(), s.signal.dl_mhz);
-    // The gauge rows end three cells short of the width; bars on the heading
-    // end with them.
+    // Bars on the heading end where the gauge rows end, short of the width by
+    // the margin taken here.
     let gap = bars_line.as_ref().map(|b| {
         (inner.width as usize)
             .saturating_sub(3)

@@ -88,7 +88,7 @@ why each one is stated instead of hidden.
   class 3) for each leg it has, when the screen leaves the signal graphs their
   rows. Every bar of the panel has one width and starts at one of two columns.
   With NSA and an NR PHY value, each leg takes a column with one row per metric,
-  which costs two more rows; when the graphs cannot spare them the panel shows the
+  which makes the panel taller; when the graphs cannot spare the rows it shows the
   LTE leg alone. A value outside its domain prints its number with no bar: an
   uplink MCS of 29 to 31 is a redundancy version, not a higher modulation. PUCCH
   power is read from the same `<txpower>` text as PUSCH (H122-373 on 11.0.2.21,
