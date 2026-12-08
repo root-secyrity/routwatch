@@ -5799,6 +5799,16 @@ pub(crate) fn cqi_label(cqi: Option<u8>) -> String {
     }
 }
 
+/// Bandwidth as the Signal tab prints it: the firmware's `20MHz` gains the
+/// space every other unit on the tab carries. Any other spelling is printed
+/// as sent.
+pub(crate) fn bw_text(raw: &str) -> String {
+    match raw.strip_suffix("MHz") {
+        Some(n) if n.ends_with(|c: char| c.is_ascii_digit()) => format!("{n} MHz"),
+        _ => raw.to_string(),
+    }
+}
+
 /// The NR fields that are not main gauge metrics, as separate parts.
 fn nr_aux_parts(nr: &crate::model::Nr) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
@@ -5806,10 +5816,10 @@ fn nr_aux_parts(nr: &crate::model::Nr) -> Vec<String> {
         parts.push(format!("ARFCN {a}"));
     }
     if let Some(bw) = nr.dl_bw.as_deref() {
-        parts.push(format!("DL {bw}"));
+        parts.push(format!("DL {}", bw_text(bw)));
     }
     if let Some(bw) = nr.ul_bw.as_deref() {
-        parts.push(format!("UL {bw}"));
+        parts.push(format!("UL {}", bw_text(bw)));
     }
     if let Some(r) = nr.rank {
         parts.push(format!("rank {r}"));
@@ -6221,7 +6231,7 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
+        align_body, align_face, bw_text, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
         path_budget, phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells,
         AlignRow, PathForm, GAUGE_SPAN, MCS_TOP,
     };
@@ -6374,6 +6384,15 @@ mod tests {
         assert!(phy_fits(28, 9, true));
         assert!(!phy_fits(27, 9, true));
         assert!(phy_fits(25, 7, false));
+    }
+
+    #[test]
+    fn bandwidth_text_spaces_the_unit() {
+        assert_eq!(bw_text("20MHz"), "20 MHz");
+        assert_eq!(bw_text("100MHz"), "100 MHz");
+        for as_sent in ["20 MHz", "-", "", "MHz"] {
+            assert_eq!(bw_text(as_sent), as_sent);
+        }
     }
 
     #[test]

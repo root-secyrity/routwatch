@@ -2717,7 +2717,7 @@ mod tests {
         let text = render_to_string(&app, 140, 34);
         assert!(text.contains("still reports"), "\n{text}");
         assert!(text.contains("ARFCN DL:528980 UL:528980"), "\n{text}");
-        assert!(text.contains("DL 100MHz"), "\n{text}");
+        assert!(text.contains("DL 100 MHz"), "\n{text}");
         assert!(text.contains("rank 4"), "\n{text}");
     }
 
