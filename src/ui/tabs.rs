@@ -5060,15 +5060,23 @@ pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
     let wide = area.width >= 90;
     let top_h = if wide { 9 } else { 7 };
     let guard = guard_line(app);
-    let mut rows = vec![Constraint::Length(top_h), Constraint::Length(2)];
+    let show_phy = phy_fits(area.height, top_h, guard.is_some());
+    let mut rows = vec![Constraint::Length(top_h)];
+    if show_phy {
+        rows.push(Constraint::Length(PHY_H));
+        rows.push(Constraint::Length(1));
+    } else {
+        rows.push(Constraint::Length(2));
+    }
     if guard.is_some() {
         rows.push(Constraint::Length(1));
     }
     rows.push(Constraint::Min(5));
     let chunks = Layout::vertical(rows).split(area);
     let top = chunks[0];
-    let strip = chunks[1];
-    let graphs_at = if guard.is_some() { 3 } else { 2 };
+    let strip_at = if show_phy { 2 } else { 1 };
+    let strip = chunks[strip_at];
+    let graphs_at = strip_at + 1 + usize::from(guard.is_some());
     let split = if wide { 64 } else { 58 };
     let [sig_area, spd_area] = Layout::horizontal([
         Constraint::Percentage(split),
@@ -5078,6 +5086,9 @@ pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
 
     signal_panel(f, sig_area, app, s, wide);
     speed_panel(f, spd_area, app, wide);
+    if show_phy {
+        link_phy(f, chunks[1], app, s);
+    }
     network_strip(f, strip, app, s);
     if let Some((text, style)) = guard {
         let line = truncate(&text, area.width as usize);
@@ -5122,6 +5133,226 @@ fn guard_line(app: &App) -> Option<(String, Style)> {
     None
 }
 
+/// Rows of the LINK · PHY panel: two borders and four lines per leg.
+const PHY_H: u16 = 6;
+
+/// Top MCS index the bar spans. LTE: TS 36.213 Table 7.1.7.1-1 (DL) and Table
+/// 8.6.1-1 (UL, where 29..31 are redundancy versions, not a higher modulation).
+/// NR: TS 38.214 Tables 5.1.3.1-1 and 5.1.3.1-3 top at 28, Table 5.1.3.1-2 at 27.
+const MCS_TOP: f32 = 28.0;
+
+/// Top CQI index: TS 36.213 Table 7.2.3-1 and TS 38.214 Table 5.2.2.1-2.
+const CQI_TOP: f32 = 15.0;
+
+/// UE transmit power domain in dBm. The top is power class 3 (TS 36.101 6.2.2
+/// and TS 38.101-1 6.2.1); the floor is the minimum output power of TS 36.101
+/// 6.3.2 and TS 38.101-1 6.3.1. The table numbers are unverified on this host.
+const UE_TX: (f32, f32) = (-40.0, 23.0);
+
+/// Widest PHY bar: past this a wider terminal only stretches the same reading.
+const PHY_BAR_MAX: usize = 24;
+
+/// The PHY panel only takes rows the graphs can spare: SIGNAL GRAPHS keeps 11
+/// rows (two per series), and the strip loses its spacer row while it shows.
+fn phy_fits(body_h: u16, top_h: u16, guard: bool) -> bool {
+    body_h >= top_h + PHY_H + 1 + u16::from(guard) + 11
+}
+
+/// A bar over a spec domain, as its filled and empty parts. None outside the
+/// domain: a clamped full bar would claim a reading the table does not have.
+fn phy_bar(value: f32, lo: f32, hi: f32, cells: usize) -> Option<(String, String)> {
+    if !(lo..=hi).contains(&value) || hi <= lo {
+        return None;
+    }
+    let filled = (((value - lo) / (hi - lo)) * cells as f32).round() as usize;
+    let filled = filled.min(cells);
+    Some(("█".repeat(filled), "░".repeat(cells - filled)))
+}
+
+/// One part of a PHY row: text, or a bar over `(value, lo, hi)`.
+enum PhySeg {
+    Text(String, Style),
+    Bar(Option<f32>, f32, f32),
+}
+
+/// Lays one PHY row out in `width` cells. The bars share what the texts leave,
+/// the first bar takes the odd cell, no bar grows past `PHY_BAR_MAX`, and a bar
+/// under four cells is dropped while its texts stay.
+fn phy_line(segs: Vec<PhySeg>, width: usize, t: &Theme) -> Line<'static> {
+    let in_domain = |v: &Option<f32>, lo: f32, hi: f32| v.is_some_and(|v| (lo..=hi).contains(&v));
+    let texts: usize = segs
+        .iter()
+        .map(|s| match s {
+            PhySeg::Text(x, _) => width_of(x),
+            PhySeg::Bar(..) => 0,
+        })
+        .sum();
+    let bars = segs
+        .iter()
+        .filter(|s| matches!(s, PhySeg::Bar(v, lo, hi) if in_domain(v, *lo, *hi)))
+        .count();
+    // One space before each bar, and one free cell at the right edge.
+    let room = width.saturating_sub(texts + bars + 1);
+    let mut share = if bars > 0 { room % bars } else { 0 };
+    let mut spans = Vec::new();
+    for seg in segs {
+        match seg {
+            PhySeg::Text(x, style) => spans.push(Span::styled(x, style)),
+            PhySeg::Bar(v, lo, hi) => {
+                if !in_domain(&v, lo, hi) {
+                    continue;
+                }
+                let cells = (room / bars + std::mem::take(&mut share)).min(PHY_BAR_MAX);
+                if cells < 4 {
+                    continue;
+                }
+                if let Some((on, off)) = v.and_then(|v| phy_bar(v, lo, hi, cells)) {
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(on, Style::default().fg(t.accent)));
+                    spans.push(Span::styled(off, Style::default().fg(t.dim)));
+                }
+            }
+        }
+    }
+    Line::from(spans)
+}
+
+/// The four rows of one leg: heading, MCS, CQI and transmit power.
+struct PhyLeg {
+    heading: String,
+    dl_mcs: Option<u8>,
+    dl_mcs_secondary: Option<u8>,
+    ul_mcs: Option<u8>,
+    cqi: Option<u8>,
+    cqi_tail: Option<String>,
+    tx_label: &'static str,
+    tx_dbm: Option<f32>,
+    tx_tail: Option<String>,
+}
+
+fn phy_leg_lines(leg: &PhyLeg, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(t.dim);
+    let val = Style::default().fg(t.fg);
+    let num = |v: Option<u8>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+    let dl = match (leg.dl_mcs, leg.dl_mcs_secondary) {
+        (Some(p), Some(s)) => format!("{p}/{s}"),
+        (p, _) => num(p),
+    };
+    let f = |v: Option<u8>| v.map(f32::from);
+    let mut lines = vec![Line::from(vec![Span::styled(
+        leg.heading.clone(),
+        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+    )])];
+    lines.push(phy_line(
+        vec![
+            PhySeg::Text(pad("MCS", 4), dim),
+            PhySeg::Text(format!("DL {dl}"), val),
+            PhySeg::Bar(f(leg.dl_mcs), 0.0, MCS_TOP),
+            PhySeg::Text(format!(" UL {}", num(leg.ul_mcs)), val),
+            PhySeg::Bar(f(leg.ul_mcs), 0.0, MCS_TOP),
+        ],
+        width,
+        t,
+    ));
+    let mut cqi = vec![
+        PhySeg::Text(pad("CQI", 4), dim),
+        PhySeg::Text(cqi_label(leg.cqi), val),
+        PhySeg::Bar(f(leg.cqi), 0.0, CQI_TOP),
+    ];
+    if let Some(tail) = &leg.cqi_tail {
+        cqi.push(PhySeg::Text(format!(" {tail}"), val));
+    }
+    lines.push(phy_line(cqi, width, t));
+    let tx = leg
+        .tx_dbm
+        .map(|v| format!("{v:.0} dBm"))
+        .unwrap_or_else(|| "-".into());
+    let mut row = vec![
+        PhySeg::Text(pad("TX", 4), dim),
+        PhySeg::Text(format!("{}{tx}", leg.tx_label), val),
+        PhySeg::Bar(leg.tx_dbm, UE_TX.0, UE_TX.1),
+    ];
+    if let Some(tail) = &leg.tx_tail {
+        row.push(PhySeg::Text(format!(" {tail}"), val));
+    }
+    lines.push(phy_line(row, width, t));
+    lines
+}
+
+/// LINK · PHY: bandwidth, MCS, CQI and transmit power per leg. The bars show
+/// where a value sits in its spec domain; they carry no verdict.
+fn link_phy(f: &mut Frame, area: Rect, app: &App, s: &Snapshot) {
+    let t = &app.theme;
+    let block = panel("LINK · PHY".to_string(), t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let sig = &s.signal;
+    let dash = |v: Option<&str>| v.unwrap_or("-").to_string();
+    let lte = PhyLeg {
+        heading: format!(
+            "LTE · DL {} · UL {}",
+            dash(sig.dl_bw.as_deref()),
+            dash(sig.ul_bw.as_deref())
+        ),
+        dl_mcs: sig.dl_mcs,
+        dl_mcs_secondary: sig.dl_mcs_secondary,
+        ul_mcs: sig.ul_mcs,
+        cqi: sig.cqi,
+        cqi_tail: None,
+        tx_label: "PUSCH ",
+        tx_dbm: sig.pusch_dbm,
+        tx_tail: Some(format!(
+            "PUCCH {}",
+            sig.pucch_dbm
+                .map(|v| format!("{v:.0} dBm"))
+                .unwrap_or_else(|| "-".into())
+        )),
+    };
+    // Two legs of 38 cells and a gap, or the LTE leg alone.
+    let Some(nr) = sig.nr.as_ref().filter(|_| inner.width >= 77) else {
+        let lines = phy_leg_lines(&lte, inner.width as usize, t);
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    };
+    let mut heading = format!(
+        "NR · DL {} · UL {}",
+        dash(nr.dl_bw.as_deref()),
+        dash(nr.ul_bw.as_deref())
+    );
+    if let Some(r) = nr.rank {
+        heading.push_str(&format!(" · rank {r}"));
+    }
+    let nr_leg = PhyLeg {
+        heading,
+        dl_mcs: nr.dl_mcs,
+        dl_mcs_secondary: None,
+        ul_mcs: nr.ul_mcs,
+        cqi: nr.cqi,
+        cqi_tail: nr.bler_pct.map(|b| format!("BLER {b:.1}%")),
+        tx_label: "",
+        tx_dbm: nr.txpower_dbm,
+        tx_tail: None,
+    };
+    let left_w = (inner.width - 1) / 2;
+    let left = Rect {
+        width: left_w,
+        ..inner
+    };
+    let right = Rect {
+        x: inner.x + left_w + 1,
+        width: inner.width - left_w - 1,
+        ..inner
+    };
+    f.render_widget(
+        Paragraph::new(phy_leg_lines(&lte, left.width as usize, t)),
+        left,
+    );
+    f.render_widget(
+        Paragraph::new(phy_leg_lines(&nr_leg, right.width as usize, t)),
+        right,
+    );
+}
+
 /// One signal metric: value, physical domain and its two 3GPP thresholds.
 struct Metric {
     label: &'static str,
@@ -5144,6 +5375,11 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
     let block = panel(title.to_string(), t);
     let inner = block.inner(area);
     f.render_widget(block, area);
+
+    if kind != crate::app::SignalPanel::LteGauges && legs_fit(inner.width, inner.height, wide) {
+        two_legs(f, inner, app, s, kind);
+        return;
+    }
 
     if kind == crate::app::SignalPanel::NrBars {
         let bars = s.connection.nr_bars.min(5) as usize;
@@ -5188,83 +5424,136 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
 
     let nr = s.signal.nr.clone().unwrap_or_default();
     let fiveg = kind == crate::app::SignalPanel::NrGauges;
-    let rows: Vec<Metric> = if fiveg {
-        vec![
-            Metric {
-                label: "RSRP",
-                value: nr.rsrp_dbm,
-                min: RSRP_RANGE.0,
-                max: RSRP_RANGE.1,
-                poor_until: -100.0,
-                fair_until: -80.0,
-                unit: "dBm",
-            },
-            Metric {
-                label: "RSRQ",
-                value: nr.rsrq_db,
-                min: RSRQ_RANGE.0,
-                max: RSRQ_RANGE.1,
-                poor_until: -15.0,
-                fair_until: -10.0,
-                unit: "dB",
-            },
-            Metric {
-                label: "SINR",
-                value: nr.sinr_db,
-                min: SINR_RANGE.0,
-                max: SINR_RANGE.1,
-                poor_until: 10.0,
-                fair_until: 20.0,
-                unit: "dB",
-            },
-        ]
+    let rows = if fiveg {
+        nr_metrics(&nr)
     } else {
-        vec![
-            Metric {
-                label: "RSRP",
-                value: s.signal.rsrp_dbm,
-                min: RSRP_RANGE.0,
-                max: RSRP_RANGE.1,
-                poor_until: -100.0,
-                fair_until: -80.0,
-                unit: "dBm",
-            },
-            Metric {
-                label: "RSRQ",
-                value: s.signal.rsrq_db,
-                min: RSRQ_RANGE.0,
-                max: RSRQ_RANGE.1,
-                poor_until: -15.0,
-                fair_until: -10.0,
-                unit: "dB",
-            },
-            Metric {
-                label: "SINR",
-                value: s.signal.sinr_db,
-                min: SINR_RANGE.0,
-                max: SINR_RANGE.1,
-                poor_until: 10.0,
-                fair_until: 20.0,
-                unit: "dB",
-            },
-            Metric {
-                label: "RSSI",
-                value: s.signal.rssi_dbm,
-                min: -113.0,
-                max: -51.0,
-                poor_until: -95.0,
-                fair_until: -75.0,
-                unit: "dBm",
-            },
-        ]
+        lte_metrics(s)
     };
+    let mut lines = gauge_rows(&rows, inner.width as usize, t);
 
+    lines.push(Line::from(""));
+    lines.push(facts_line(s, fiveg.then_some(&nr), t));
+    // Secondary NR facts on their own line: they do not fit the primary one
+    // and, on this firmware, they are often all that arrives.
+    if fiveg {
+        for l in nr_aux_lines(&nr, inner.width as usize) {
+            lines.push(Line::from(Span::styled(l, Style::default().fg(t.dim))));
+        }
+    }
+
+    if wide && inner.height as usize > lines.len() + 1 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled(" quality ", Style::default().fg(t.dim)),
+            Span::styled(
+                "▮".repeat(s.connection.nr_bars.min(5) as usize)
+                    + &"▯".repeat(5 - s.connection.nr_bars.min(5) as usize),
+                Style::default().fg(if s.connection.nr_bars >= 3 {
+                    t.ok
+                } else {
+                    t.warn
+                }),
+            ),
+            Span::styled(
+                format!(
+                    "  {} bars · ENDC {} · the ruler zones are the 3GPP thresholds",
+                    s.connection.nr_bars,
+                    if s.connection.endc { "on" } else { "off" }
+                ),
+                Style::default().fg(t.dim),
+            ),
+        ]));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The NR leg's three gauges.
+fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
+    vec![
+        Metric {
+            label: "RSRP",
+            value: nr.rsrp_dbm,
+            min: RSRP_RANGE.0,
+            max: RSRP_RANGE.1,
+            poor_until: -100.0,
+            fair_until: -80.0,
+            unit: "dBm",
+        },
+        Metric {
+            label: "RSRQ",
+            value: nr.rsrq_db,
+            min: RSRQ_RANGE.0,
+            max: RSRQ_RANGE.1,
+            poor_until: -15.0,
+            fair_until: -10.0,
+            unit: "dB",
+        },
+        Metric {
+            label: "SINR",
+            value: nr.sinr_db,
+            min: SINR_RANGE.0,
+            max: SINR_RANGE.1,
+            poor_until: 10.0,
+            fair_until: 20.0,
+            unit: "dB",
+        },
+    ]
+}
+
+/// The LTE leg's four gauges.
+fn lte_metrics(s: &crate::model::Snapshot) -> Vec<Metric> {
+    vec![
+        Metric {
+            label: "RSRP",
+            value: s.signal.rsrp_dbm,
+            min: RSRP_RANGE.0,
+            max: RSRP_RANGE.1,
+            poor_until: -100.0,
+            fair_until: -80.0,
+            unit: "dBm",
+        },
+        Metric {
+            label: "RSRQ",
+            value: s.signal.rsrq_db,
+            min: RSRQ_RANGE.0,
+            max: RSRQ_RANGE.1,
+            poor_until: -15.0,
+            fair_until: -10.0,
+            unit: "dB",
+        },
+        Metric {
+            label: "SINR",
+            value: s.signal.sinr_db,
+            min: SINR_RANGE.0,
+            max: SINR_RANGE.1,
+            poor_until: 10.0,
+            fair_until: 20.0,
+            unit: "dB",
+        },
+        Metric {
+            label: "RSSI",
+            value: s.signal.rssi_dbm,
+            min: -113.0,
+            max: -51.0,
+            poor_until: -95.0,
+            fair_until: -75.0,
+            unit: "dBm",
+        },
+    ]
+}
+
+/// One gauge per metric in `width` cells: label, value, quality word, ruler.
+/// The no-reading text shortens when the full one would overrun the leg.
+fn gauge_rows(rows: &[Metric], width: usize, t: &Theme) -> Vec<Line<'static>> {
     let label_w = 6usize;
     let val_w = 11usize;
     let qual_w = 6usize;
-    let ruler_w = (inner.width as usize)
-        .saturating_sub(label_w + val_w + qual_w + 3)
-        .max(8);
+    let ruler_w = width.saturating_sub(label_w + val_w + qual_w + 3).max(8);
+    let no_reading = if width_of("no reading from this firmware") <= width.saturating_sub(23) {
+        "no reading from this firmware"
+    } else {
+        "no reading"
+    };
     let mut lines: Vec<Line> = Vec::new();
     for m in rows.iter() {
         let colour = match m.label {
@@ -5299,19 +5588,26 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
             spans.extend(crate::ui::widgets::ruler(v as f64, &spec, t.ok, t.warn, t.danger).spans);
         } else {
             spans.push(Span::styled(
-                "no reading from this firmware".to_string(),
+                no_reading.to_string(),
                 Style::default().fg(t.dim),
             ));
         }
         lines.push(Line::from(spans));
     }
+    lines
+}
 
-    lines.push(Line::from(""));
+/// The facts line under the gauges: the NR leg's when `nr` is given.
+fn facts_line(
+    s: &crate::model::Snapshot,
+    fiveg: Option<&crate::model::Nr>,
+    t: &Theme,
+) -> Line<'static> {
     let mut facts = vec![Span::styled(
         format!(" {}", s.plmn.name),
         Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
     )];
-    let detail = if fiveg {
+    let detail = if let Some(nr) = fiveg {
         format!(
             " · {} · N-band {} · {} MHz · DL MCS {} · PCI {}",
             s.connection.net_type,
@@ -5345,39 +5641,110 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
         )
     };
     facts.push(Span::styled(detail, Style::default().fg(t.dim)));
-    lines.push(Line::from(facts));
-    // Secondary NR facts on their own line: they do not fit the primary one
-    // and, on this firmware, they are often all that arrives.
-    if fiveg {
-        for l in nr_aux_lines(&nr, inner.width as usize) {
-            lines.push(Line::from(Span::styled(l, Style::default().fg(t.dim))));
-        }
-    }
+    Line::from(facts)
+}
 
-    if wide && inner.height as usize > lines.len() + 1 {
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled(" quality ", Style::default().fg(t.dim)),
+/// Both NSA legs fit side by side: the wide layout, two legs of 34 cells
+/// (label 6, value 11, quality 6, three gaps, ruler 8) and a gap, and the
+/// five gauge rows plus the note and the facts line.
+fn legs_fit(inner_w: u16, inner_h: u16, wide: bool) -> bool {
+    wide && inner_w >= 69 && inner_h >= 7
+}
+
+/// The LTE anchor and the NR leg side by side: the LTE gauges on the left,
+/// the NR gauges or the NR bars glyph on the right, then one line for the
+/// bars note and one for the LTE facts.
+fn two_legs(
+    f: &mut Frame,
+    inner: Rect,
+    app: &App,
+    s: &crate::model::Snapshot,
+    kind: crate::app::SignalPanel,
+) {
+    let t = &app.theme;
+    let left_w = 34u16;
+    let left = Rect {
+        height: 5,
+        width: left_w,
+        ..inner
+    };
+    let right = Rect {
+        x: inner.x + left_w + 1,
+        width: inner.width - left_w - 1,
+        height: 5,
+        ..inner
+    };
+    let heading = |leg: &str, band: Option<&str>, mhz: Option<u32>| {
+        Line::from(vec![
             Span::styled(
-                "▮".repeat(s.connection.nr_bars.min(5) as usize)
-                    + &"▯".repeat(5 - s.connection.nr_bars.min(5) as usize),
-                Style::default().fg(if s.connection.nr_bars >= 3 {
-                    t.ok
-                } else {
-                    t.warn
-                }),
+                leg.to_string(),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!(
-                    "  {} bars · ENDC {} · the ruler zones are the 3GPP thresholds",
-                    s.connection.nr_bars,
-                    if s.connection.endc { "on" } else { "off" }
+                    " · {} · {} MHz",
+                    band.unwrap_or("-"),
+                    mhz.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
                 ),
                 Style::default().fg(t.dim),
             ),
+        ])
+    };
+    let mut lte = vec![heading("LTE", s.signal.band.as_deref(), s.signal.dl_mhz)];
+    lte.extend(gauge_rows(&lte_metrics(s), left.width as usize, t));
+    f.render_widget(Paragraph::new(lte), left);
+
+    let nr = s.signal.nr.clone().unwrap_or_default();
+    let right_w = right.width as usize;
+    let mut rhs = Vec::new();
+    let mut note = Line::from("");
+    if kind == crate::app::SignalPanel::NrGauges {
+        rhs.push(heading("NR", nr.band.as_deref(), nr.dl_mhz));
+        rhs.extend(gauge_rows(&nr_metrics(&nr), right_w, t));
+    } else {
+        let bars = s.connection.nr_bars.min(5) as usize;
+        rhs.push(Line::from(vec![
+            Span::styled("NR bars ", Style::default().fg(t.dim)),
+            Span::styled(
+                "█".repeat(bars) + &"░".repeat(5 - bars),
+                Style::default().fg(if bars >= 3 { t.ok } else { t.warn }),
+            ),
+            Span::styled(
+                format!(
+                    "  {bars}/5 · ENDC {}",
+                    if s.connection.endc { "on" } else { "off" }
+                ),
+                Style::default().fg(t.fg),
+            ),
         ]));
+        if let Some(nr) = s.signal.nr.as_ref() {
+            let mut aux = nr_aux_lines_head(nr, right_w, "still reports");
+            if aux.len() > 4 {
+                aux.truncate(4);
+                let last = &mut aux[3];
+                *last = if width_of(last) < right_w {
+                    format!("{last}…")
+                } else {
+                    truncate(last, right_w)
+                };
+            }
+            for l in aux {
+                rhs.push(Line::from(Span::styled(l, Style::default().fg(t.dim))));
+            }
+        }
+        note = Line::from(Span::styled(
+            "NR is attached: the firmware sends the nr fields empty here",
+            Style::default().fg(t.warn),
+        ));
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(rhs), right);
+
+    let foot = Rect {
+        y: inner.y + 5,
+        height: 2,
+        ..inner
+    };
+    f.render_widget(Paragraph::new(vec![note, facts_line(s, None, t)]), foot);
 }
 
 /// CQI as the panels print it. Six or below carries the word `weak`: the LTE
@@ -5815,8 +6182,8 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::{
         align_body, align_face, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
-        path_budget, split, throughput_panel, visible_rows, wrap_to_cells, AlignRow, PathForm,
-        GAUGE_SPAN,
+        path_budget, phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells,
+        AlignRow, PathForm, GAUGE_SPAN, MCS_TOP,
     };
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -5944,6 +6311,29 @@ mod tests {
         assert_eq!(cqi_label(Some(7)), "7");
         assert_eq!(cqi_label(Some(15)), "15");
         assert_eq!(cqi_label(None), "-");
+    }
+
+    #[test]
+    fn phy_bar_refuses_values_outside_its_domain() {
+        assert_eq!(
+            phy_bar(30.0, 0.0, MCS_TOP, 10),
+            None,
+            "UL 29..31 are not indices"
+        );
+        let (on, off) = phy_bar(14.0, 0.0, MCS_TOP, 10).expect("in domain");
+        assert_eq!((on.chars().count(), off.chars().count()), (5, 5));
+        let (on, off) = phy_bar(0.0, 0.0, MCS_TOP, 10).expect("the floor is in domain");
+        assert_eq!((on.chars().count(), off.chars().count()), (0, 10));
+        assert_eq!(phy_bar(-41.0, -40.0, 23.0, 10), None);
+    }
+
+    #[test]
+    fn phy_panel_yields_to_the_graphs() {
+        assert!(phy_fits(27, 9, false));
+        assert!(!phy_fits(26, 9, false));
+        assert!(phy_fits(28, 9, true));
+        assert!(!phy_fits(27, 9, true));
+        assert!(phy_fits(25, 7, false));
     }
 
     #[test]

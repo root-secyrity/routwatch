@@ -2538,6 +2538,68 @@ mod tests {
         assert!(text.contains("4/5"));
     }
 
+    fn fixture_5g_app() -> App {
+        let snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../../fixtures/sample-snapshot-5g.json"))
+                .expect("5g fixture");
+        let mut app = fixture_app();
+        app.on_snapshot(snap, 0);
+        app.view = View::Gauges;
+        app
+    }
+
+    #[test]
+    fn the_link_phy_panel_shows_both_legs() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        // The aux line of the base frame already holds `BLER 0.0%`, so only the
+        // text after the panel title counts.
+        let (_, phy) = text
+            .split_once("LINK · PHY")
+            .unwrap_or_else(|| panic!("no LINK · PHY panel\n{text}"));
+        for want in ["PUSCH 2 dBm", "PUCCH 1 dBm", "BLER 0.0%", "rank 4"] {
+            assert!(phy.contains(want), "{want} missing from the panel\n{text}");
+        }
+        for (w, h) in [(120, 18), (80, 24)] {
+            let small = render_to_string(&app, w, h);
+            assert!(
+                !small.contains("LINK · PHY"),
+                "the graphs keep their rows at {w}x{h}\n{small}"
+            );
+        }
+    }
+
+    #[test]
+    fn nsa_gauges_show_both_legs_side_by_side() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        assert!(text.contains("SIGNAL · 5G NR"), "\n{text}");
+        assert!(
+            text.contains("RSSI"),
+            "the LTE anchor keeps its gauges\n{text}"
+        );
+        assert!(text.contains("NR · N41 · 2644 MHz"), "\n{text}");
+        let narrow = render_to_string(&app, 100, 40);
+        assert!(
+            !narrow.contains("RSSI"),
+            "100 columns keep the single NR leg\n{narrow}"
+        );
+    }
+
+    #[test]
+    fn the_bars_panel_keeps_the_lte_gauges() {
+        let mut app = fixture_app();
+        app.view = View::Gauges;
+        if let Some(s) = app.snap.as_mut() {
+            s.connection.endc = true;
+            s.connection.nr_bars = 4;
+        }
+        let text = render_to_string(&app, 120, 34);
+        for want in ["RSSI", "4/5", "the firmware sends the nr fields empty"] {
+            assert!(text.contains(want), "{want} missing\n{text}");
+        }
+    }
+
     /// The aux line must wrap to the panel width instead of being clipped by
     /// the non-wrapping paragraph.
     #[test]
