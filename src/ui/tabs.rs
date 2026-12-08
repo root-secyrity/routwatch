@@ -5659,9 +5659,27 @@ fn legs_fit(inner_w: u16, inner_h: u16, wide: bool) -> bool {
     wide && inner_w >= 69 && inner_h >= 7
 }
 
-/// The LTE anchor and the NR leg side by side: the LTE gauges on the left,
-/// the NR gauges or the NR bars glyph on the right, then one line for the
-/// bars note and one for the LTE facts.
+/// Even halves of `inner` at its full height, with one blank column between
+/// them; the left half takes the odd column out.
+fn legs_halves(inner: Rect) -> (Rect, Rect) {
+    let left_w = inner.width.saturating_sub(1) / 2;
+    let left = Rect {
+        width: left_w,
+        ..inner
+    };
+    let right = Rect {
+        x: inner.x + left_w + 1,
+        width: inner.width.saturating_sub(left_w + 1),
+        ..inner
+    };
+    (left, right)
+}
+
+/// The LTE anchor and the NR leg. With NR gauges, or NR fields to list beside
+/// the bars, the legs take even halves. With the bars alone the right half
+/// would carry one line, so the LTE gauges take the whole width and the bars
+/// sit on the LTE heading row. Then one line for the bars note and one for the
+/// LTE facts.
 fn two_legs(
     f: &mut Frame,
     inner: Rect,
@@ -5670,18 +5688,7 @@ fn two_legs(
     kind: crate::app::SignalPanel,
 ) {
     let t = &app.theme;
-    let left_w = 34u16;
-    let left = Rect {
-        height: 5,
-        width: left_w,
-        ..inner
-    };
-    let right = Rect {
-        x: inner.x + left_w + 1,
-        width: inner.width - left_w - 1,
-        height: 5,
-        ..inner
-    };
+    let (half_l, half_r) = legs_halves(inner);
     let heading = |leg: &str, band: Option<&str>, mhz: Option<u32>| {
         Line::from(vec![
             Span::styled(
@@ -5698,20 +5705,17 @@ fn two_legs(
             ),
         ])
     };
-    let mut lte = vec![heading("LTE", s.signal.band.as_deref(), s.signal.dl_mhz)];
-    lte.extend(gauge_rows(&lte_metrics(s), left.width as usize, t));
-    f.render_widget(Paragraph::new(lte), left);
 
     let nr = s.signal.nr.clone().unwrap_or_default();
-    let right_w = right.width as usize;
     let mut rhs = Vec::new();
     let mut note = Line::from("");
+    let mut bars_line: Option<Line> = None;
     if kind == crate::app::SignalPanel::NrGauges {
         rhs.push(heading("NR", nr.band.as_deref(), nr.dl_mhz));
-        rhs.extend(gauge_rows(&nr_metrics(&nr), right_w, t));
+        rhs.extend(gauge_rows(&nr_metrics(&nr), half_r.width as usize, t));
     } else {
         let bars = s.connection.nr_bars.min(5) as usize;
-        rhs.push(Line::from(vec![
+        bars_line = Some(Line::from(vec![
             Span::styled("NR bars ", Style::default().fg(t.dim)),
             Span::styled(
                 "█".repeat(bars) + &"░".repeat(5 - bars),
@@ -5726,6 +5730,7 @@ fn two_legs(
             ),
         ]));
         if let Some(nr) = s.signal.nr.as_ref() {
+            let right_w = half_r.width as usize;
             let mut aux = nr_aux_lines_head(nr, right_w, "still reports");
             if aux.len() > 4 {
                 aux.truncate(4);
@@ -5745,7 +5750,34 @@ fn two_legs(
             Style::default().fg(t.warn),
         ));
     }
-    f.render_widget(Paragraph::new(rhs), right);
+
+    let mut lte_head = heading("LTE", s.signal.band.as_deref(), s.signal.dl_mhz);
+    // The gauge rows end three cells short of the width; bars on the heading
+    // end with them.
+    let gap = bars_line.as_ref().map(|b| {
+        (inner.width as usize)
+            .saturating_sub(3)
+            .saturating_sub(lte_head.width() + b.width())
+    });
+    let (left, right) = match (bars_line, gap) {
+        (Some(bars), Some(gap)) if rhs.is_empty() && gap >= 2 => {
+            lte_head.spans.push(Span::raw(" ".repeat(gap)));
+            lte_head.spans.extend(bars.spans);
+            (inner, None)
+        }
+        (bars, _) => {
+            if let Some(bars) = bars {
+                rhs.insert(0, bars);
+            }
+            (half_l, Some(half_r))
+        }
+    };
+    let mut lte = vec![lte_head];
+    lte.extend(gauge_rows(&lte_metrics(s), left.width as usize, t));
+    f.render_widget(Paragraph::new(lte), Rect { height: 5, ..left });
+    if let Some(right) = right {
+        f.render_widget(Paragraph::new(rhs), Rect { height: 5, ..right });
+    }
 
     let foot = Rect {
         y: inner.y + 5,

@@ -2579,10 +2579,73 @@ mod tests {
             "the LTE anchor keeps its gauges\n{text}"
         );
         assert!(text.contains("NR · N41 · 2644 MHz"), "\n{text}");
+        let rsrp = text
+            .lines()
+            .find(|l| l.contains("│RSRP"))
+            .unwrap_or_else(|| panic!("no RSRP gauge row\n{text}"));
+        let runs = ruler_runs(rsrp);
+        assert_eq!(runs.len(), 2, "one ruler per leg: {rsrp}");
+        assert_eq!(runs[0], runs[1], "the legs split the panel evenly: {rsrp}");
         let narrow = render_to_string(&app, 100, 40);
         assert!(
             !narrow.contains("RSSI"),
             "100 columns keep the single NR leg\n{narrow}"
+        );
+    }
+
+    /// Lengths of the gauge rulers on one rendered row, left to right.
+    fn ruler_runs(line: &str) -> Vec<usize> {
+        let mut runs = Vec::new();
+        let mut cur = 0usize;
+        for c in line.chars() {
+            if matches!(c, '█' | '┊' | '░') {
+                cur += 1;
+            } else if cur > 0 {
+                runs.push(cur);
+                cur = 0;
+            }
+        }
+        if cur > 0 {
+            runs.push(cur);
+        }
+        runs
+    }
+
+    /// With the NR bars and no other NR field the right half would hold one
+    /// line, so the LTE gauges take the whole panel and the bars ride on the
+    /// LTE heading.
+    #[test]
+    fn the_bars_state_gives_the_lte_gauges_the_full_width() {
+        let rsrp_runs = |bars: u8| {
+            let mut app = fixture_app();
+            app.view = View::Gauges;
+            if let Some(s) = app.snap.as_mut() {
+                s.connection.endc = bars > 0;
+                s.connection.nr_bars = bars;
+            }
+            let text = render_to_string(&app, 120, 34);
+            let row = text
+                .lines()
+                .find(|l| l.contains("│RSRP"))
+                .unwrap_or_else(|| panic!("no RSRP gauge row\n{text}"))
+                .to_string();
+            (ruler_runs(&row), text)
+        };
+        let (bars, text) = rsrp_runs(4);
+        let (single, lte) = rsrp_runs(0);
+        assert!(
+            lte.contains("SIGNAL · 4G"),
+            "the reference is the LTE panel\n{lte}"
+        );
+        assert_eq!(bars.len(), 1, "one leg in the bars state\n{text}");
+        assert_eq!(bars, single, "the same ruler as the LTE-only panel\n{text}");
+        let heading = text
+            .lines()
+            .find(|l| l.contains("LTE · B1"))
+            .unwrap_or_else(|| panic!("no LTE heading\n{text}"));
+        assert!(
+            heading.contains("4/5"),
+            "the bars share the heading: {heading}"
         );
     }
 
