@@ -87,6 +87,10 @@ why each one is stated instead of hidden.
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their
   rows. Every bar of the panel has one width and starts at one of two columns.
+  Index bars (MCS, CQI) use the accent colour and transmit
+  power bars the palette's value colour; the empty part of a bar is a thin floor
+  in the dim colour, and the label names every bar, so the colour adds nothing a
+  reader needs.
   With NSA and an NR PHY value, each leg takes a column with one row per metric,
   which makes the panel taller; when the graphs cannot spare the rows it shows the
   LTE leg alone. A value outside its domain prints its number with no bar: an
