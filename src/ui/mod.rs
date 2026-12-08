@@ -2625,9 +2625,8 @@ mod tests {
         }
     }
 
-    /// Index bars (MCS, CQI) take the accent and transmit power bars the
-    /// value colour; the empty part is a dim floor. In NSA each row holds one
-    /// kind in both legs: `MCS DL` an index, `PUSCH` beside NR `TX` a power.
+    /// Guards the bar colours stated in docs/limits.md. In NSA each row holds
+    /// one kind in both legs: `MCS DL` an index, `PUSCH` beside NR `TX` a power.
     #[test]
     fn link_phy_bars_take_their_kind_colour() {
         let app = fixture_5g_app();
