@@ -2593,7 +2593,7 @@ mod tests {
         for row in rows {
             let mut start = None;
             for (i, c) in row.chars().chain([' ']).enumerate() {
-                match (matches!(c, '█' | '░'), start) {
+                match (matches!(c, '▄' | '▁'), start) {
                     (true, None) => start = Some(i),
                     (false, Some(s)) => {
                         runs.push((s, i - s));
@@ -2623,6 +2623,41 @@ mod tests {
             let starts: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.0).collect();
             assert_eq!(starts.len(), 2, "two bar columns: {runs:?}\n{text}");
         }
+    }
+
+    /// Index bars (MCS, CQI) take the accent and transmit power bars the
+    /// value colour; the empty part is a dim floor. In NSA each row holds one
+    /// kind in both legs: `MCS DL` an index, `PUSCH` beside NR `TX` a power.
+    #[test]
+    fn link_phy_bars_take_their_kind_colour() {
+        let app = fixture_5g_app();
+        let (w, h) = (120, 40);
+        let buf = buffer_of(&app, w, h);
+        let cells = |needle: &str, glyph: &str| -> Vec<ratatui::style::Style> {
+            let y = row_with(&buf, w, h, needle);
+            (0..w)
+                .map(|x| &buf[(x, y)])
+                .filter(|c| c.symbol() == glyph)
+                .map(|c| c.style())
+                .collect()
+        };
+        let t = &app.theme;
+        let index = cells("MCS DL 27/13", "▄");
+        assert!(!index.is_empty(), "the MCS DL row carries no bar");
+        assert!(index.iter().all(|s| s.fg == Some(t.accent)), "{index:?}");
+        let power = cells("PUSCH", "▄");
+        assert!(!power.is_empty(), "the PUSCH row carries no bar");
+        assert!(power.iter().all(|s| s.fg == Some(t.value)), "{power:?}");
+        let floor = cells("PUSCH", "▁");
+        assert!(!floor.is_empty(), "the PUSCH row carries no floor");
+        assert!(floor.iter().all(|s| s.fg == Some(t.dim)), "{floor:?}");
+        let text = render_to_string(&app, w, h);
+        let rows = phy_rows(&text);
+        assert!(!rows.is_empty(), "no LINK · PHY panel\n{text}");
+        assert!(
+            rows.iter().all(|r| !r.contains(['█', '░'])),
+            "a full block or shade inside LINK · PHY\n{text}"
+        );
     }
 
     #[test]

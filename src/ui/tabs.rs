@@ -5180,13 +5180,23 @@ fn phy_fits(body_h: u16, top_h: u16, guard: bool, phy_h: u16) -> bool {
 
 /// A bar over a spec domain, as its filled and empty parts. None outside the
 /// domain: a clamped full bar would claim a reading the table does not have.
+/// The lower half block and the bottom eighth leave the top of every cell
+/// empty, so stacked rows read as separate bars instead of one block.
 fn phy_bar(value: f32, lo: f32, hi: f32, cells: usize) -> Option<(String, String)> {
     if !(lo..=hi).contains(&value) || hi <= lo {
         return None;
     }
     let filled = (((value - lo) / (hi - lo)) * cells as f32).round() as usize;
     let filled = filled.min(cells);
-    Some(("█".repeat(filled), "░".repeat(cells - filled)))
+    Some(("▄".repeat(filled), "▁".repeat(cells - filled)))
+}
+
+/// What a PHY bar measures, which sets its colour: an index (MCS, CQI) or a
+/// transmit power. The label names the metric, so the colour only groups.
+#[derive(Clone, Copy)]
+enum PhyKind {
+    Index,
+    Power,
 }
 
 /// One PHY metric: label, printed value and, when it has a spec domain, the
@@ -5195,6 +5205,7 @@ struct PhyRow {
     label: &'static str,
     value: String,
     bar: Option<(f32, f32, f32)>,
+    phy_kind: PhyKind,
 }
 
 /// Bar cells for a PHY column `col_w` wide: what is left after the label and
@@ -5234,8 +5245,12 @@ fn phy_column(
             .filter(|_| bar_w > 0)
             .and_then(|(v, lo, hi)| phy_bar(v, lo, hi, bar_w));
         if let Some((on, off)) = bar {
+            let colour = match row.phy_kind {
+                PhyKind::Index => t.accent,
+                PhyKind::Power => t.value,
+            };
             spans.push(Span::raw(" "));
-            spans.push(Span::styled(on, Style::default().fg(t.accent)));
+            spans.push(Span::styled(on, Style::default().fg(colour)));
             spans.push(Span::styled(off, Style::default().fg(t.dim)));
         }
         lines.push(Line::from(spans));
@@ -5250,6 +5265,7 @@ fn dbm_row(label: &'static str, v: Option<f32>) -> PhyRow {
             .map(|v| format!("{v:.0} dBm"))
             .unwrap_or_else(|| "-".into()),
         bar: v.map(|v| (v, UE_TX.0, UE_TX.1)),
+        phy_kind: PhyKind::Power,
     }
 }
 
@@ -5258,6 +5274,7 @@ fn index_row(label: &'static str, value: String, v: Option<u8>, top: f32) -> Phy
         label,
         value,
         bar: v.map(|v| (f32::from(v), 0.0, top)),
+        phy_kind: PhyKind::Index,
     }
 }
 
@@ -5296,6 +5313,7 @@ fn nr_phy_rows(nr: &crate::model::Nr) -> Vec<PhyRow> {
                 .map(|b| format!("{b:.1}%"))
                 .unwrap_or_else(|| "-".into()),
             bar: None,
+            phy_kind: PhyKind::Index,
         },
     ]
 }
@@ -6396,6 +6414,7 @@ mod tests {
         );
         let (on, off) = phy_bar(14.0, 0.0, MCS_TOP, 10).expect("in domain");
         assert_eq!((on.chars().count(), off.chars().count()), (5, 5));
+        assert_eq!((on.as_str(), off.as_str()), ("▄▄▄▄▄", "▁▁▁▁▁"));
         let (on, off) = phy_bar(0.0, 0.0, MCS_TOP, 10).expect("the floor is in domain");
         assert_eq!((on.chars().count(), off.chars().count()), (0, 10));
         assert_eq!(phy_bar(-41.0, -40.0, 23.0, 10), None);
