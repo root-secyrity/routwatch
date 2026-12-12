@@ -22,6 +22,7 @@
     "ul_mcs": 30,
     "cqi": 11,
     "pusch_dbm": 2.0,
+    "pucch_dbm": 1.0,
     "nr": null
   },
   "traffic": {

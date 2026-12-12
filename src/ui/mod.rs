@@ -2538,6 +2538,275 @@ mod tests {
         assert!(text.contains("4/5"));
     }
 
+    fn fixture_5g_app() -> App {
+        let snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../../fixtures/sample-snapshot-5g.json"))
+                .expect("5g fixture");
+        let mut app = fixture_app();
+        app.on_snapshot(snap, 0);
+        app.view = View::Gauges;
+        app
+    }
+
+    #[test]
+    fn the_link_phy_panel_shows_both_legs() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        // The aux line of the base frame already holds `BLER 0.0%`, so only the
+        // text after the panel title counts. The grid pads its columns, so the
+        // runs of spaces collapse before the checks.
+        let (_, phy) = text
+            .split_once("LINK · PHY")
+            .unwrap_or_else(|| panic!("no LINK · PHY panel\n{text}"));
+        let phy = collapse(phy);
+        for want in ["PUSCH 2 dBm", "PUCCH 1 dBm", "BLER 0.0%", "rank 4"] {
+            assert!(phy.contains(want), "{want} missing from the panel\n{text}");
+        }
+        for (w, h) in [(120, 18), (80, 24)] {
+            let small = render_to_string(&app, w, h);
+            assert!(
+                !small.contains("LINK · PHY"),
+                "the graphs keep their rows at {w}x{h}\n{small}"
+            );
+        }
+    }
+
+    /// Text with every run of whitespace folded to one space.
+    fn collapse(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The rows inside the LINK · PHY panel: after its title row, before its
+    /// closing corner. Empty when the frame has no such panel.
+    fn phy_rows(text: &str) -> Vec<String> {
+        text.lines()
+            .skip_while(|l| !l.contains("LINK · PHY"))
+            .skip(1)
+            .take_while(|l| !l.starts_with('└'))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Every bar on the PHY rows as (start column, length).
+    fn phy_bar_runs(rows: &[String]) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        for row in rows {
+            let mut start = None;
+            for (i, c) in row.chars().chain([' ']).enumerate() {
+                match (matches!(c, '▄' | '▁'), start) {
+                    (true, None) => start = Some(i),
+                    (false, Some(s)) => {
+                        runs.push((s, i - s));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        runs
+    }
+
+    /// One bar width for the whole panel and two columns of bars, so the
+    /// eye reads every value against the same scale.
+    #[test]
+    fn link_phy_bars_share_one_column_and_width() {
+        let mut lte = fixture_app();
+        lte.view = View::Gauges;
+        // LTE: MCS UL 30 is outside the index domain and draws no bar.
+        // 5G: five LTE bars and four NR bars (BLER has no domain).
+        for (app, want) in [(lte, 4usize), (fixture_5g_app(), 9)] {
+            let text = render_to_string(&app, 120, 40);
+            let runs = phy_bar_runs(&phy_rows(&text));
+            assert_eq!(runs.len(), want, "bar count\n{text}");
+            let widths: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.1).collect();
+            assert_eq!(widths.len(), 1, "one bar width: {runs:?}\n{text}");
+            let starts: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.0).collect();
+            assert_eq!(starts.len(), 2, "two bar columns: {runs:?}\n{text}");
+        }
+    }
+
+    /// Guards the bar colours stated in docs/limits.md. In NSA each row holds
+    /// one kind in both legs: `MCS DL` an index, `PUSCH` beside NR `TX` a power.
+    #[test]
+    fn link_phy_bars_take_their_kind_colour() {
+        let app = fixture_5g_app();
+        let (w, h) = (120, 40);
+        let buf = buffer_of(&app, w, h);
+        let cells = |needle: &str, glyph: &str| -> Vec<ratatui::style::Style> {
+            let y = row_with(&buf, w, h, needle);
+            (0..w)
+                .map(|x| &buf[(x, y)])
+                .filter(|c| c.symbol() == glyph)
+                .map(|c| c.style())
+                .collect()
+        };
+        let t = &app.theme;
+        let index = cells("MCS DL 27/13", "▄");
+        assert!(!index.is_empty(), "the MCS DL row carries no bar");
+        assert!(index.iter().all(|s| s.fg == Some(t.accent)), "{index:?}");
+        let power = cells("PUSCH", "▄");
+        assert!(!power.is_empty(), "the PUSCH row carries no bar");
+        assert!(power.iter().all(|s| s.fg == Some(t.value)), "{power:?}");
+        let floor = cells("PUSCH", "▁");
+        assert!(!floor.is_empty(), "the PUSCH row carries no floor");
+        assert!(floor.iter().all(|s| s.fg == Some(t.dim)), "{floor:?}");
+        let text = render_to_string(&app, w, h);
+        let rows = phy_rows(&text);
+        assert!(!rows.is_empty(), "no LINK · PHY panel\n{text}");
+        assert!(
+            rows.iter().all(|r| !r.contains(['█', '░'])),
+            "a full block or shade inside LINK · PHY\n{text}"
+        );
+    }
+
+    #[test]
+    fn nsa_link_phy_takes_a_row_per_metric() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        let rows = phy_rows(&text);
+        assert_eq!(rows.len(), 6, "a heading and five metrics\n{text}");
+        let phy = collapse(&rows.join("\n"));
+        for want in [
+            "MCS DL 27/13",
+            "MCS UL 3",
+            "CQI 14",
+            "PUSCH 2 dBm",
+            "PUCCH 1 dBm",
+            "MCS DL 28",
+            "MCS UL 12",
+            "CQI 10",
+            "TX -25 dBm",
+            "BLER 0.0%",
+            "rank 4",
+        ] {
+            assert!(phy.contains(want), "{want} missing\n{text}");
+        }
+        // The two extra rows come out of the graphs, which still draw every
+        // series at the smallest height that holds them.
+        let short = render_to_string(&app, 120, 32);
+        assert_eq!(phy_rows(&short).len(), 6, "\n{short}");
+        let (_, graphs) = short
+            .split_once("SIGNAL GRAPHS")
+            .unwrap_or_else(|| panic!("no graphs\n{short}"));
+        for label in ["RSRP", "RSRQ", "SINR"] {
+            assert!(graphs.contains(label), "{label} missing at 120x32\n{short}");
+        }
+    }
+
+    #[test]
+    fn nsa_link_phy_falls_back_to_lte_when_short() {
+        let app = fixture_5g_app();
+        for (w, h, both) in [
+            (120, 31, false),
+            (120, 32, true),
+            (79, 40, true),
+            (78, 40, false),
+        ] {
+            let text = render_to_string(&app, w, h);
+            let phy = collapse(&phy_rows(&text).join("\n"));
+            assert!(
+                phy.contains("PUSCH"),
+                "the LTE leg stays at {w}x{h}\n{text}"
+            );
+            assert_eq!(phy.contains("NR · N41"), both, "NR leg at {w}x{h}\n{text}");
+            assert_eq!(phy.contains("BLER"), both, "NR rows at {w}x{h}\n{text}");
+        }
+    }
+
+    #[test]
+    fn nsa_gauges_show_both_legs_side_by_side() {
+        let app = fixture_5g_app();
+        let text = render_to_string(&app, 120, 40);
+        assert!(text.contains("SIGNAL · 5G NR"), "\n{text}");
+        assert!(
+            text.contains("RSSI"),
+            "the LTE anchor keeps its gauges\n{text}"
+        );
+        assert!(text.contains("NR · N41 · 2644 MHz"), "\n{text}");
+        let rsrp = text
+            .lines()
+            .find(|l| l.contains("│RSRP"))
+            .unwrap_or_else(|| panic!("no RSRP gauge row\n{text}"));
+        let runs = ruler_runs(rsrp);
+        assert_eq!(runs.len(), 2, "one ruler per leg: {rsrp}");
+        assert_eq!(runs[0], runs[1], "the legs split the panel evenly: {rsrp}");
+        let narrow = render_to_string(&app, 100, 40);
+        assert!(
+            !narrow.contains("RSSI"),
+            "100 columns keep the single NR leg\n{narrow}"
+        );
+    }
+
+    /// Lengths of the gauge rulers on one rendered row, left to right.
+    fn ruler_runs(line: &str) -> Vec<usize> {
+        let mut runs = Vec::new();
+        let mut cur = 0usize;
+        for c in line.chars() {
+            if matches!(c, '█' | '┊' | '░') {
+                cur += 1;
+            } else if cur > 0 {
+                runs.push(cur);
+                cur = 0;
+            }
+        }
+        if cur > 0 {
+            runs.push(cur);
+        }
+        runs
+    }
+
+    /// With the NR bars and no other NR field the right half would hold one
+    /// line, so the LTE gauges take the whole panel and the bars ride on the
+    /// LTE heading.
+    #[test]
+    fn the_bars_state_gives_the_lte_gauges_the_full_width() {
+        let rsrp_runs = |bars: u8| {
+            let mut app = fixture_app();
+            app.view = View::Gauges;
+            if let Some(s) = app.snap.as_mut() {
+                s.connection.endc = bars > 0;
+                s.connection.nr_bars = bars;
+            }
+            let text = render_to_string(&app, 120, 34);
+            let row = text
+                .lines()
+                .find(|l| l.contains("│RSRP"))
+                .unwrap_or_else(|| panic!("no RSRP gauge row\n{text}"))
+                .to_string();
+            (ruler_runs(&row), text)
+        };
+        let (bars, text) = rsrp_runs(4);
+        let (single, lte) = rsrp_runs(0);
+        assert!(
+            lte.contains("SIGNAL · 4G"),
+            "the reference is the LTE panel\n{lte}"
+        );
+        assert_eq!(bars.len(), 1, "one leg in the bars state\n{text}");
+        assert_eq!(bars, single, "the same ruler as the LTE-only panel\n{text}");
+        let heading = text
+            .lines()
+            .find(|l| l.contains("LTE · B1"))
+            .unwrap_or_else(|| panic!("no LTE heading\n{text}"));
+        assert!(
+            heading.contains("4/5"),
+            "the bars share the heading: {heading}"
+        );
+    }
+
+    #[test]
+    fn the_bars_panel_keeps_the_lte_gauges() {
+        let mut app = fixture_app();
+        app.view = View::Gauges;
+        if let Some(s) = app.snap.as_mut() {
+            s.connection.endc = true;
+            s.connection.nr_bars = 4;
+        }
+        let text = render_to_string(&app, 120, 34);
+        for want in ["RSSI", "4/5", "the firmware sends the nr fields empty"] {
+            assert!(text.contains(want), "{want} missing\n{text}");
+        }
+    }
+
     /// The aux line must wrap to the panel width instead of being clipped by
     /// the non-wrapping paragraph.
     #[test]
@@ -2592,7 +2861,7 @@ mod tests {
         let text = render_to_string(&app, 140, 34);
         assert!(text.contains("still reports"), "\n{text}");
         assert!(text.contains("ARFCN DL:528980 UL:528980"), "\n{text}");
-        assert!(text.contains("DL 100MHz"), "\n{text}");
+        assert!(text.contains("DL 100 MHz"), "\n{text}");
         assert!(text.contains("rank 4"), "\n{text}");
     }
 
