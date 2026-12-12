@@ -4,6 +4,23 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.11.3
+
+**A LINK · PHY panel on the Signal tab, PUCCH transmit power, and full-width LTE gauges in the
+NR bars state**
+
+- **LINK · PHY panel and PUCCH power**: the Signal tab gains a LINK · PHY panel showing MCS,
+  CQI and UE TX power over their spec domains, with the LTE and NR legs laid out side by side
+  on NSA. `Signal` gains `pucch_dbm`, read beside PUSCH from the firmware's `<txpower>` tag and
+  exposed in `snapshot --json`. The panel yields to the signal graphs when the screen cannot
+  spare the rows.
+- **Half-block bars**: PHY bars draw as a filled lower half block over a bottom-eighth floor, so
+  stacked rows keep a gap. Index bars (MCS, CQI) take the theme accent, power bars take the
+  theme value colour, and a label names every bar.
+- **SIGNAL panel in the NR bars state**: when ENDC is on and the firmware sends no `nr` fields,
+  the LTE gauges now take the full panel width instead of leaving half the panel empty, and the
+  Signal tab spaces its bandwidth unit (`20 MHz` instead of `20MHz`).
+
 ## 0.11.2
 
 **Wired hosts on the Clients tab, a PATH panel on the Network tab, and an Arch package named routwatch**
