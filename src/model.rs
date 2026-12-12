@@ -49,6 +49,8 @@ pub struct Signal {
     pub ul_mcs: Option<u8>,
     pub cqi: Option<u8>,
     pub pusch_dbm: Option<f32>,
+    /// Uplink control channel power, the `PPucch` part of `<txpower>`.
+    pub pucch_dbm: Option<f32>,
     /// None means this firmware exposes no NR fields - never render zeros instead.
     pub nr: Option<Nr>,
 }

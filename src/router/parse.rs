@@ -87,6 +87,18 @@ fn mcs_secondary(values: &[u8]) -> Option<u8> {
     values.get(1).copied()
 }
 
+/// One part of `<txpower>`, which the H122-373 on 11.0.2.21 sends as
+/// `PPusch:2dBm PPucch:2dBm PSrs:0dBm PPrach:1dBm` (captures of 2026-10-21 and
+/// 2026-11-22). `key` carries its colon; the signed integer after it is the dBm.
+fn tx_part(text: &str, key: &str) -> Option<f32> {
+    let idx = text.find(key)? + key.len();
+    let digits: String = text[idx..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse::<f32>().ok()
+}
+
 fn nr_value(n: &Node, keys: &[&str]) -> Option<f32> {
     for k in keys {
         if let Some(v) = f32_of(n, k) {
@@ -105,15 +117,8 @@ pub fn parse_signal(n: &Node) -> Signal {
         }
     });
 
-    let pusch = n.value("txpower").and_then(|t| {
-        let idx = t.find("PPusch:")? + "PPusch:".len();
-        let rest = &t[idx..];
-        let digits: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '-')
-            .collect();
-        digits.parse::<f32>().ok()
-    });
+    let pusch = n.value("txpower").and_then(|t| tx_part(t, "PPusch:"));
+    let pucch = n.value("txpower").and_then(|t| tx_part(t, "PPucch:"));
 
     let nr_rsrp = nr_value(n, &["nrrsrp", "NRRSRP", "nr_rsrp"]);
     let nr_rsrq = nr_value(n, &["nrrsrq", "NRRSRQ", "nr_rsrq"]);
@@ -209,6 +214,7 @@ pub fn parse_signal(n: &Node) -> Signal {
         ul_mcs: mcs_primary(&ul_codes),
         cqi,
         pusch_dbm: pusch,
+        pucch_dbm: pucch,
         nr,
     }
 }
@@ -891,6 +897,17 @@ mod tests {
         assert_eq!(s.pusch_dbm, Some(2.0));
         assert_eq!(s.tac, Some(516));
         assert!(s.nr.is_none(), "empty NR fields must stay absent");
+    }
+
+    #[test]
+    fn the_pucch_power_is_read_beside_pusch() {
+        let s = parse_signal(&doc());
+        assert_eq!(s.pusch_dbm, Some(2.0));
+        assert_eq!(s.pucch_dbm, Some(1.0));
+        let n = parse("<response><txpower>PPusch:-3dBm</txpower></response>").unwrap();
+        let s = parse_signal(&n);
+        assert_eq!(s.pusch_dbm, Some(-3.0));
+        assert_eq!(s.pucch_dbm, None, "a missing part stays absent");
     }
 
     #[test]

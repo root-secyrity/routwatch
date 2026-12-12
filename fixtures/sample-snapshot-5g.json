@@ -22,6 +22,7 @@
     "ul_mcs": 3,
     "cqi": 14,
     "pusch_dbm": 2.0,
+    "pucch_dbm": 1.0,
     "nr": {
       "rsrp_dbm": -115.0,
       "rsrq_db": -12.0,

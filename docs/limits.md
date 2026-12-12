@@ -78,7 +78,26 @@ why each one is stated instead of hidden.
   (0–5 bars) and the ENDC flag keep arriving. The signal panel then shows the bars
   and says which `nr` fields did arrive (`nrearfcn`, bandwidths, rank, BLER, CQI,
   TX power) rather than inventing dBm; it switches to the full gauges the moment
-  any one of `nrrsrp`, `nrrsrq` or `nrsinr` carries a value.
+  any one of `nrrsrp`, `nrrsrq` or `nrsinr` carries a value. When the signal
+  panel is wide enough for two legs (a 120-column terminal is, a 100-column one is
+  not), the LTE anchor's gauges stay in view instead of the NR view hiding them:
+  beside the NR gauges or the list of NR fields in even halves, and with the bars
+  alone the bars sit on the LTE heading, which gives the LTE gauges the full width.
+- **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
+  over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
+  class 3) for each leg it has, when the screen leaves the signal graphs their
+  rows. Every bar of the panel has one width and starts at one of two columns.
+  Index bars (MCS, CQI) use the accent colour and transmit
+  power bars the palette's value colour; the empty part of a bar is a thin floor
+  in the dim colour, and the label names every bar, so the colour adds nothing a
+  reader needs.
+  With NSA and an NR PHY value, each leg takes a column with one row per metric,
+  which makes the panel taller; when the graphs cannot spare the rows it shows the
+  LTE leg alone. A value outside its domain prints its number with no bar: an
+  uplink MCS of 29 to 31 is a redundancy version, not a higher modulation. PUCCH
+  power is read from the same `<txpower>` text as PUSCH (H122-373 on 11.0.2.21,
+  captured 2026-10-21 and 2026-11-22); on firmware that sends another shape it
+  shows `-`.
 - **A weak CQI is a reading, not a cause**: the signal panel prints `CQI 6 weak`
   and below, the number alone at 7 and above, and `-` when the firmware sends
   none (127 means none and is dropped at parse). The cut is a fixed 6 and is not
