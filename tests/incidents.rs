@@ -4,21 +4,22 @@
 //! this file talks to a router.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use routwatch::incidents::{detect, smear_in_window, Confidence, Kind, WINDOW_SECS};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
 
 impl TempDir {
+    /// One directory per instance: the tests of this binary run on parallel
+    /// threads and every `Drop` removes a whole directory, so the name carries
+    /// a process-wide counter: two threads can read the same clock value.
     fn new() -> TempDir {
-        let base = std::env::temp_dir().join(format!(
-            "rw-incidents-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("rw-incidents-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("temp dir");
         TempDir(base)
     }
