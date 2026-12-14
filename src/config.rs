@@ -132,6 +132,8 @@ pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<BandPreset>>,
     #[serde(default)]
+    pub kitty_latency: bool,
+    #[serde(default)]
     pub speedtest: Speedtest,
     /// Seconds to keep re-reading after a write before calling it a failure.
     #[serde(default = "default_verify_secs")]
@@ -153,6 +155,7 @@ impl Default for App {
             budget_gb: 100,
             report_identity: false,
             presets: None,
+            kitty_latency: false,
             speedtest: Speedtest::default(),
             verify_secs: default_verify_secs(),
         }

@@ -275,6 +275,7 @@ routwatch compare --around <ID>           # one cell before and after that chang
 routwatch antenna worth --json            # from the saved logs, no network
 routwatch history --signal --limit 50     # saved signal rows, no network
 routwatch record --count 30               # 30 frames into recordings/<date>.rwr
+                                          # router frames only: no Network samples
 routwatch replay <file.rwr> --speed 8     # keys: docs/keys.md#replay
 routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
                                           # a target starting with '-' exits 3; a ping

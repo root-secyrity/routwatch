@@ -26,6 +26,8 @@ pub struct RadioSample {
     pub pci: Option<u32>,
     pub rsrp_dbm: Option<f32>,
     pub rsrq_db: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<f32>,
     pub sinr_db: Option<f32>,
     pub nr_rsrp_dbm: Option<f32>,
     pub nr_sinr_db: Option<f32>,
@@ -50,6 +52,7 @@ impl RadioSample {
             pci: s.signal.pci,
             rsrp_dbm: s.signal.rsrp_dbm,
             rsrq_db: s.signal.rsrq_db,
+            rssi_dbm: s.signal.rssi_dbm,
             sinr_db: s.signal.sinr_db,
             nr_rsrp_dbm: nr.and_then(|n| n.rsrp_dbm),
             nr_sinr_db: nr.and_then(|n| n.sinr_db),
@@ -64,6 +67,7 @@ impl RadioSample {
 pub struct RadioRing {
     cap: usize,
     samples: VecDeque<RadioSample>,
+    pub generation: u64,
 }
 
 impl RadioRing {
@@ -71,10 +75,12 @@ impl RadioRing {
         RadioRing {
             cap: cap.max(1),
             samples: VecDeque::new(),
+            generation: 0,
         }
     }
 
     pub fn push(&mut self, s: RadioSample) {
+        self.generation = self.generation.wrapping_add(1);
         match self.samples.binary_search_by_key(&s.at_ms, |x| x.at_ms) {
             Ok(i) => self.samples[i] = s,
             Err(i) => self.samples.insert(i, s),
@@ -92,7 +98,7 @@ impl RadioRing {
         self.samples.is_empty()
     }
 
-    pub fn samples(&self) -> impl Iterator<Item = &RadioSample> {
+    pub fn samples(&self) -> impl DoubleEndedIterator<Item = &RadioSample> {
         self.samples.iter()
     }
 }
@@ -123,7 +129,8 @@ pub fn associate_radio(
     t_ms: u64,
     stale_ms: u64,
 ) -> (RadioAssoc, Option<&RadioSample>) {
-    match ring.samples.iter().rev().find(|s| s.at_ms <= t_ms) {
+    let after = ring.samples.partition_point(|s| s.at_ms <= t_ms);
+    match after.checked_sub(1).and_then(|i| ring.samples.get(i)) {
         Some(s) => {
             let age_ms = t_ms - s.at_ms;
             let assoc = if age_ms <= stale_ms {
@@ -614,6 +621,20 @@ mod tests {
             cell_id: cell.map(Into::into),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn endc_flip_alone_is_no_radio_event() {
+        let mut on = crate::model::Snapshot::default();
+        on.connection.net_type = "LTE".into();
+        on.connection.endc = true;
+        let mut off = on.clone();
+        off.connection.endc = false;
+        let mut ring = RadioRing::new(4);
+        for (i, s) in [&on, &off, &on].into_iter().enumerate() {
+            ring.push(RadioSample::from_snapshot(s, i as u64 + 1));
+        }
+        assert!(correlation_events(&[], &ring, &[], 10_000).is_empty());
     }
 
     #[test]

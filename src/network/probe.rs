@@ -455,6 +455,10 @@ pub fn validate_target(host: &str) -> Result<(), String> {
 /// up, gatewayed default route with the lowest metric. `None` when there is
 /// no such route. Never read from the router's own answers.
 pub fn host_gateway(route_table: &str) -> Option<std::net::Ipv4Addr> {
+    default_route(route_table).map(|(_, ip)| ip)
+}
+
+pub fn default_route(route_table: &str) -> Option<(&str, std::net::Ipv4Addr)> {
     const RTF_UP: u32 = 0x1;
     const RTF_GATEWAY: u32 = 0x2;
     route_table
@@ -474,7 +478,8 @@ pub fn host_gateway(route_table: &str) -> Option<std::net::Ipv4Addr> {
             let usable = flags & RTF_UP != 0 && flags & RTF_GATEWAY != 0 && gw != 0;
             // The kernel prints the address in host byte order of a
             // little-endian u32, so the first octet is the low byte.
-            (default && usable).then(|| (metric, std::net::Ipv4Addr::from(gw.to_le_bytes())))
+            (default && usable)
+                .then(|| (metric, (f[0], std::net::Ipv4Addr::from(gw.to_le_bytes()))))
         })
         .min_by_key(|(m, _)| *m)
         .map(|(_, a)| a)

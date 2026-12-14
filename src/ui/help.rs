@@ -210,6 +210,11 @@ pub fn rows() -> Vec<HelpRow> {
             short: "speed test",
             full: "download/upload test through this host; it spends data",
         }),
+        Key(KeyRow {
+            keys: "L/R / c",
+            short: "pages / Classic",
+            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window",
+        }),
         Heading("CLIENTS (Tab 5)"),
         Key(KeyRow {
             keys: "s / c",

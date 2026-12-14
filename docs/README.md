@@ -11,6 +11,7 @@ lives here, one file per question, so you can read only the part you need.
 | install it, and write the config file | [`install.md`](install.md) |
 | know whether your router or distribution is covered | [`platforms.md`](platforms.md) |
 | look up a key while the TUI is open | [`keys.md`](keys.md) |
+| measure latency from this host, or read the Network pages | [`network.md`](network.md) |
 | change bands, or save a band combination | [`bands.md`](bands.md) |
 | put it in Waybar, or script against `--json` | [`headless.md`](headless.md) |
 | change the colours | [`themes.md`](themes.md) |
@@ -25,7 +26,7 @@ lives here, one file per question, so you can read only the part you need.
 |---|---|
 | [`contracts.md`](contracts.md) | Behaviours the tool promises, each with the test that fails when one breaks. Machine-checked by `src/contracts.rs`. |
 | [`diagrams/`](diagrams) | Architecture and sequence maps in English and Arabic, as interactive HTML plus PNG stills, generated from the source at a named commit. [`diagrams/README.md`](diagrams/README.md) says which map is which and which commit its evidence lines were taken from. |
-| [`screenshots/`](screenshots) | Ten frames rendered from `fixtures/sample-snapshot*.json` with `preview --ansi`, so every name, MAC, IMEI and WAN address in them is a placeholder. [`screenshots/README.md`](screenshots/README.md) says which frame is which. |
+| [`screenshots/`](screenshots) | One frame per tab rendered from `fixtures/sample-snapshot*.json` with `preview --ansi`, plus the Network pages captured in Kitty from a synthetic recording, so every name, MAC, IMEI, target and WAN address in them is a placeholder. [`screenshots/README.md`](screenshots/README.md) says which frame is which and how it was made. |
 | [`../NOTICE`](../NOTICE) | Third-party attribution and the reproduced MIT text, including HManagerPy, the Electron application routwatch replaces. |
 
 ## Conventions in this folder

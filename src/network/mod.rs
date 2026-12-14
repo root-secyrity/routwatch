@@ -13,6 +13,7 @@ pub mod probe;
 pub mod radio;
 pub mod speed;
 pub mod stats;
+pub mod view;
 
 /// The id of one measurement run. A result carries the id of the run that
 /// asked for it, so an answer for a replaced run can be told apart and dropped.

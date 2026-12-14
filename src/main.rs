@@ -2513,7 +2513,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             probe::validate_target(&host).map_err(ApiError::Usage)?;
             let mut cmd = std::process::Command::new("ping");
             cmd.args(worker::ping_args(count, &host)).env("LC_ALL", "C");
-            // One second per echo plus the 2 s wait for the last reply, and
+            // One second per echo plus the `-W` wait for the last reply and
             // slack for the tool to start; past it the process is killed.
             let deadline = std::time::Duration::from_secs(u64::from(count) + 2 + 5);
             let output =
@@ -2690,6 +2690,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             if cli.redact {
                 snap = routwatch::report::redacted(&snap);
             }
+            app.net.preview = true;
             app.on_snapshot(snap, 0);
             if let Some(p) = extras_fixture {
                 let raw = std::fs::read_to_string(p)
@@ -2780,6 +2781,7 @@ impl UiOpts {
             app.band_presets = presets.clone();
         }
         app.report_identity = cfg.app.report_identity;
+        app.net.opt_in = cfg.app.kitty_latency;
         app.config_path = self.config_path.clone();
         report_graph(&mut app, notice);
         Ok(app)
@@ -2863,6 +2865,7 @@ fn build_app(cli: &Cli, cfg: &config::Config) -> Result<App, ApiError> {
     app.allow_write = cli.allow_write;
     // One clamp, read by both the confirmation modal and the run itself.
     app.set_speed_cfg(cfg.app.speedtest.clone());
+    app.net.opt_in = cfg.app.kitty_latency;
     app.config_path = cli.config.clone();
     report_graph(&mut app, notice);
     Ok(app)
@@ -3702,6 +3705,22 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     app.mark_drawn();
     let mut painted = std::time::Instant::now();
 
+    let mut layers = ui::kitty::Layers::new(app.net.opt_in);
+    if let Ok(table) = std::fs::read_to_string("/proc/net/route") {
+        if let Some((iface, ip)) = routwatch::network::probe::default_route(&table) {
+            let _ = app.net.target(&ip.to_string());
+            app.net.gateway = Some(ip);
+            if !iface.contains('/') && !iface.starts_with('.') {
+                app.net.interface = iface.to_string();
+                app.net.mtu = std::fs::read_to_string(format!("/sys/class/net/{iface}/mtu"))
+                    .ok()
+                    .and_then(|x| x.trim().parse().ok());
+            }
+        }
+    }
+    if app.net.key().is_none() {
+        let _ = app.net.target("127.0.0.1");
+    }
     app.usage = routwatch::usage::load(&usage_path);
     match routwatch::usage::claim(&usage_path) {
         Ok(Some(guard)) => {
@@ -3735,6 +3754,9 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
             break;
         }
         drain(&mut app, &rx);
+        if app.net.drain() {
+            app.mark_dirty()
+        }
         if incidents_at.elapsed().as_secs() >= 60 {
             app.load_incidents();
             incidents_at = std::time::Instant::now();
@@ -3765,7 +3787,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         // has to tick. Drawing on every pass repainted identical cells at the
         // poll rate for no reason.
         if frame_due(&app, painted.elapsed()) {
-            terminal.draw(|f| ui::draw(f, &app)).ok();
+            draw_session(&mut terminal, &app, &mut layers)?;
             app.mark_drawn();
             painted = std::time::Instant::now();
         }
@@ -3776,7 +3798,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         // first can never learn that its window is gone.
         let mut gone = false;
         let mut pass = drain_events(&mut app, &tx, || match wait_for_input(Duration::ZERO) {
-            InputWait::Ready => match event::poll(Duration::ZERO) {
+            InputWait::Ready | InputWait::TimedOut => match event::poll(Duration::ZERO) {
                 Ok(true) => Some(event::read()),
                 Ok(false) => None,
                 // A poll error on the input means the terminal is gone, not
@@ -3788,7 +3810,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
                 gone = true;
                 None
             }
-            InputWait::TimedOut | InputWait::Interrupted => None,
+            InputWait::Interrupted => None,
         });
         pass.closed |= gone;
         // A resize must repaint from scratch: the terminal has already
@@ -3816,6 +3838,8 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         }
     }
 
+    app.net.cancel();
+    drop(layers);
     // Last write before the terminal goes back: whatever the 30 s window would
     // have kept is worth one more small file, and this is the only moment the
     // lock is known to still be ours.
@@ -3852,6 +3876,59 @@ fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame>
         .collect()
 }
 
+fn draw_session(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    app: &App,
+    layers: &mut ui::kitty::Layers,
+) -> Result<(), ApiError> {
+    layers.prepare(app);
+    terminal
+        .draw(|f| ui::draw(f, app))
+        .map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
+    if !layers.finish(app) {
+        terminal
+            .draw(|f| ui::draw(f, app))
+            .map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
+    }
+    Ok(())
+}
+
+fn network_key(app: &mut App, code: KeyCode) -> bool {
+    if app.tab != Tab::Network || app.view != View::Full || app.help || app.events_open {
+        return false;
+    }
+    let n = &mut app.net;
+    let pages = routwatch::network::view::PAGES.len();
+    match code {
+        KeyCode::Left | KeyCode::Right => {
+            n.classic = false;
+            n.page = (n.page + if code == KeyCode::Left { pages - 1 } else { 1 }) % pages
+        }
+        KeyCode::Char('c') => n.classic = !n.classic,
+        _ if n.classic => return false,
+        KeyCode::Char('x') if n.replay.is_none() && n.active().next().is_some() => n.cancel(),
+        KeyCode::Down | KeyCode::Char('j') if n.page == 2 => {
+            n.history_index = (n.history_index + 1).min(app.history.len().saturating_sub(1))
+        }
+        KeyCode::Up | KeyCode::Char('k') if n.page == 2 => {
+            n.history_index = n.history_index.saturating_sub(1)
+        }
+        KeyCode::End if n.page == 2 => n.history_index = 0,
+        _ if !matches!(n.page, 1 | 4 | 5) => return false,
+        KeyCode::Up | KeyCode::Char('k') => n.step(-1),
+        KeyCode::Down | KeyCode::Char('j') => n.step(1),
+        KeyCode::End => n.live(),
+        KeyCode::Char('m') if n.page == 4 => n.metric = (n.metric + 1) % ui::network::METRICS.len(),
+        KeyCode::Char('w') => n.window(),
+        KeyCode::Char('n') => n.cycle(false),
+        KeyCode::Char('o') => n.cycle(true),
+        KeyCode::Char('u') if n.replay.is_none() => app.open_input(InputKind::Target),
+        KeyCode::Enter if n.replay.is_none() && !app.speed_running => n.start(),
+        _ => return false,
+    }
+    true
+}
+
 /// Replay recorded frames into the same UI, with no router contact at all.
 fn run_replay(
     app: &mut App,
@@ -3869,8 +3946,7 @@ fn run_replay(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal =
         Terminal::new(backend).map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
-    terminal.clear().ok();
-
+    let mut layers = ui::kitty::Layers::new(app.net.opt_in);
     let tick = Duration::from_millis((1000 / speed.max(1)).max(20));
     let mut paused = false;
     let mut quit = false;
@@ -3883,8 +3959,15 @@ fn run_replay(
         } else {
             frame.snapshot.clone()
         };
+        let data = frame.network.as_ref();
+        let masked = if redact {
+            data.map(|a| a.redacted())
+        } else {
+            None
+        };
+        app.net.replay_frame(frame.at, masked.as_ref().or(data));
         app.on_snapshot(snapshot, 0);
-        terminal.draw(|f| ui::draw(f, app)).ok();
+        draw_session(&mut terminal, app, &mut layers)?;
 
         let mut held = Duration::ZERO;
         while held < tick || paused {
@@ -3896,12 +3979,12 @@ fn run_replay(
             // library call could not tell a quiet terminal from a gone one,
             // and a paused replay would wait on a closed window forever.
             const STEP: Duration = Duration::from_millis(50);
-            match wait_for_input(STEP) {
+            match wait_for_input(Duration::ZERO) {
                 InputWait::Gone => {
                     quit = true;
                     break;
                 }
-                InputWait::Ready => match event::poll(Duration::ZERO) {
+                InputWait::Ready | InputWait::TimedOut => match event::poll(Duration::ZERO) {
                     // Readable bytes are not always a whole event: an escape
                     // sequence arrives in pieces, and only the library knows
                     // when one is complete.
@@ -3913,27 +3996,50 @@ fn run_replay(
                             }
                             KeyCode::Char(' ') => paused = !paused,
                             KeyCode::Char('.') if paused => break,
-                            _ => {}
+                            code => {
+                                match code {
+                                    KeyCode::Tab => app.select_tab(app.tab.next()),
+                                    KeyCode::BackTab => app.select_tab(app.tab.prev()),
+                                    KeyCode::Char(d @ '0'..='9') => {
+                                        if let Some(tab) = Tab::from_key(d) {
+                                            app.select_tab(tab)
+                                        }
+                                    }
+                                    KeyCode::Char('?') => app.help = !app.help,
+                                    _ => {
+                                        network_key(app, code);
+                                    }
+                                }
+                                draw_session(&mut terminal, app, &mut layers)?;
+                            }
                         },
+                        Ok(Event::Resize(..)) => draw_session(&mut terminal, app, &mut layers)?,
                         Ok(_) => {}
                         Err(_) => {
                             quit = true;
                             break;
                         }
                     },
-                    Ok(false) => {}
+                    Ok(false) => match wait_for_input(STEP) {
+                        InputWait::Gone => {
+                            quit = true;
+                            break;
+                        }
+                        InputWait::TimedOut => held += STEP,
+                        _ => {}
+                    },
                     Err(_) => {
                         quit = true;
                         break;
                     }
                 },
-                InputWait::TimedOut => held += STEP,
                 InputWait::Interrupted => {}
             }
         }
         idx += 1;
     }
 
+    drop(layers);
     drop(terminal);
     drop(_restore);
     // Not `println!`: a replay that ended because its terminal went away has
@@ -4122,6 +4228,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             KeyCode::Enter => {
                 if let Some((kind, value)) = app.input_take() {
                     match kind {
+                        InputKind::Target => {
+                            if let Err(e) = app.net.target(&value) {
+                                app.note(e)
+                            }
+                        }
                         InputKind::PingHost => {
                             if let Err(e) = routwatch::network::probe::validate_target(&value) {
                                 app.note(e);
@@ -4381,6 +4492,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
     }
 
+    if network_key(app, code) {
+        return;
+    }
     match code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('i') => {
@@ -5898,6 +6012,48 @@ mod key_tests {
     }
 
     #[test]
+    fn net_frame_retained_runs_scroll() {
+        let mut a = bare_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 2;
+        a.history = vec![routwatch::history::Entry::blank(); routwatch::history::KEEP];
+        for _ in 0..=a.history.len() {
+            assert!(super::network_key(&mut a, KeyCode::Down));
+        }
+        assert_eq!(a.net.history_index, a.history.len() - 1);
+        assert!(super::network_key(&mut a, KeyCode::End));
+        assert_eq!(a.net.history_index, 0);
+    }
+
+    #[test]
+    fn net_ui_arrows_keep_the_main_tab_and_never_request_a_probe() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        for name in [
+            "LATENCY",
+            "SPEED & QUALITY",
+            "TOPOLOGY",
+            "CORRELATION",
+            "DIAGNOSTICS",
+            "OVERVIEW",
+        ] {
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+            assert_eq!(app.tab, Tab::Network);
+            let text = routwatch::ui::render_to_string(&app, 120, 40);
+            assert!(text.contains(name), "{name} missing: {text}");
+            assert!(rx.try_recv().is_err());
+        }
+        handle_key(&mut app, key(KeyCode::Left), &tx);
+        handle_key(&mut app, key(KeyCode::Char('c')), &tx);
+        assert!(routwatch::ui::render_to_string(&app, 120, 40).contains("TEST"));
+        handle_key(&mut app, key(KeyCode::Char('c')), &tx);
+        assert!(routwatch::ui::render_to_string(&app, 120, 40).contains("DIAGNOSTICS"));
+        handle_key(&mut app, key(KeyCode::Char(']')), &tx);
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::SetInterval(_))));
+    }
+
+    #[test]
     fn t_cycles_the_theme_from_any_section_without_opening_a_prompt() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = bare_app();
@@ -5934,8 +6090,8 @@ mod key_tests {
         app.select_tab(Tab::Network);
         assert!(rx.try_recv().is_err(), "selecting the tab sends no command");
 
-        // Two pings in a row: each carries its own run, and only the second
-        // one's answer is shown.
+        // Pings in a row: each carries its own run, and only the latest
+        // run's answer is shown.
         let mut runs = Vec::new();
         for _ in 0..2 {
             handle_key(&mut app, key(KeyCode::Char('p')), &tx);

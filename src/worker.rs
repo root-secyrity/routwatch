@@ -807,7 +807,7 @@ fn run(
     // Raised by the speed thread when its run is over; a fresh one per run, so
     // a flag from a finished run cannot end the pause of the next.
     let mut speed_ended = Arc::new(AtomicBool::new(true));
-    let probes = crate::network::probe::ProbeSupervisor::new(crate::network::probe::PROBE_SLOTS);
+    let probes = crate::network::view::slots();
     let mut attempt: usize = 0;
     let mut next_try = Instant::now();
     // The frame the loop mutates one group at a time. It is held rather than

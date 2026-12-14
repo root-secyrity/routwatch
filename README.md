@@ -13,20 +13,59 @@ routwatch is the fourth member of the `syswatch` / `netwatch` / `diskwatch`
 family: same config file shape, same themes, same keys. It talks to a Huawei
 CPE (tested on the H122-373, WEBUI 11.0.2.21) over its own HTTP API and gives
 you signal, traffic, clients, bands, DNS and device state in one screen - plus
-a headless mode for Waybar and scripts.
+a headless mode for Waybar and scripts. Its Network tab measures this host's own
+path (ICMP and TCP latency, speed runs with loaded latency) and lines those
+measurements up against the router's radio readings.
 
 ![routwatch dashboard](docs/screenshots/01-dashboard.png)
 
-Every screenshot is rendered from `fixtures/sample-snapshot*.json` with
-`routwatch preview --ansi`, so it is synthetic: device names, MACs, WAN address and
-identifiers are placeholders. The other nine screens are indexed in
-[`docs/screenshots/README.md`](docs/screenshots/README.md).
+Every screenshot is synthetic: the tab frames are rendered from
+`fixtures/sample-snapshot*.json` with `routwatch preview --ansi`, and the Network
+frames come from a synthetic recording replayed in Kitty, so device names, MACs,
+WAN address, targets and identifiers are placeholders. The other frames are
+indexed in [`docs/screenshots/README.md`](docs/screenshots/README.md).
+
+## Network workspace
+
+The Network tab opens a workspace of six pages, moved with `Left` and `Right`.
+`c` returns to the Classic Network view at any time.
+
+| Page | What it shows |
+|---|---|
+| Overview | the CELL and LINK panels, the last recorded speed test, host connectivity and the radio age |
+| Latency | one target's ICMP or TCP samples as a time series, with min, max, mean, P50, P95, P99, jitter and loss |
+| Speed & Quality | the saved speed runs, their throughput, and idle, download and upload latency per phase |
+| Topology | a five-node logical path (LAN, CPE, cell, operator, WAN) beside this host's own route |
+| Correlation | RTT stacked over RSRP, SINR, RSRQ, RSSI, jitter or no-reply, on one time axis with one cursor |
+| Diagnostics | the probes in flight, a multi-target run, cancellation and a local-time event log |
+
+| Latency, Kitty RGBA | Latency, pinned sample |
+|---|---|
+| ![Network Latency page drawn as a Kitty RGBA line chart](docs/screenshots/more/04-network-latency.png) | ![Network Latency page with the cursor pinned on one sample](docs/screenshots/more/04-network-latency-pinned.png) |
+| **Correlation** | **Speed & Quality** |
+| ![Network Correlation page with synchronised RTT and radio lanes](docs/screenshots/more/04-network-correlation.png) | ![Network Speed & Quality page with phase latency](docs/screenshots/more/04-network-speed-quality.png) |
+
+- **Measured from this host.** Probes run in their own engine, apart from the router
+  poll: they open no router session, start only when you press `Enter`, and `x`
+  cancels them. Each run has an id, a deadline and a bounded slot, so a late reply
+  is dropped instead of drawn.
+- **Missing stays missing.** A timeout, a refused port or an unrecorded value is
+  drawn as a gap or named in words, never as zero, and a chart never bridges a gap.
+- **Rendering.** Every page draws with ratatui text cells, and the charts use a
+  Unicode Solid line that keeps the terminal's own background. In Kitty, the
+  Latency chart can be drawn as an anti-aliased RGBA image by setting
+  `app.kitty_latency = true`; it is off by default and nothing else needs it.
+- **No new dependencies.** The workspace is built on the crates routwatch already
+  used.
+
+How each page is measured, what the engine bounds and what a recording keeps:
+[`docs/network.md`](docs/network.md). The keys: [`docs/keys.md`](docs/keys.md#network).
 
 ## Install
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.11.3/routwatch-0.11.3-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.11.3-1-x86_64.pkg.tar.zst` |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.12.0/routwatch-0.12.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.12.0-1-x86_64.pkg.tar.zst` |
 | Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
 | Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
 | Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
@@ -99,6 +138,7 @@ question.
 | install it, and write the config file | [`docs/install.md`](docs/install.md) |
 | know whether your router or distribution is covered | [`docs/platforms.md`](docs/platforms.md) |
 | look up a key while the TUI is open | [`docs/keys.md`](docs/keys.md) |
+| measure latency from this host, or read the Network pages | [`docs/network.md`](docs/network.md) |
 | change bands, or save a band combination | [`docs/bands.md`](docs/bands.md) |
 | put it in Waybar, or script against `--json` | [`docs/headless.md`](docs/headless.md) |
 | change the colours | [`docs/themes.md`](docs/themes.md) |
@@ -148,6 +188,15 @@ Each line is something a firmware or a terminal actually did, not a wish list.
   average is unmeasured. [`docs/limits.md`](docs/limits.md)
 - A killed process cannot close its router session, and this firmware holds ten
   at once. [`docs/limits.md`](docs/limits.md)
+- ENDC on means the router reports EN-DC, not that an NR leg is up: with the `nr`
+  fields empty the Network pages say `NR connection unknown`.
+  [`docs/limits.md`](docs/limits.md#network-measurements)
+- The Topology page is a logical drawing, not a traceroute, and the Correlation
+  page shows what happened at the same time, never what caused it.
+  [`docs/network.md`](docs/network.md)
+- `routwatch record` keeps the router frames only, so its recordings replay the
+  Network measurements as `Not recorded`; DNS cancellation stops the wait, not the
+  system resolver. [`docs/limits.md`](docs/limits.md#network-measurements)
 
 ## Development
 

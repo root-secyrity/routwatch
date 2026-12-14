@@ -44,7 +44,7 @@ pub fn jitter_ms(samples: &[NetworkSample]) -> Option<f64> {
     let mut pairs = 0u32;
     for w in samples.windows(2) {
         let (a, b) = (&w[0], &w[1]);
-        if a.run != b.run {
+        if a.run != b.run || b.at_unix_ms.saturating_sub(a.at_unix_ms) > super::radio::RUN_GAP_MS {
             continue;
         }
         if let (Some(x), Some(y)) = (a.rtt_ms, b.rtt_ms) {
