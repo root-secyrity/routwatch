@@ -15,16 +15,30 @@ permissions:
 
 jobs:
   test:
+    outputs:
+      level: ${{ steps.changes.outputs.level }}
+      assets: ${{ steps.changes.outputs.assets }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # the em dash check also reads commit messages
 
+      - name: Select checks and validate changed inputs
+        id: changes
+        env:
+          CHANGE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check-changes.py --ci
+
+      - name: Test change routing
+        if: steps.changes.outputs.level == 'FULL'
+        run: python3 scripts/test-changes.py
+
       # A typo in a workflow file fails at tag time, when no other gate can
       # catch it: release.yml runs on no PR. Pinned to a tag so the linter and
       # its install script cannot change under us.
       - name: Lint workflows (actionlint 1.7.12)
+        if: steps.changes.outputs.level == 'FULL'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,12 +62,15 @@ jobs:
           ./actionlint -color
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.changes.outputs.level == 'FULL'
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2.9.3
+        if: steps.changes.outputs.level == 'FULL'
 
       - name: Format
+        if: steps.changes.outputs.level == 'FULL'
         run: cargo fmt --all --check
 
       # House style, one line in CONTRIBUTING.md: no em dash (U+2014) in prose,
@@ -147,15 +164,19 @@ jobs:
           PY
 
       - name: Clippy
+        if: steps.changes.outputs.level == 'FULL'
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
+        if: steps.changes.outputs.level == 'FULL'
         run: cargo test --locked
 
       - name: Build (release)
+        if: steps.changes.outputs.level == 'FULL'
         run: cargo build --release --locked
 
       - name: Binary size
+        if: steps.changes.outputs.level == 'FULL'
         run: |
           size=$(stat -c%s target/release/routwatch)
           echo "routwatch release binary: $((size / 1024 / 1024)) MiB"
@@ -187,6 +208,8 @@ jobs:
   # The same source must build on the distributions people actually run, each
   # with its own libc and a rustup toolchain (distro rustc is older than 1.88).
   distros:
+    needs: test
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -198,9 +221,22 @@ jobs:
           - fedora:41
           - alpine:3.20
     steps:
+      - name: Require a successful test job and a known level
+        env:
+          RESULT: ${{ needs.test.result }}
+          LEVEL: ${{ needs.test.outputs.level }}
+        run: |
+          test "$RESULT" = success
+          case "$LEVEL" in
+            FULL) echo 'Running distro checks' ;;
+            LIGHT|TARGETED) echo "Skipping distro build: $LEVEL" ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@v7
+        if: needs.test.outputs.level == 'FULL'
 
       - name: Build and smoke-test in ${{ matrix.image }}
+        if: needs.test.outputs.level == 'FULL'
         run: |
           docker run --rm \
             --dns 1.1.1.1 --dns 9.9.9.9 \
@@ -233,6 +269,8 @@ jobs:
   # script the tag runs, so a packaging or runner fault shows up on the pull
   # request instead of at tag time. Not a required check: it only proves the release path.
   assets:
+    needs: test
+    if: needs.test.outputs.assets == 'true'
     name: assets (${{ matrix.arch }})
     strategy:
       fail-fast: false

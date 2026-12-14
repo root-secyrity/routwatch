@@ -151,8 +151,8 @@ Each line is something a firmware or a terminal actually did, not a wish list.
 
 ## Development
 
-`make build`, `make test`, `make lint`, `make fmt`; a change is ready when all four
-are clean. The test count, the CI matrix and the rules for a change are in
+Run `python3 scripts/check-changes.py` from the repository root for checks selected
+from your diff. The levels, test count and CI matrix are in
 [`CONTRIBUTING.md`](CONTRIBUTING.md). `docs/contracts.md` lists the promises a
 future change could quietly break, each with the test that fails when it is
 broken; the table is machine-checked by `src/contracts.rs`.
