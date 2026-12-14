@@ -2117,15 +2117,19 @@ mod tests {
         assert!(text.contains("TEST · this host"));
         assert!(text.contains("no test yet"));
 
-        app.set_ping(crate::worker::PingOutcome {
-            host: "1.1.1.1".into(),
-            sent: 3,
-            received: 3,
-            loss_pct: 0,
-            avg_ms: Some(12.4),
-            ok: true,
-            detail: "3/3 replies · 0% loss".into(),
-        });
+        let run = app.ping_runs.begin();
+        app.set_ping(
+            run,
+            crate::worker::PingOutcome {
+                host: "1.1.1.1".into(),
+                sent: 3,
+                received: 3,
+                loss_pct: 0,
+                avg_ms: Some(12.4),
+                ok: true,
+                detail: "3/3 replies · 0% loss".into(),
+            },
+        );
         let text = render_to_string(&app, 100, 26);
         assert!(text.contains("1.1.1.1"));
         assert!(text.contains("12.4 ms"));

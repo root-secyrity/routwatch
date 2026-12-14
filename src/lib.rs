@@ -26,6 +26,7 @@ pub mod incidents;
 #[cfg(test)]
 mod mock_cpe;
 pub mod model;
+pub mod network;
 pub mod output;
 pub mod preflight;
 pub mod privacy;

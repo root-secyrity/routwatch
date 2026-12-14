@@ -18,11 +18,24 @@ use crate::model::Snapshot;
 pub struct RecordFrame {
     pub at: u64,
     pub snapshot: Snapshot,
+    /// Network measurements taken around this frame. Optional and versioned:
+    /// a frame without one, or with one this build cannot read, replays as
+    /// "not recorded" and its snapshot still loads.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::network::radio::lenient_appendix"
+    )]
+    pub network: Option<crate::network::radio::NetworkAppendix>,
 }
 
 impl RecordFrame {
     pub fn new(at: u64, snapshot: Snapshot) -> Self {
-        Self { at, snapshot }
+        Self {
+            at,
+            snapshot,
+            network: None,
+        }
     }
 
     /// Capture "now" - the single impure entry point.

@@ -16,9 +16,8 @@ pub const CHUNK: usize = 64 * 1024;
 pub const CONNECT_SECS: u64 = 5;
 pub const RESPONSE_SECS: u64 = 10;
 pub const READ_SLACK_SECS: u64 = 5;
-/// Worst case for the two ping sets, the quiet window before them and the pause
-/// around them. Added to the transfer budget so the watchdog never kills a live
-/// run: four pings at `-w 6` plus the warm window fit inside this.
+/// The idle attempts and quiet window must fit here; loaded attempts
+/// overlap their transfers.
 pub const PING_BUDGET_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,14 +78,21 @@ pub fn upload_budget(cfg: &Speedtest) -> Duration {
     Duration::from_secs(20 + cfg.upload_mb)
 }
 
-/// Every phase of a run, worst case. `App`'s watchdog uses this, and so does
-/// the agent's timeout wiring, so the two cannot drift apart.
+fn request_budget(cfg: &Speedtest, phase: Phase) -> Duration {
+    let body = match phase {
+        Phase::Download => cfg.duration_secs + READ_SLACK_SECS,
+        Phase::Upload => upload_budget(cfg).as_secs(),
+    };
+    Duration::from_secs(CONNECT_SECS * 2 + RESPONSE_SECS + body)
+}
+
+/// Include both name resolution and connect, plus slack for teardown.
 pub fn worst_case_secs(cfg: &Speedtest) -> u64 {
-    let down = CONNECT_SECS + RESPONSE_SECS + cfg.duration_secs + READ_SLACK_SECS;
+    let down = request_budget(cfg, Phase::Download).as_secs();
     let up = if cfg.download_only {
         0
     } else {
-        CONNECT_SECS + upload_budget(cfg).as_secs() + RESPONSE_SECS
+        request_budget(cfg, Phase::Upload).as_secs()
     };
     down + up + 10 + PING_BUDGET_SECS
 }
@@ -283,9 +289,15 @@ pub fn run(
     let target = download_target(&cfg);
     let wanted = cfg.max_mb * 1_000_000;
     let started = Instant::now();
-    let res = agent.get(&target).call().map_err(|e| {
-        format!("download request failed: {e} (redirects and TLS are refused; plain HTTP only)")
-    })?;
+    let res = agent
+        .get(&target)
+        .config()
+        .timeout_global(Some(request_budget(&cfg, Phase::Download)))
+        .build()
+        .call()
+        .map_err(|e| {
+            format!("download request failed: {e} (redirects and TLS are refused; plain HTTP only)")
+        })?;
     let status = res.status();
     if !status.is_success() {
         return Err(format!(
@@ -357,6 +369,13 @@ pub fn run(
         return Ok(result);
     }
 
+    // A zero-byte tick marks the exact moment the upload begins, so a caller
+    // can close the download phase there instead of at the first full tick.
+    progress(SpeedProgress {
+        phase: Phase::Upload,
+        bytes: 0,
+        rate_bps: 0.0,
+    });
     let upload_bytes = cfg.upload_mb * 1_000_000;
     let (up, sent, up_secs) = {
         let mut meter = UploadMeter::new(upload_bytes, cancel, &mut progress);
@@ -364,7 +383,12 @@ pub fn run(
         // (ureq-3.5.1/src/run.rs:339). Both the mock and the default endpoint
         // accept that; measured 2026-11-15 on speed.cloudflare.com/__up.
         let body = ureq::SendBody::from_reader(&mut meter);
-        let res = agent.post(&cfg.upload_url).send(body);
+        let res = agent
+            .post(&cfg.upload_url)
+            .config()
+            .timeout_global(Some(request_budget(&cfg, Phase::Upload)))
+            .build()
+            .send(body);
         (res, meter.sent(), meter.secs())
     };
     result.up_bytes = sent;

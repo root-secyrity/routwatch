@@ -1256,12 +1256,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 // Redact before the frames reach stdout: a replay pasted into an
                 // issue carries the same hidden values as `snapshot --json --redact`.
                 let frames = if cli.redact {
-                    frames
-                        .into_iter()
-                        .map(|f| {
-                            record::RecordFrame::new(f.at, routwatch::report::redacted(&f.snapshot))
-                        })
-                        .collect()
+                    redacted_frames(frames)
                 } else {
                     frames
                 };
@@ -2514,16 +2509,27 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             Ok(())
         }
         Some(Cmd::Ping { host, count, json }) => {
-            let output = std::process::Command::new("ping")
-                .args(worker::ping_args(count, &host))
-                .output()
-                .map_err(|e| {
-                    ApiError::Config(format!(
-                        "cannot run ping: {e} - install iputils-ping (Debian/Ubuntu) or iputils (Arch/Fedora)"
-                    ))
-                })?;
-            let text = String::from_utf8_lossy(&output.stdout).to_string()
-                + &String::from_utf8_lossy(&output.stderr);
+            use routwatch::network::probe;
+            probe::validate_target(&host).map_err(ApiError::Usage)?;
+            let mut cmd = std::process::Command::new("ping");
+            cmd.args(worker::ping_args(count, &host)).env("LC_ALL", "C");
+            // One second per echo plus the 2 s wait for the last reply, and
+            // slack for the tool to start; past it the process is killed.
+            let deadline = std::time::Duration::from_secs(u64::from(count) + 2 + 5);
+            let output =
+                probe::run_bounded(cmd, deadline, &std::sync::atomic::AtomicBool::new(false));
+            if let Some(e) = &output.spawn_error {
+                return Err(ApiError::Config(format!(
+                    "cannot run ping: {e} - install iputils-ping (Debian/Ubuntu) or iputils (Arch/Fedora)"
+                )));
+            }
+            if output.ended == routwatch::network::ProbeState::TimedOut {
+                return Err(ApiError::Network(format!(
+                    "ping did not finish in {} s",
+                    deadline.as_secs()
+                )));
+            }
+            let text = output.text();
             let outcome = worker::parse_ping(&host, &text);
             if json {
                 println!(
@@ -3833,6 +3839,19 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     Ok(())
 }
 
+/// Frames for `replay --json --redact`. The appendix is redacted, never
+/// dropped, so a pasted replay keeps its measurements.
+fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame> {
+    frames
+        .into_iter()
+        .map(|f| {
+            let mut out = record::RecordFrame::new(f.at, routwatch::report::redacted(&f.snapshot));
+            out.network = f.network.as_ref().map(|a| a.redacted());
+            out
+        })
+        .collect()
+}
+
 /// Replay recorded frames into the same UI, with no router contact at all.
 fn run_replay(
     app: &mut App,
@@ -4046,7 +4065,7 @@ fn drain(app: &mut App, rx: &Receiver<Ev>) {
             Ev::Session(s) => app.session = s,
             Ev::Error(e) => app.on_error(e),
             Ev::Write(state) => app.settle_write(state),
-            Ev::Ping(outcome) => app.set_ping(outcome),
+            Ev::Ping(run, outcome) => app.set_ping(run, outcome),
             Ev::SpeedProgress(id, p) => app.on_speed_progress(id, p),
             Ev::SpeedDone(id, res) => app.on_speed_done(id, res.map(|b| *b)),
             Ev::Extras(extras) => app.on_extras(*extras),
@@ -4104,10 +4123,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 if let Some((kind, value)) = app.input_take() {
                     match kind {
                         InputKind::PingHost => {
-                            if value.is_empty() {
-                                app.note("no host given");
+                            if let Err(e) = routwatch::network::probe::validate_target(&value) {
+                                app.note(e);
                             } else {
-                                let _ = tx.send(WorkerCmd::Ping(value.clone()));
+                                let run = app.ping_runs.begin();
+                                let _ = tx.send(WorkerCmd::Ping(run, value.clone()));
                                 app.note(format!("pinging {value}…"));
                             }
                         }
@@ -5904,6 +5924,188 @@ mod key_tests {
             app.theme.id, "auto",
             "the requested name is what the cycle reports"
         );
+    }
+
+    #[test]
+    fn network_phase1() {
+        // Opening the Network tab measures nothing by itself.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        assert!(rx.try_recv().is_err(), "selecting the tab sends no command");
+
+        // Two pings in a row: each carries its own run, and only the second
+        // one's answer is shown.
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            handle_key(&mut app, key(KeyCode::Char('p')), &tx);
+            handle_key(&mut app, key(KeyCode::Enter), &tx);
+            match rx.try_recv() {
+                Ok(WorkerCmd::Ping(run, host)) => {
+                    assert_eq!(host, "1.1.1.1");
+                    runs.push(run);
+                }
+                other => panic!("expected a ping command, got {other:?}"),
+            }
+        }
+        assert_ne!(runs[0], runs[1]);
+        assert_eq!(app.ping_runs.current(), Some(runs[1]));
+        let answer = |host: &str| routwatch::worker::PingOutcome {
+            host: host.into(),
+            sent: 3,
+            received: 3,
+            loss_pct: 0,
+            avg_ms: Some(1.0),
+            ok: true,
+            detail: "3/3 replies".into(),
+        };
+        drain_one(
+            &mut app,
+            routwatch::worker::Ev::Ping(runs[0], answer("old")),
+        );
+        assert!(app.ping.is_none(), "the replaced run's answer is dropped");
+        drain_one(
+            &mut app,
+            routwatch::worker::Ev::Ping(runs[1], answer("new")),
+        );
+        assert_eq!(app.ping.as_ref().map(|p| p.host.as_str()), Some("new"));
+        drain_one(
+            &mut app,
+            routwatch::worker::Ev::Ping(runs[1], answer("again")),
+        );
+        assert_eq!(
+            app.ping.as_ref().map(|p| p.host.as_str()),
+            Some("new"),
+            "a run's answer is taken once"
+        );
+    }
+
+    #[test]
+    fn network_phase2() {
+        // The ping prompt refuses an option-like target before any command.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        handle_key(&mut app, key(KeyCode::Char('p')), &tx);
+        app.input.as_mut().expect("the ping prompt").value = "-W".into();
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(rx.try_recv().is_err(), "no ping command for an option");
+        assert_eq!(app.ping_runs.current(), None, "no run was opened");
+        assert!(
+            app.live_notice().unwrap_or("").contains("refusing target"),
+            "{:?}",
+            app.live_notice()
+        );
+    }
+
+    #[test]
+    fn network_phase3() {
+        use routwatch::network::speed::{LoadedLatency, PhaseTimeline, SpeedPhase};
+        use routwatch::network::ProbeRunId;
+        // A finished run's phases reach the saved history row through the
+        // real drain loop, and a row without them stays legacy.
+        let dir = std::env::temp_dir().join(format!("rw-bin-phase3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = bare_app();
+        app.history_writable = true;
+        app.history_path = Some(dir.join("speed-history.jsonl"));
+        app.speed_context = Some(routwatch::app::SpeedContext::default());
+        let mut timeline = PhaseTimeline::default();
+        timeline.push(ProbeRunId(5), SpeedPhase::IdleBaseline, 0, 4_000);
+        let latency = LoadedLatency::build(ProbeRunId(5), "192.0.2.1", timeline, &[], &[], None);
+        let run = |latency| routwatch::worker::SpeedRun {
+            result: routwatch::speedtest::SpeedResult {
+                download_bps: 1.0,
+                at_unix: 1_763_300_000,
+                ..Default::default()
+            },
+            elapsed: std::time::Duration::from_secs(9),
+            pings: routwatch::history::Pings {
+                host: Some("192.0.2.1".into()),
+                latency,
+                ..Default::default()
+            },
+        };
+        app.speed_run += 1;
+        let id = app.speed_run;
+        drain_one(
+            &mut app,
+            routwatch::worker::Ev::SpeedDone(id, Ok(Box::new(run(Some(latency.clone()))))),
+        );
+        assert_eq!(app.history[0].latency.as_ref(), Some(&latency));
+        assert_eq!(
+            app.history[0]
+                .latency
+                .as_ref()
+                .and_then(|l| l.phase(SpeedPhase::Recovery))
+                .map(|p| p.coverage),
+            Some(routwatch::network::speed::PhaseCoverage::NotMeasured),
+            "no probe runs after the transfer, and the row says so"
+        );
+        app.speed_run += 1;
+        let id = app.speed_run;
+        drain_one(
+            &mut app,
+            routwatch::worker::Ev::SpeedDone(id, Ok(Box::new(run(None)))),
+        );
+        assert!(app.history[0].latency.is_none(), "nothing is invented");
+        let text = std::fs::read_to_string(dir.join("speed-history.jsonl")).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().next().unwrap().contains("\"latency\""));
+        assert!(!text.lines().nth(1).unwrap().contains("\"latency\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_phase4() {
+        use routwatch::network::radio::NetworkAppendix;
+        use routwatch::network::{
+            MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
+            ProbeTarget, TargetKind,
+        };
+        // `replay --json --redact` keeps the appendix and hides the user's
+        // target; a frame without one stays without one.
+        let sample = NetworkSample::new(
+            ProbeRunId(1),
+            0,
+            ProbeTarget {
+                kind: TargetKind::User,
+                host: "example.invalid".into(),
+                port: None,
+            },
+            Some("192.0.2.9".into()),
+            ProbeKind::Icmp,
+            MeasureSource::Tui,
+            MeasurePhase::Standalone,
+            1_700_000_000_000,
+            0,
+            ProbeOutcome::Success,
+            Some(12.0),
+        );
+        let mut with =
+            routwatch::record::RecordFrame::new(1, routwatch::model::Snapshot::default());
+        with.network = Some(NetworkAppendix::new(vec![sample], vec![]));
+        let without = routwatch::record::RecordFrame::new(2, routwatch::model::Snapshot::default());
+        let out = super::redacted_frames(vec![with, without]);
+        let a = out[0]
+            .network
+            .as_ref()
+            .expect("the appendix survives redaction");
+        assert_eq!(a.samples.len(), 1);
+        assert_eq!(a.samples[0].target.host, "(hidden)");
+        assert_eq!(a.samples[0].addr.as_deref(), Some("(hidden)"));
+        assert_eq!(a.samples[0].rtt_ms, Some(12.0), "the measurement stays");
+        assert!(out[1].network.is_none());
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains("example.invalid") && !text.contains("192.0.2.9"));
+    }
+
+    /// Feed one worker event through the real drain loop.
+    fn drain_one(app: &mut App, ev: routwatch::worker::Ev) {
+        let (etx, erx) = std::sync::mpsc::channel();
+        etx.send(ev).unwrap();
+        super::drain(app, &erx);
     }
 
     #[test]

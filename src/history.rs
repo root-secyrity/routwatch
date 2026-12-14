@@ -61,6 +61,8 @@ pub struct Pings {
     pub host: Option<String>,
     pub idle: Option<PingOutcome>,
     pub loaded: Option<PingOutcome>,
+    /// Per-phase latency of the run, when the run measured phases.
+    pub latency: Option<crate::network::speed::LoadedLatency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +120,10 @@ pub struct Entry {
     pub cfg_download_only: bool,
     pub download_url: String,
     pub upload_url: String,
+    /// Latency per speed phase. Derived data: a build that predates this field
+    /// ignores it on read and drops it when it compacts the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency: Option<crate::network::speed::LoadedLatency>,
 }
 
 impl Entry {
@@ -160,6 +166,7 @@ impl Entry {
             cfg_download_only: false,
             download_url: String::new(),
             upload_url: String::new(),
+            latency: None,
         }
     }
 
@@ -238,6 +245,7 @@ impl Entry {
             cfg_download_only: cfg.download_only,
             download_url: cfg.download_url.clone(),
             upload_url: cfg.upload_url.clone(),
+            latency: pings.latency,
         }
     }
 }
@@ -758,6 +766,34 @@ mod tests {
         );
     }
 
+    /// Rows from before phases were measured stay legacy, and a row with
+    /// phases keeps them, through a compaction.
+    #[test]
+    fn compaction_keeps_phases_and_invents_none() {
+        use crate::network::speed::{LoadedLatency, PhaseTimeline, SpeedPhase};
+        let p = scratch("phases");
+        for i in 0..KEEP + 2 {
+            append(&p, &entry(1_763_300_000 + i as u64, 1.0)).unwrap();
+        }
+        let mut timeline = PhaseTimeline::default();
+        timeline.push(crate::network::ProbeRunId(3), SpeedPhase::Download, 10, 20);
+        let latency = LoadedLatency::build(
+            crate::network::ProbeRunId(3),
+            "192.0.2.1",
+            timeline,
+            &[],
+            &[(SpeedPhase::Download, 3)],
+            None,
+        );
+        let mut newest = entry(1_763_400_000, 2.0);
+        newest.latency = Some(latency.clone());
+        append(&p, &newest).unwrap();
+        compact_if_needed(&p, KEEP).unwrap();
+        let l = load(&p);
+        assert_eq!(l.rows[0].latency.as_ref(), Some(&latency));
+        assert!(l.rows[1..].iter().all(|r| r.latency.is_none()));
+    }
+
     #[test]
     fn an_exact_tie_keeps_file_order() {
         let p = scratch("tie");
@@ -796,6 +832,7 @@ mod tests {
             host: Some("1.1.1.1".into()),
             idle: Some(ping(18.0, 0)),
             loaded: Some(ping(64.0, 25)),
+            latency: None,
         };
         let e = Entry::from_result(
             &result(),
@@ -821,6 +858,7 @@ mod tests {
             host: Some("1.1.1.1".into()),
             idle: Some(ping(40.0, 0)),
             loaded: Some(ping(12.0, 0)),
+            latency: None,
         };
         let e = Entry::from_result(&result(), &cfg(), Source::Tui, None, pings, 9_000, 0);
         assert_eq!(e.ping_bloat_ms, Some(0.0));

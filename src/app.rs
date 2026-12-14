@@ -699,6 +699,8 @@ pub struct App {
     // --- M4 ---
     pub input: Option<Input>,
     pub ping: Option<PingOutcome>,
+    /// Owner of the TUI ping run.
+    pub ping_runs: crate::network::RunLedger,
     pub client_sort: SortKey,
     /// Row under the cursor in the dashboard table, which is filtered, so it
     /// cannot share `client_sel` with the Clients tab's unfiltered list.
@@ -884,6 +886,7 @@ impl App {
             bands_initialised: false,
             input: None,
             ping: None,
+            ping_runs: crate::network::RunLedger::default(),
             client_sort: SortKey::Name,
             dash_sel: 0,
             dash_filter: DashFilter::All,
@@ -2166,6 +2169,10 @@ impl App {
         };
         let limit = Duration::from_secs(crate::speedtest::worst_case_secs(&self.speed_cfg));
         if self.speed_running && started.elapsed() > limit {
+            // Stop the thread it gave up on and retire its id, so a late
+            // answer under the same id is refused by `on_speed_done`.
+            self.speed_cancel.store(true, Ordering::Relaxed);
+            self.speed_run = self.speed_run.wrapping_add(1);
             self.speed_running = false;
             self.speed_started = None;
             self.speed_progress = None;
@@ -2175,8 +2182,10 @@ impl App {
         }
     }
 
+    /// A zero-byte tick only marks a phase boundary for the latency timeline;
+    /// the gauge keeps the last tick that carried data.
     pub fn on_speed_progress(&mut self, run: u64, p: crate::speedtest::SpeedProgress) {
-        if self.speed_running && run == self.speed_run {
+        if self.speed_running && run == self.speed_run && p.bytes > 0 {
             self.speed_progress = Some(p);
         }
     }
@@ -2454,7 +2463,11 @@ impl App {
         })
     }
 
-    pub fn set_ping(&mut self, outcome: PingOutcome) {
+    /// The answer for TUI ping `run`; one for a replaced run is dropped.
+    pub fn set_ping(&mut self, run: crate::network::ProbeRunId, outcome: PingOutcome) {
+        if !self.ping_runs.finish(run) {
+            return;
+        }
         let level = if outcome.ok {
             LogLevel::Info
         } else {
@@ -3964,6 +3977,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("speed-history.jsonl")
+    }
+
+    #[test]
+    fn speed_guard() {
+        let mut a = fixture_app();
+        let (run, _, _) = a.start_speed_test();
+        let mut tick = crate::speedtest::SpeedProgress {
+            bytes: 90,
+            rate_bps: 800.0,
+            phase: crate::speedtest::Phase::Download,
+        };
+        a.on_speed_progress(run, tick.clone());
+        let keep = tick.clone();
+        tick.phase = crate::speedtest::Phase::Upload;
+        a.on_speed_progress(run + 1, tick.clone());
+        tick.bytes = 0;
+        a.on_speed_progress(run, tick);
+        assert_eq!(a.speed_progress, Some(keep));
+        assert!(!a.begin_speed_test());
     }
 
     #[test]

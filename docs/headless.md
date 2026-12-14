@@ -277,6 +277,8 @@ routwatch history --signal --limit 50     # saved signal rows, no network
 routwatch record --count 30               # 30 frames into recordings/<date>.rwr
 routwatch replay <file.rwr> --speed 8     # keys: docs/keys.md#replay
 routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
+                                          # a target starting with '-' exits 3; a ping
+                                          # that never finishes is stopped, exit 2
 routwatch preview --tab bands --size 100x30   # one frame, no TTY needed
 ```
 
