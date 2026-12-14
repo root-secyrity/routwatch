@@ -178,6 +178,13 @@ pub fn local_iso(unix: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}")
 }
 
+/// `14:22:07.250` in the local zone: the stamp of one probe sample, whose
+/// millisecond belongs to the measurement and so stays on screen.
+pub fn local_clock_ms(unix_ms: u64) -> String {
+    let (_, _, _, hh, mm, ss) = local_parts(unix_ms / 1000);
+    format!("{hh:02}:{mm:02}:{ss:02}.{:03}", unix_ms % 1000)
+}
+
 fn fig(v: Option<f32>, unit: &str) -> String {
     match v {
         Some(x) => format!("{x:<5.1}{unit}"),

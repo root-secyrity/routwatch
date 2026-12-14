@@ -784,6 +784,46 @@ why each one is stated instead of hidden.
   and the directionless window; the shape of a real sweep, with the firmware's own update
   lag, is still what the field round has to measure.
 
+## Network measurements
+
+What the Network sub-pages measure is in [network.md](network.md); these are its
+stated edges.
+
+- **ENDC on does not prove an NR leg**: the ENDC flag is shown as the router
+  reports it, `on (reported)`. On the H122-373 (11.0.2.21, measured 2026-12-14) the
+  router answered `endc` true with every `nr` field empty, so the LINK row names the
+  NR connection `unknown` until the router sends an NR metric, and an ENDC change
+  never produces a correlation event.
+- **DNS cancellation is logical**: cancelling a run stops routwatch waiting for a
+  hostname and ignores the answer; the system resolver call may still finish in the
+  background. Only one resolver call runs at a time, and a second one is reported
+  as not measured instead of queued.
+- **The recovery phase is not measured**: a speed test samples latency while idle,
+  during download and during upload. The recovery phase is listed with coverage
+  `not measured`, never with a figure.
+- **An older speed run keeps one loaded mean**: runs saved before the phases
+  existed hold a single loaded ping that mixes download and upload. It is shown as
+  `Legacy loaded` and never split between the two.
+- **The SPEED card is a record**: the Overview card shows the newest saved run and
+  its age, not live throughput and not a mean over runs. The Speed & Quality page
+  holds the older runs.
+- **`routwatch record` does not capture network samples**: a frame has room for
+  them, but the headless recorder writes router snapshots only, so its recordings
+  replay the network pages as `Not recorded`. A replay never starts a probe.
+- **Topology is logical, not a traceroute**: the five nodes show what the router
+  reports about each hop, and the host route is read from `/proc/net/route` and
+  marked unverified.
+- **Correlation is timing, not cause**: lanes and events share one time axis; a
+  spike next to a cell change says they were close in time, nothing more.
+- **Kitty RGBA is opt-in and local only**: it needs `kitty_latency = true` and a
+  local Kitty window; SSH, tmux and screen fall back to Unicode Solid. Neither SSH
+  nor tmux sessions were tested against a real remote host; the fallback was checked
+  in simulated environments.
+- **ARM64 was checked under QEMU**: the aarch64 musl build passed the test suite in
+  user-mode emulation, not on physical ARM hardware.
+- **Some tests need a router or the internet**: they are ignored by default and run
+  only on request (`ROUTWATCH_LIVE=1` for the router), so CI does not exercise them.
+
 The write path itself is a promise, not a limitation, and it is kept by a test:
 reads are free, writes are confirmed and read back. The three rules are in the
 README's Safety list, and the guard that enforces them is in

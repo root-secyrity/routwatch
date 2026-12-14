@@ -55,12 +55,30 @@ make lint    # cargo clippy --all-targets --locked -- -D warnings
 make fmt     # cargo fmt --all --check
 ```
 
-A change is ready when all four are clean. CI runs exactly these, plus a release
-build that must stay under 10 MiB, plus the same source in five containers
+Run `python3 scripts/check-changes.py` at the root (Python 3.11+). Add `--list`
+to see the selection without running checks. Local comparison includes commits
+since the merge base with `origin/main`, staged and unstaged edits and non-ignored
+new files. CI compares the tested merge to the PR base or a push to its previous
+commit. Both sides of renames count. The highest level wins and targets combine.
+
+- NONE: no local changes, including work confined to ignored notes.
+- LIGHT: project Markdown pages and documentation images or diagrams. Check
+  local inline links, text and nonempty assets. External URLs are not fetched.
+- TARGETED: `docs/contracts.md` runs contract tests, `.prowl/config.toml` is
+  parsed, and known packaging and release scripts get shell syntax checks.
+  Local script and packaging changes also require Arch `makepkg` and the
+  maintainer's `scripts/publish.sh check`. Asset script edits run CI asset jobs.
+- FULL: Rust, tests, dependencies, release bumps, CI, the selector itself,
+  unknown paths or uncertain history. Run all four commands above plus routing
+  tests. An empty CI diff is FULL, never NONE.
+
+CI keeps text and crate contents checks (packaging without a Rust build) and
+reports the reason when a distro build is unnecessary. On FULL, CI checks the
+release binary stays under 10 MiB and builds the same source in five containers
 (debian 12, ubuntu 22.04, ubuntu 24.04, fedora 41, alpine 3.20) to catch a libc
 or toolchain surprise early.
 
-`make test` currently runs 876 unit + 39 binary + 137 CLI tests (the CLI files are
+`make test` currently runs 939 unit + 45 binary + 142 CLI tests (the CLI files are
 published; the unit tests read `fixtures/`). That number is a promise:
 change it here, in the same PR that changes the count. It counts what passed:
 the library target lists one more than it runs because `src/speedtest.rs` carries

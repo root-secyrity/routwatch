@@ -326,6 +326,96 @@ fn a_closed_terminal_ends_the_replay() {
     child.expect_gone("the replay loop");
 }
 
+/// A replay draws recorded measurements and starts none. A `ping` first on
+/// PATH leaves a sentinel when anything runs it; the control proves the
+/// sentinel works, and the load check proves the frames, appendix included,
+/// parse (a frame that failed to load would also leave the sentinel absent).
+#[test]
+fn a_replay_starts_no_probe() {
+    use routwatch::network::radio::NetworkAppendix;
+    use routwatch::network::speed::{PhaseTimeline, SpeedPhase};
+    use routwatch::network::{
+        MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
+        ProbeTarget, TargetKind,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Scratch::new("replay-probe");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("create the shim dir");
+    let sentinel = dir.path().join("ran");
+    let shim = bin.join("ping");
+    std::fs::write(
+        &shim,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", sentinel.display()),
+    )
+    .expect("write the shim");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    // Control: the shim does leave the sentinel when it runs.
+    let ok = Command::new(&shim).status().expect("run the shim");
+    assert!(ok.success());
+    assert!(sentinel.exists(), "the control must see the sentinel");
+    std::fs::remove_file(&sentinel).expect("reset the sentinel");
+
+    let raw = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("read the fixture");
+    let snap: routwatch::model::Snapshot = serde_json::from_str(&raw).expect("parse the fixture");
+    let mut timeline = PhaseTimeline::default();
+    timeline.push(ProbeRunId(1), SpeedPhase::Download, 0, 1_000);
+    let mut text = String::new();
+    for i in 0..600u64 {
+        let sample = NetworkSample::new(
+            ProbeRunId(1),
+            i as u32,
+            ProbeTarget {
+                kind: TargetKind::Router,
+                host: "192.0.2.1".into(),
+                port: None,
+            },
+            None,
+            ProbeKind::Icmp,
+            MeasureSource::Tui,
+            MeasurePhase::Standalone,
+            1_700_000_000_000 + i * 1_000,
+            i * 1_000,
+            ProbeOutcome::Success,
+            Some(10.0),
+        );
+        let mut frame = routwatch::record::RecordFrame::new(1_700_000_000 + i, snap.clone());
+        frame.network = Some(NetworkAppendix::new(vec![sample], timeline.spans.clone()));
+        text.push_str(&serde_json::to_string(&frame).expect("frame json"));
+        text.push('\n');
+    }
+    let rec = dir.path().join("probes.rwr");
+    std::fs::write(&rec, text).expect("write the recording");
+    let loaded = routwatch::record::load(&rec).expect("load the recording");
+    assert_eq!(loaded.len(), 600);
+    assert!(loaded.iter().all(|f| f
+        .network
+        .as_ref()
+        .is_some_and(|a| a.samples.len() == 1 && a.spans.len() == 1)));
+
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+            ("PATH", &path),
+        ],
+    );
+    child.wait_for_frame();
+    child.hang_up();
+    child.expect_gone("the replay loop");
+    assert!(!sentinel.exists(), "a replay must not start a probe");
+}
+
 #[test]
 fn the_screen_loop_leaves_when_the_terminal_hangs_up() {
     let dir = Scratch::new("tui");

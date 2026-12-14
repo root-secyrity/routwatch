@@ -98,6 +98,31 @@ answers `writes are off: start with --allow-write` and sends nothing. The three
 rules that guard them are in the README's Safety list; what can go wrong during a
 write is in [limits.md](limits.md).
 
+## Network
+
+The Network section (`4`) opens on its sub-pages. What each page shows and how a
+probe runs is in [network.md](network.md).
+
+| Key | Where | Action |
+|---|---|---|
+| `Left` `Right` | Network | previous / next sub-page: Overview, Latency, Speed & Quality, Topology, Correlation, Diagnostics (leaves Classic) |
+| `c` | Network | toggle Classic, the single-page layout |
+| `Enter` | Latency, Correlation, Diagnostics | start a probe run on the selected target (not during a speed test, not in a replay) |
+| `x` | Network | cancel the running probe runs |
+| `n` | Latency, Correlation, Diagnostics | next target with the same protocol |
+| `o` | Latency, Correlation, Diagnostics | switch the target between ICMP and TCP port 443 |
+| `u` | Latency, Correlation, Diagnostics | type a new host to probe |
+| `Up` `Down` / `k` `j` | Latency, Correlation, Diagnostics | move the cursor one sample back or forward; the chart pins at that sample |
+| `End` | Latency, Correlation, Diagnostics | back to Live |
+| `w` | Latency, Correlation, Diagnostics | next time window: 60 s, 5 min, 15 min, 1 h |
+| `m` | Correlation | next metric lane in focus |
+| `Up` `Down` / `k` `j` · `End` | Speed & Quality | select an older saved run · back to the newest |
+| `T` | Network | speed test through this host (asks first, as before) |
+
+The Kitty RGBA latency chart is a setting, not a key: `kitty_latency = true` under
+`[app]`. Without it, or outside a local Kitty window, the same chart draws in
+Unicode Solid.
+
 ## Replay
 
 `routwatch replay <file.rwr>` draws a recording frame by frame, with no router
@@ -108,5 +133,8 @@ behind it. Only these keys answer there:
 | `space` | pause / resume |
 | `.` | one frame forward while paused |
 | `q` / `Esc` | quit |
+
+The section keys (`Tab`, the digits), `?` and the Network navigation keys above
+also answer, except the ones that start or cancel a probe.
 
 Back: [README](../README.md) · [all docs](README.md)

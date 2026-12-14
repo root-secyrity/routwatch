@@ -1,16 +1,35 @@
 # Screenshots
 
-Ten frames, one per tab, rendered from the tracked fixtures with
-`routwatch preview --ansi` and converted to PNG, so every device name, MAC,
-IMEI and WAN address in them is a placeholder. No frame was taken from a real
-router.
+The tab frames are rendered from the tracked fixtures with
+`routwatch preview --ansi`, so every
+device name, MAC, IMEI and WAN address in them is a placeholder. No frame was
+taken from a real router.
+
+The Network frames are a separate set, because the Kitty image and the live
+cursor exist only in a running terminal. They were captured from Kitty in a
+headless compositor, started with no user configuration, an 11 point font and a
+9x20 pixel cell, from three synthetic sources: the Overview from `preview --ansi`
+over the tracked fixtures, the Speed & Quality page from a local mock router
+serving the same placeholders with a speed history built from
+`fixtures/speed-history-sample.jsonl` plus one invented phase-aware run, and the
+other pages from a generated recording whose probe targets are `demo.test`
+names. No probe, speed test or router read went over a real network, and every
+PNG is stripped of its metadata chunks.
 
 | File | Tab | Rendered at |
 |---|---|---|
 | [`01-dashboard.png`](01-dashboard.png) | Dashboard (1): signal, traffic, clients, events | 120x34 |
 | [`02-bands.png`](02-bands.png) | Bands (2): the tick grid, the serving link, the write log | 120x34 |
 | [`more/03-traffic.png`](more/03-traffic.png) | Traffic (3) | 120x34 |
-| [`more/04-network.png`](more/04-network.png) | Network (4) | 120x34 |
+| [`more/04-network.png`](more/04-network.png) | Network (4), Overview page: CELL, LINK, the last recorded speed test, host connectivity | 120x33 |
+| [`more/04-network-latency.png`](more/04-network-latency.png) | Network, Latency page drawn as a Kitty RGBA image (`app.kitty_latency = true`) | 120x40 |
+| [`more/04-network-latency-pinned.png`](more/04-network-latency-pinned.png) | Network, Latency page with the cursor pinned on one sample | 120x40 |
+| [`more/04-network-latency-unicode.png`](more/04-network-latency-unicode.png) | Network, Latency page with the Unicode Solid line (the default) | 120x40 |
+| [`more/04-network-speed-quality.png`](more/04-network-speed-quality.png) | Network, Speed & Quality page: saved runs, throughput, latency per phase | 120x40 |
+| [`more/04-network-topology.png`](more/04-network-topology.png) | Network, Topology page: the logical path and this host's route | 120x40 |
+| [`more/04-network-correlation.png`](more/04-network-correlation.png) | Network, Correlation page: RTT over the radio lanes, one cursor, the event strip | 120x40 |
+| [`more/04-network-diagnostics.png`](more/04-network-diagnostics.png) | Network, Diagnostics page: operations and the event log | 120x40 |
+| [`more/04-network-classic.png`](more/04-network-classic.png) | Network, Classic view (`c`) | 120x40 |
 | [`more/05-clients.png`](more/05-clients.png) | Clients (5) | 120x34 |
 | [`more/06-sms.png`](more/06-sms.png) | SMS (6) | 120x34 |
 | [`more/07-device.png`](more/07-device.png) | Device (7), with its event log | 120x34 |

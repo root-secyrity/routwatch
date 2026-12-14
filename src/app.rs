@@ -105,7 +105,7 @@ impl Tab {
                 "space tick · s save · a apply · u undo · j/k · n preset · x del · m mode · o nr · e report"
             }
             Tab::Traffic => "d edit DNS · D auto DNS · b reset budget · e report",
-            Tab::Network => "p ping host · T speed test · e report",
+            Tab::Network => "p ping host · T speed test · c Classic · e report",
             Tab::Clients => "j/k select · s sort · c copy mac · e report",
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
             Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
@@ -458,6 +458,7 @@ impl SortKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
+    Target,
     PingHost,
     Dns,
     /// Type the word that unlocks the restart. Never a keystroke.
@@ -698,7 +699,10 @@ pub struct App {
     bands_initialised: bool,
     // --- M4 ---
     pub input: Option<Input>,
+    pub net: crate::network::view::NetworkView,
     pub ping: Option<PingOutcome>,
+    /// Owner of the TUI ping run.
+    pub ping_runs: crate::network::RunLedger,
     pub client_sort: SortKey,
     /// Row under the cursor in the dashboard table, which is filtered, so it
     /// cannot share `client_sel` with the Clients tab's unfiltered list.
@@ -744,7 +748,7 @@ pub struct App {
     speed_peak_dl: u64,
     speed_peak_ul: u64,
     // --- speed history ---
-    /// Newest first, capped at `history::SHOWN`.
+    /// Newest first, bounded by disk retention. Classic draws only its row budget.
     pub history: Vec<crate::history::Entry>,
     pub history_total: usize,
     pub history_warn: Option<String>,
@@ -884,6 +888,8 @@ impl App {
             bands_initialised: false,
             input: None,
             ping: None,
+            net: Default::default(),
+            ping_runs: crate::network::RunLedger::default(),
             client_sort: SortKey::Name,
             dash_sel: 0,
             dash_filter: DashFilter::All,
@@ -951,6 +957,26 @@ impl App {
         let new_sample = radio_at.is_none() || self.last_sample_at != radio_at;
         if new_sample {
             self.last_sample_at = radio_at;
+            let observed = self
+                .net
+                .replay
+                .or_else(|| {
+                    radio_at.map(|read| {
+                        self.net
+                            .now()
+                            .saturating_sub(read.elapsed().as_millis() as u64)
+                    })
+                })
+                .or_else(|| {
+                    self.net
+                        .preview
+                        .then(|| snap.generated_at.saturating_mul(1000))
+                });
+            if let Some(at) = observed {
+                self.net
+                    .radio
+                    .push(crate::network::radio::RadioSample::from_snapshot(&snap, at));
+            }
             // Only a radio stamp later than the seed is folded in: the worker
             // starts before `load_cells`, and a read the seed already found on
             // disk would otherwise count twice. One read can still land between
@@ -2118,6 +2144,10 @@ impl App {
             self.note("a speed test is already running");
             return false;
         }
+        if self.net.used() > 0 || self.net.active().next().is_some() {
+            self.note("finish host probes before starting the speed test");
+            return false;
+        }
         self.speed_confirm = true;
         true
     }
@@ -2131,6 +2161,11 @@ impl App {
         self.speed_run += 1;
         self.speed_cancel = std::sync::Arc::new(AtomicBool::new(false));
         self.speed_running = true;
+        self.net.rates.clear();
+        self.net.log(
+            self.net.now(),
+            format!("Host speed #{} started", self.speed_run),
+        );
         self.speed_started = Some(Instant::now());
         self.speed_error = None;
         self.speed_peak_dl = 0;
@@ -2166,6 +2201,10 @@ impl App {
         };
         let limit = Duration::from_secs(crate::speedtest::worst_case_secs(&self.speed_cfg));
         if self.speed_running && started.elapsed() > limit {
+            // Stop the thread it gave up on and retire its id, so a late
+            // answer under the same id is refused by `on_speed_done`.
+            self.speed_cancel.store(true, Ordering::Relaxed);
+            self.speed_run = self.speed_run.wrapping_add(1);
             self.speed_running = false;
             self.speed_started = None;
             self.speed_progress = None;
@@ -2175,8 +2214,18 @@ impl App {
         }
     }
 
+    /// A zero-byte tick only marks a phase boundary for the latency timeline;
+    /// the gauge keeps the last tick that carried data.
     pub fn on_speed_progress(&mut self, run: u64, p: crate::speedtest::SpeedProgress) {
-        if self.speed_running && run == self.speed_run {
+        if self.speed_running && run == self.speed_run && p.bytes > 0 {
+            if p.rate_bps.is_finite() && p.rate_bps >= 0. {
+                if self.net.rates.len() >= 256 {
+                    self.net.rates.pop_front();
+                }
+                self.net
+                    .rates
+                    .push_back((self.net.now(), p.rate_bps / 1e6, p.phase));
+            }
             self.speed_progress = Some(p);
         }
     }
@@ -2190,6 +2239,17 @@ impl App {
         self.speed_running = false;
         self.speed_started = None;
         self.speed_progress = None;
+        let result = if self.speed_cancel.load(Ordering::Relaxed) {
+            "Cancelled"
+        } else if out.is_err() {
+            "Failed"
+        } else if out.as_ref().is_ok_and(|r| r.result.partial) {
+            "Partial"
+        } else {
+            "Completed"
+        };
+        self.net
+            .log(self.net.now(), format!("Host speed #{run} {result}"));
         match out {
             Ok(SpeedRun {
                 result: mut r,
@@ -2224,6 +2284,12 @@ impl App {
                 // The context first: the row records the radio this run saw,
                 // and `record_speed` reads it from the same place the UI does.
                 self.speed_context = self.radio_now();
+                if let Some(l) = &pings.latency {
+                    let base = self.net.now().saturating_sub(elapsed.as_millis() as u64);
+                    for span in &l.timeline.spans {
+                        self.net.phase(base, span)
+                    }
+                }
                 self.record_speed(&r, elapsed, &pings);
                 self.speed = Some(r);
             }
@@ -2382,11 +2448,7 @@ impl App {
             }
         }
         self.history_total = loaded.total;
-        self.history = loaded
-            .rows
-            .into_iter()
-            .take(crate::history::SHOWN)
-            .collect();
+        self.history = loaded.rows;
         if let Some(w) = &loaded.warn {
             self.log(LogLevel::Warn, w.clone());
         }
@@ -2427,7 +2489,8 @@ impl App {
             Ok(()) => {
                 self.history_total += 1;
                 self.history.insert(0, entry);
-                self.history.truncate(crate::history::SHOWN);
+                self.history.truncate(crate::history::KEEP);
+                self.net.history_index = 0;
                 self.history_warn = None;
             }
             Err(e) => {
@@ -2454,7 +2517,11 @@ impl App {
         })
     }
 
-    pub fn set_ping(&mut self, outcome: PingOutcome) {
+    /// The answer for TUI ping `run`; one for a replaced run is dropped.
+    pub fn set_ping(&mut self, run: crate::network::ProbeRunId, outcome: PingOutcome) {
+        if !self.ping_runs.finish(run) {
+            return;
+        }
         let level = if outcome.ok {
             LogLevel::Info
         } else {
@@ -2475,6 +2542,7 @@ impl App {
 
     pub fn open_input(&mut self, kind: InputKind) {
         let (label, value) = match kind {
+            InputKind::Target => ("probe target", String::new()),
             InputKind::PingHost => (
                 "ping host",
                 self.ping
@@ -3967,7 +4035,26 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_run_is_saved_once_and_capped_at_ten() {
+    fn speed_guard() {
+        let mut a = fixture_app();
+        let (run, _, _) = a.start_speed_test();
+        let mut tick = crate::speedtest::SpeedProgress {
+            bytes: 90,
+            rate_bps: 800.0,
+            phase: crate::speedtest::Phase::Download,
+        };
+        a.on_speed_progress(run, tick.clone());
+        let keep = tick.clone();
+        tick.phase = crate::speedtest::Phase::Upload;
+        a.on_speed_progress(run + 1, tick.clone());
+        tick.bytes = 0;
+        a.on_speed_progress(run, tick);
+        assert_eq!(a.speed_progress, Some(keep));
+        assert!(!a.begin_speed_test());
+    }
+
+    #[test]
+    fn a_finished_run_is_saved_once_and_scrollable_beyond_classic() {
         let mut a = fixture_app();
         a.history_writable = true;
         a.history_path = Some(scratch_history("once"));
@@ -3981,7 +4068,8 @@ mod tests {
             a.speed_run += 1;
             a.on_speed_done(a.speed_run, Ok(done(r)));
         }
-        assert_eq!(a.history.len(), crate::history::SHOWN);
+        assert_eq!(a.history.len(), 12);
+        assert!(a.history.len() > crate::history::SHOWN);
         assert_eq!(a.history_total, 12);
         let p = a.history_path.clone().unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap().lines().count(), 12);

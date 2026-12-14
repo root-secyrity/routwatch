@@ -167,7 +167,7 @@ pub fn body(f: &mut Frame, area: Rect, app: &App) {
             crate::app::Tab::Dashboard => dashboard(f, area, app),
             crate::app::Tab::Bands => bands_tab(f, area, app),
             crate::app::Tab::Traffic => traffic_tab(f, area, app),
-            crate::app::Tab::Network => network_tab(f, area, app),
+            crate::app::Tab::Network => super::network::draw(f, area, app),
             crate::app::Tab::Clients => clients_tab(f, area, app),
             crate::app::Tab::Sms => sms_tab(f, area, app),
             crate::app::Tab::Device => device_tab(f, area, app),
@@ -3677,7 +3677,7 @@ pub(crate) fn path_budget(
 
 /// The five hops as (top label, second label); the cell hop is index
 /// `PATH_CELL`. An unknown part is dropped, never printed as a dash.
-fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
+pub(super) fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
     let lan = match host_counts(s) {
         (Some(_), Some(w)) => (format!("{} hosts", host_total(s)), format!("{w} wired")),
         (Some(n), None) => (format!("{n} wi-fi"), String::new()),
@@ -3878,7 +3878,7 @@ fn box_label(text: &str) -> String {
 }
 
 /// CELL and LINK, one block of radio facts and one of the link facts.
-fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) {
+pub(super) fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) {
     let Some(s) = &app.snap else {
         collecting(f, top, "NETWORK", t);
         return;
@@ -3943,11 +3943,7 @@ fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) 
         ),
         kv(
             "endc",
-            format!(
-                "{} · restricted {}",
-                if s.connection.endc { "on" } else { "off" },
-                s.connection.endc_restricted
-            ),
+            nr_link(s, right.width.saturating_sub(2 + 10) as usize),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -3975,6 +3971,37 @@ fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::theme::Theme) 
         ),
     ];
     f.render_widget(Paragraph::new(link).block(panel("LINK".into(), t)), right);
+}
+
+/// The `endc` row: the flag as the firmware reports it (`EndcStatus`), then
+/// the NR leg. Whether the flag alone means an active NR link is unverified
+/// (see `RadioSample::endc`), so the leg reads unknown unless the router sent
+/// an NR metric. `room` is the value column; the NR words shorten before they
+/// clip.
+pub(super) fn nr_link(s: &Snapshot, room: usize) -> String {
+    let c = &s.connection;
+    let flag = format!(
+        "{} (reported){}",
+        if c.endc { "on" } else { "off" },
+        if c.endc_restricted {
+            " · restricted"
+        } else {
+            ""
+        }
+    );
+    let metrics = s
+        .signal
+        .nr
+        .as_ref()
+        .is_some_and(|n| n.rsrp_dbm.is_some() || n.rsrq_db.is_some() || n.sinr_db.is_some());
+    let long = room.saturating_sub(flag.chars().count() + 3) >= 21;
+    let nr = match (metrics, long) {
+        (true, true) => "NR metrics reported",
+        (true, false) => "NR metrics",
+        (false, true) => "NR connection unknown",
+        (false, false) => "NR unknown",
+    };
+    format!("{flag} · {nr}")
 }
 
 /// The ping block and the speed test share one panel: both measure the path
@@ -5449,7 +5476,7 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
         ])];
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "NR is attached: the firmware sends the nr fields empty here",
+            "NR leg unverified: the firmware sends the nr fields empty here",
             Style::default().fg(t.warn),
         )));
         // Fields this firmware did send are shown, not dropped: an empty RSRP
@@ -5788,7 +5815,7 @@ fn two_legs(
             }
         }
         note = Line::from(Span::styled(
-            "NR is attached: the firmware sends the nr fields empty here",
+            "NR leg unverified: the firmware sends the nr fields empty here",
             Style::default().fg(t.warn),
         ));
     }
@@ -6296,6 +6323,7 @@ mod tests {
         );
         app.on_snapshot(snap, 432);
         app.tab = Tab::Network;
+        app.net.classic = true;
         app
     }
 
@@ -6823,6 +6851,7 @@ mod tests {
     fn the_link_row_counts_wired_hosts() {
         let mut a = fixture_app();
         a.tab = Tab::Network;
+        a.net.classic = true;
         let lan = |screen: &str| -> String {
             screen
                 .lines()
@@ -6905,8 +6934,10 @@ mod tests {
     fn the_path_panel_picks_its_form_by_room() {
         let mut idle = fixture_app();
         idle.tab = Tab::Network;
+        idle.net.classic = true;
         let mut busy = app_with_history(10);
         busy.tab = Tab::Network;
+        busy.net.classic = true;
 
         let boxes = draw_network(&idle, 100, 30);
         for label in [
@@ -6950,6 +6981,7 @@ mod tests {
     fn the_path_cell_takes_the_signal_verdict_colour() {
         let mut a = app_with_history(10);
         a.tab = Tab::Network;
+        a.net.classic = true;
         let frame = draw_network(&a, 100, 30);
         let y = frame
             .lines()

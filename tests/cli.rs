@@ -456,6 +456,229 @@ fn speedtest_without_the_data_flag_refuses_and_names_it() {
     assert!(stdout(&out).is_empty(), "nothing was measured");
 }
 
+/// A local download endpoint: every connection gets `HTTP/1.1 200` with
+/// `Connection: close`, no `Content-Length` and no `Content-Encoding` (the
+/// client refuses a declared length below its byte cap as a portal), then
+/// zero bytes until the client hangs up. Returns the bound port.
+fn serve_bytes() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(4) {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\
+                            Content-Type: application/octet-stream\r\n\r\n";
+                if stream.write_all(head.as_bytes()).is_err() {
+                    return;
+                }
+                let chunk = [0u8; 64 * 1024];
+                for _ in 0..200 {
+                    if stream.write_all(&chunk).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The CLI speed test against a local server keeps its JSON shape, exits 0,
+/// and pings nothing: only the TUI measures latency during a run.
+#[test]
+fn speedtest_json_keeps_its_fields_against_a_local_server() {
+    let cfg = config("speed-local", 1000);
+    let port = serve_bytes();
+    let shim = ping_shim("speed-local", "", 0);
+    let url = format!("http://127.0.0.1:{port}/");
+    let out = run(
+        &[
+            "--config",
+            cfg.to_str().unwrap(),
+            "speedtest",
+            "--allow-data",
+            "--json",
+            "--no-save",
+            "--download-only",
+            "--max-mb",
+            "5",
+            "--seconds",
+            "1",
+            "--download-url",
+            &url,
+        ],
+        &[("XDG_CONFIG_HOME", NO_CONFIG), ("PATH", &shim.path_env())],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    let keys = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v.as_object().expect("an object").keys().cloned().collect()
+    };
+    let want = serde_json::to_value(routwatch::speedtest::SpeedResult::default()).unwrap();
+    assert_eq!(keys(&v), keys(&want));
+    assert!(v["down_bytes"].as_u64().unwrap_or(0) > 0, "{v}");
+    assert_eq!(v["download_url"], url.as_str());
+    assert!(!shim.ran(), "the CLI speed test runs no ping");
+}
+
+/// A fake `ping` first on PATH: it prints the transcript in the file
+/// `transcript` beside it, exits with the code in `code`, and leaves the file
+/// `ran` behind as proof it was started. Removed when dropped.
+struct PingShim {
+    dir: PathBuf,
+}
+
+impl PingShim {
+    fn path_env(&self) -> String {
+        format!(
+            "{}:{}",
+            self.dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
+    fn ran(&self) -> bool {
+        self.dir.join("ran").exists()
+    }
+}
+
+impl Drop for PingShim {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn ping_shim(name: &str, transcript: &str, code: i32) -> PingShim {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rw-ping-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("shim dir");
+    std::fs::write(dir.join("transcript"), transcript).expect("transcript");
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$0\")\n: > \"$d/ran\"\ncat \"$d/transcript\"\nexit {code}\n"
+    );
+    let bin = dir.join("ping");
+    std::fs::write(&bin, script).expect("shim");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    PingShim { dir }
+}
+
+#[test]
+fn ping_json_keeps_its_six_keys() {
+    let ok = ping_shim(
+        "ok",
+        "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n\
+         64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.050 ms\n\n\
+         --- 127.0.0.1 ping statistics ---\n\
+         1 packets transmitted, 1 received, 0% packet loss, time 0ms\n\
+         rtt min/avg/max/mdev = 0.050/0.050/0.050/0.000 ms\n",
+        0,
+    );
+    let path = ok.path_env();
+    let out = run(
+        &["ping", "127.0.0.1", "--count", "1", "--json"],
+        &[("XDG_CONFIG_HOME", NO_CONFIG), ("PATH", &path)],
+    );
+    assert!(ok.ran(), "the shim answered, not the system ping");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["avg_ms", "host", "loss_pct", "ok", "received", "sent"]
+    );
+    assert_eq!(v["host"], "127.0.0.1");
+    assert_eq!(v["received"], 1);
+    assert_eq!(v["ok"], true);
+
+    let lost = ping_shim(
+        "lost",
+        "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n\n\
+         --- 127.0.0.1 ping statistics ---\n\
+         1 packets transmitted, 0 received, 100% packet loss, time 0ms\n",
+        1,
+    );
+    let path = lost.path_env();
+    let out = run(
+        &["ping", "127.0.0.1", "--count", "1", "--json"],
+        &[("XDG_CONFIG_HOME", NO_CONFIG), ("PATH", &path)],
+    );
+    assert!(lost.ran());
+    assert_eq!(out.status.code(), Some(2), "no reply is a network error");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert_eq!(v.as_object().unwrap().len(), 6);
+    assert_eq!(v["ok"], false);
+}
+
+#[test]
+fn cli_ping_deadline() {
+    use std::time::{Duration, Instant};
+    let shim = ping_shim("deadline", "", 0);
+    let ping = shim.dir.join("ping");
+    std::fs::write(
+        &ping,
+        "#!/bin/sh\necho $$ > \"${0%/*}/ran\"\nexec /bin/sleep 35\n",
+    )
+    .unwrap();
+    let args = ["ping", "127.0.0.1", "--count", "1", "--json"];
+    let env = [
+        ("XDG_CONFIG_HOME", NO_CONFIG),
+        ("PATH", shim.dir.to_str().unwrap()),
+    ];
+    let start = Instant::now();
+    let out = run(&args, &env);
+    let elapsed = start.elapsed();
+    let pid: u32 = std::fs::read_to_string(shim.dir.join("ran"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("ping did not finish in 8 s"));
+    assert!(stdout(&out).is_empty());
+    assert!(
+        (Duration::from_secs(8)..Duration::from_secs(25)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    std::fs::remove_file(ping).unwrap();
+    let missing = run(&args, &env);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(stderr(&missing).contains("cannot run ping"));
+    assert!(stdout(&missing).is_empty());
+}
+
+#[test]
+fn ping_refuses_an_option_like_target() {
+    let shim = ping_shim("opt", "", 0);
+    let path = shim.path_env();
+    let out = run(
+        &["ping", "--json", "--", "-W"],
+        &[("XDG_CONFIG_HOME", NO_CONFIG), ("PATH", &path)],
+    );
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("refusing target \"-W\""),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!shim.ran(), "no ping process was started");
+    assert!(stdout(&out).is_empty());
+}
+
 #[test]
 fn speedtest_dry_run_honours_the_size_flags_and_clamps_them() {
     let out = run(

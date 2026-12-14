@@ -4,6 +4,76 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.12.0
+
+**Network Intelligence: a host-side measurement engine and a six-page Network workspace**
+
+### Added
+
+- **Network workspace**: the Network tab gains six pages (Overview, Latency, Speed & Quality,
+  Topology, Correlation, Diagnostics), moved with `Left` and `Right`. The single-page layout
+  stays available as Classic behind `c`. See `docs/network.md`.
+- **Host measurement engine**: ICMP (system `ping`) and TCP connect probes from this machine,
+  started only by `Enter`, cancelled by `x`, on several targets at once (`u` adds a host, `n`
+  picks the target, `o` the protocol). Each run and sample carries an id, a deadline and a
+  bounded slot, and every attempt ends as a named outcome instead of a number.
+- **Latency statistics**: current, minimum, maximum, mean, P50, P95, P99, jitter and loss per
+  window (`w`: 60 s, 5 min, 15 min, 1 h), with a cursor that pins one sample and prints its
+  exact values.
+- **Loaded latency**: a speed test now samples latency per phase (idle baseline, download,
+  upload) with its coverage, saved beside the run. Older runs keep their combined loaded mean.
+- **Correlation**: RTT beside RSRP, SINR, RSRQ, RSSI, jitter and no-reply on one time axis,
+  each with its own scale, plus an event strip for cell, band and network type changes, latency
+  spikes, no-reply bursts, gaps, stale radio, probe failures and speed test phases.
+- **Logical topology** (LAN, CPE, cell, operator, WAN) and a **Diagnostics** page with the
+  probes in flight and a local-time event log.
+- **Kitty RGBA chart**: with `kitty_latency = true` under `[app]`, the Latency chart is drawn
+  as an anti-aliased RGBA image in a local Kitty window, with the cursor on its own layer. It
+  is off by default; every other terminal, and Kitty without the key, draws the Unicode Solid
+  line.
+- **Recording appendix**: a recording frame can carry the network samples and speed test phase
+  spans, redacted like the rest of the frame, and a replay draws them without probing.
+
+### Changed
+
+- **ENDC is shown as reported**: the header prints the router's ENDC flag on every page, and
+  the LINK panel prints it as `on (reported)` or `off (reported)` with the NR leg called
+  `NR connection unknown` unless the router also sends an NR metric. The Signal tab note reads
+  `NR leg unverified`.
+- **The Overview SPEED card is the last recorded test**: titled `SPEED · LAST RECORDED TEST`, it
+  shows that run's throughput, idle and per-phase P50, the phase coverage, its age and
+  `record, not live`, instead of an unlabelled pair of run means.
+- **Network times read as a local clock** (`HH:MM:SS.mmm`) and ages as `850 ms`, `1.0 s` or
+  `2h ago`, never as raw Unix milliseconds; the replay header prints the frame's local time.
+- The Network section retains the newest 200 speed runs; Classic still lists the newest ten.
+
+### Fixed
+
+- **A hung `ping` command is stopped**: `routwatch ping` ends with exit 2 when the system
+  `ping` never finishes, and a target starting with `-` exits 3.
+- **The speed test watchdog covers name resolution**: each request carries a total timeout
+  that includes resolving and connecting, so a stalled resolver cannot outlive the run budget.
+- **Buffered keys and resizes are not lost**: live and replay input read every event already
+  queued by the terminal, including while a replay is paused.
+
+### Security
+
+- **serde_json 1.0.154 to 1.0.157**, the only dependency change; a contract test pins the
+  speed history rows, the snapshot keys and the exit codes across it. No new dependency, no new
+  privilege, and writes stay behind `a` then `y` or `--allow-write` as before.
+
+### Compatibility
+
+- MSRV stays 1.88. Config files, speed history and recordings from 0.11.x load unchanged; the
+  new fields are optional and the Kitty key defaults to off.
+
+### Known limitations
+
+- ENDC on does not prove an active NR leg; DNS cancellation stops the wait, not the system
+  resolver; the recovery phase is never measured; `routwatch record` does not capture network
+  samples, so its recordings replay them as `Not recorded`; Topology is not a traceroute and
+  Correlation is not causation. Details: `docs/limits.md`, section Network measurements.
+
 ## 0.11.3
 
 **A LINK · PHY panel on the Signal tab, PUCCH transmit power, and full-width LTE gauges in the

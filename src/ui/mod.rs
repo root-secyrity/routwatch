@@ -5,6 +5,8 @@ pub mod dash;
 #[cfg(test)]
 mod dash_tests;
 pub mod help;
+pub mod kitty;
+pub mod network;
 pub mod tabs;
 pub mod tiles;
 pub mod widgets;
@@ -495,6 +497,22 @@ const HEADER_VERSION_MIN_W: u16 = 70;
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
+    if let Some(at) = app.net.replay {
+        let operator = app.snap.as_ref().map_or("-", |s| s.plmn.name.as_str());
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(
+                    " routwatch {} Replay · {} · {} · offline",
+                    header_version_text(),
+                    operator,
+                    crate::signal_history::local_iso(at / 1000)
+                ),
+                t.accent,
+            )),
+            area,
+        );
+        return;
+    }
     let plmn = app
         .snap
         .as_ref()
@@ -692,6 +710,16 @@ fn draw_tabbar(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
+    if app.net.replay.is_some() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                " Replay · q quit · ? help · Space pause/resume · . step · Tab next",
+                t.dim,
+            )),
+            area,
+        );
+        return;
+    }
     // Keys outrank every other fact: below 40 columns they get the whole row,
     // because a clipped "q quit" is a key the user cannot find.
     let keys = " · q quit · ? help";
@@ -833,6 +861,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let Some(input) = &app.input else { return };
     let hint = match input.kind {
+        crate::app::InputKind::Target => "Enter select · Esc cancel",
         crate::app::InputKind::PingHost => "Enter run · Esc cancel",
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
         crate::app::InputKind::RestartConfirm => {
@@ -1399,6 +1428,503 @@ mod tests {
         );
         app.on_snapshot(snap, 432);
         app
+    }
+
+    #[test]
+    fn net_overview_spends_spare_rows_on_the_rtt_trend() {
+        use crate::network::*;
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 0;
+        let empty = render_to_string(&a, 120, 40);
+        assert!(!empty.contains("RTT trend"), "{empty}");
+        a.net.target("test.invalid").unwrap();
+        let target = a.net.key().unwrap().target.clone();
+        a.net.replay_frame(64, None);
+        for i in 1..=60u32 {
+            let at = i as u64 * 1000;
+            let ok = i != 30;
+            a.net.ingest(NetworkSample::new(
+                ProbeRunId(9),
+                i,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                at,
+                at,
+                if ok {
+                    ProbeOutcome::Success
+                } else {
+                    ProbeOutcome::NoReply
+                },
+                ok.then_some(5.0 + f64::from(i % 7)),
+            ));
+        }
+        for (w, h) in [(120, 40), (160, 45), (200, 55)] {
+            let frame = render_to_string(&a, w, h);
+            assert!(
+                frame.contains("RTT trend ms   5.00 .. 11.00"),
+                "{w}\n{frame}"
+            );
+            assert!(frame.contains("Left/Right pages"), "{w}\n{frame}");
+        }
+        let small = render_to_string(&a, 80, 24);
+        assert!(small.contains("Left/Right pages"), "{small}");
+    }
+
+    #[test]
+    fn net_chart_preserves_time_and_context() {
+        use crate::network::{radio::*, *};
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 4;
+        a.net.target("test.invalid").unwrap();
+        let target = a.net.key().unwrap().target.clone();
+        a.net.replay_frame(64, None);
+        for i in (1..=60u32).rev() {
+            let ok = !(51..=53).contains(&i);
+            let at = i as u64 * 1000;
+            a.net.ingest(NetworkSample::new(
+                ProbeRunId(8),
+                i,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                at,
+                at,
+                if ok {
+                    ProbeOutcome::Success
+                } else {
+                    ProbeOutcome::NoReply
+                },
+                ok.then_some(8.25),
+            ));
+            if i < 59 {
+                a.net.radio.push(RadioSample {
+                    at_ms: at,
+                    rsrp_dbm: Some(-94.25),
+                    sinr_db: Some(9.5),
+                    ..Default::default()
+                });
+            }
+        }
+        a.net.step(-1);
+        for (w, h) in [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let frame = render_to_string(&a, w, h);
+            for s in [
+                "PINNED",
+                crate::signal_history::local_clock_ms(59_000).as_str(),
+                "RTT",
+                "RSRP",
+                "SINR",
+                "8.25",
+                "-94.25",
+                "1.0 s",
+                "NoReplyBurst",
+                "━",
+            ] {
+                assert!(frame.contains(s), "{s} {w}\n{frame}")
+            }
+            assert!(!frame.contains("Kitty RGBA"));
+            let note = frame
+                .lines()
+                .find(|l| l.contains("NoReplyBurst"))
+                .unwrap_or_default();
+            assert!(
+                note.split_whitespace()
+                    .any(|w| w.len() == 12 && w.matches(':').count() == 2),
+                "event note carries a local clock: {note}"
+            );
+        }
+        assert_eq!(a.net.selected().unwrap().seq, 59);
+        assert_eq!(a.net.stats().no_reply, 3);
+        a.net.live();
+        assert_eq!(a.net.selected().unwrap().seq, 60);
+    }
+
+    /// One replayed sample for the selected target.
+    fn net_sample(
+        a: &App,
+        seq: u32,
+        at: u64,
+        outcome: crate::network::ProbeOutcome,
+        rtt: Option<f64>,
+    ) -> crate::network::NetworkSample {
+        use crate::network::*;
+        let k = a.net.key().expect("a selected target");
+        NetworkSample::new(
+            ProbeRunId(7),
+            seq,
+            k.target.clone(),
+            None,
+            k.kind,
+            MeasureSource::Replay,
+            MeasurePhase::Standalone,
+            at,
+            at,
+            outcome,
+            rtt,
+        )
+    }
+
+    fn net_header(a: &App) -> String {
+        render_to_string(a, 120, 40)
+            .lines()
+            .find(|l| l.contains("LIVE") || l.contains("PINNED"))
+            .unwrap_or("")
+            .trim_end()
+            .to_string()
+    }
+
+    fn net_host_row(a: &App) -> String {
+        let frame = render_to_string(a, 120, 40);
+        frame
+            .lines()
+            .find(|l| l.contains("IPv4"))
+            .unwrap_or("")
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn net_frame_status_belongs_to_its_target() {
+        use crate::network::ProbeOutcome;
+        use std::time::{Duration, Instant};
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 1;
+        a.net.target("127.0.0.1").unwrap();
+        a.net.cycle(true);
+        a.net.start();
+        assert_eq!(a.net.active().count(), 1, "a job must be running");
+        a.net.cancel();
+        let t = Instant::now();
+        while a.net.active().count() > 0 && t.elapsed() < Duration::from_secs(5) {
+            a.net.drain();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(a.net.status, "Cancelled");
+        a.net.target("other.test").unwrap();
+        let head = net_header(&a);
+        assert!(head.contains("other.test"), "{head}");
+        assert!(!head.contains("Cancelled"), "{head}");
+        assert!(head.contains("Not measured"), "{head}");
+        a.net.target("third.test").unwrap();
+        let s = net_sample(&a, 1, a.net.now(), ProbeOutcome::Success, Some(4.0));
+        a.net.ingest(s);
+        let head = net_header(&a);
+        assert!(
+            head.contains("Idle") && head.contains("third.test"),
+            "{head}"
+        );
+        a.net.target("127.0.0.1").unwrap();
+        let head = net_header(&a);
+        assert!(
+            head.contains("Cancelled") && head.contains("TCP 127.0.0.1:443"),
+            "{head}"
+        );
+    }
+
+    #[test]
+    fn net_frame_exact_values_are_bounded() {
+        use crate::network::ProbeOutcome;
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 1;
+        a.net.target("test.invalid").unwrap();
+        a.net.replay_frame(64, None);
+        let s = net_sample(
+            &a,
+            1,
+            61_000,
+            ProbeOutcome::Success,
+            Some(103.82342799999999),
+        );
+        a.net.ingest(s);
+        let frame = render_to_string(&a, 120, 40);
+        assert!(!frame.contains("103.82342799999999"), "{frame}");
+        assert!(frame.contains("103.823 ms"), "{frame}");
+        let head = frame.lines().next().unwrap_or_default();
+        assert!(!head.contains("64000 ms"), "{head}");
+        assert!(
+            head.contains(&crate::signal_history::local_iso(64)),
+            "{head}"
+        );
+        let s = net_sample(&a, 2, 62_000, ProbeOutcome::Success, Some(134.131739));
+        a.net.ingest(s);
+        a.net.page = 4;
+        let frame = render_to_string(&a, 160, 45);
+        assert!(!frame.contains("134.131739"), "{frame}");
+        assert!(frame.contains("134.132"), "{frame}");
+        // Every time the pages print is a local clock, never a raw Unix stamp.
+        for page in [1, 4, 5] {
+            a.net.page = page;
+            let frame = render_to_string(&a, 160, 45);
+            assert!(!frame.contains("62000"), "{page}\n{frame}");
+            assert!(!frame.contains("Unix ms"), "{page}\n{frame}");
+            assert!(
+                frame.contains(&crate::signal_history::local_clock_ms(62_000)),
+                "{page}\n{frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn net_frame_loopback_is_not_host_reachability() {
+        use crate::network::ProbeOutcome;
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 0;
+        a.net.replay_frame(64, None);
+        a.net.target("127.0.0.1").unwrap();
+        let s = net_sample(&a, 1, 60_000, ProbeOutcome::ConnectionRefused, None);
+        a.net.ingest(s);
+        let row = net_host_row(&a);
+        assert!(row.contains("IPv4 -"), "{row}");
+        a.net.target("192.0.2.10").unwrap();
+        let s = net_sample(&a, 1, 50_000, ProbeOutcome::Success, Some(12.5));
+        a.net.ingest(s);
+        let row = net_host_row(&a);
+        assert!(row.contains("IPv4 reply"), "{row}");
+    }
+
+    #[test]
+    fn net_frame_speed_card_age_is_humanised() {
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 0;
+        let mut e = crate::history::Entry::blank();
+        e.download_bps = 92e6;
+        e.upload_bps = 12e6;
+        e.ended_unix = crate::app::unix_now().saturating_sub(534_705);
+        a.history = vec![e];
+        let frame = render_to_string(&a, 120, 40);
+        assert!(!frame.contains("534705s ago"), "{frame}");
+        assert!(frame.contains("148h ago"), "{frame}");
+    }
+
+    #[test]
+    fn net_frame_endc_is_reported_and_nr_stays_unknown() {
+        let mut a = fixture_app();
+        if let Some(s) = a.snap.as_mut() {
+            s.connection.endc = true;
+            s.signal.nr = None;
+        }
+        a.select_tab(Tab::Network);
+        for classic in [false, true] {
+            for page in 0..crate::network::view::PAGES.len() {
+                a.net.classic = classic;
+                a.net.page = page;
+                for (w, h) in [(80, 24), (120, 40)] {
+                    let frame = render_to_string(&a, w, h);
+                    assert!(frame.contains("ENDC on"), "{page} {w} {frame}");
+                    assert!(!frame.contains("ENDC unknown"), "{page} {w} {frame}");
+                    assert!(!frame.contains("unknown · restricted"), "{page} {frame}");
+                }
+            }
+        }
+        a.net.classic = false;
+        a.net.page = 0;
+        let frame = render_to_string(&a, 120, 40);
+        assert!(
+            frame.contains("on (reported) · NR connection unknown"),
+            "{frame}"
+        );
+        let frame = render_to_string(&a, 80, 24);
+        assert!(frame.contains("on (reported) · NR unknown"), "{frame}");
+        a.net.page = 3;
+        let frame = render_to_string(&a, 120, 40);
+        assert!(
+            frame.contains("ENDC on (reported) · NR connection unknown"),
+            "{frame}"
+        );
+    }
+
+    #[test]
+    fn last_test_card_is_the_newest_run_not_a_mean() {
+        use crate::network::speed::*;
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 0;
+        let stats = |p50| crate::network::stats::LatencyStats {
+            p50_ms: Some(p50),
+            replies: 4,
+            ..Default::default()
+        };
+        let mut newest = crate::history::Entry::blank();
+        newest.download_bps = 37.8e6;
+        newest.upload_bps = 5.6e6;
+        newest.ping_idle_ms = Some(118.0);
+        newest.ping_loaded_ms = Some(176.0);
+        newest.ended_unix = crate::app::unix_now().saturating_sub(7_200);
+        newest.latency = Some(LoadedLatency {
+            run: crate::network::ProbeRunId(3),
+            host: "demo.test".into(),
+            timeline: Default::default(),
+            phases: vec![
+                PhaseLatency {
+                    phase: SpeedPhase::IdleBaseline,
+                    coverage: PhaseCoverage::Complete,
+                    stats: stats(115.0),
+                },
+                PhaseLatency {
+                    phase: SpeedPhase::Download,
+                    coverage: PhaseCoverage::Partial,
+                    stats: stats(179.0),
+                },
+                PhaseLatency {
+                    phase: SpeedPhase::Upload,
+                    coverage: PhaseCoverage::NotMeasured,
+                    stats: stats(999.0),
+                },
+            ],
+            download_delta_ms: Some(64.0),
+            upload_delta_ms: None,
+        });
+        let mut older = crate::history::Entry::blank();
+        older.download_bps = 90e6;
+        older.ping_idle_ms = Some(20.0);
+        older.ping_loaded_ms = Some(40.0);
+        a.history = vec![newest, older.clone()];
+        let frame = render_to_string(&a, 120, 40);
+        for want in [
+            "SPEED · LAST RECORDED TEST",
+            "Down 37.8",
+            "Idle 115.00  DL 179.00  UL - ms",
+            "P50 per phase · partial: DL · not measured: UL",
+            "2h ago · record, not live",
+        ] {
+            assert!(frame.contains(want), "{want} {frame}");
+        }
+        for gone in ["Historical", "retained runs", "999", "Legacy", "Down 63.9"] {
+            assert!(!frame.contains(gone), "{gone} {frame}");
+        }
+        a.history = vec![older];
+        let frame = render_to_string(&a, 80, 24);
+        for want in [
+            "Idle 20.00  Legacy loaded 40.00 ms",
+            "Run means · loaded mixes DL+UL",
+        ] {
+            assert!(frame.contains(want), "{want} {frame}");
+        }
+        assert!(!frame.contains("DL 40"), "{frame}");
+        a.history = vec![crate::history::Entry::blank()];
+        let frame = render_to_string(&a, 120, 40);
+        assert!(frame.contains("Latency not recorded"), "{frame}");
+    }
+
+    #[test]
+    fn net_frame_phases_and_log() {
+        use crate::network::speed::*;
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 2;
+        let mut e = crate::history::Entry::blank();
+        e.latency = Some(LoadedLatency {
+            run: crate::network::ProbeRunId(8),
+            host: "demo.test".into(),
+            timeline: Default::default(),
+            phases: [
+                (SpeedPhase::IdleBaseline, PhaseCoverage::Insufficient),
+                (SpeedPhase::Download, PhaseCoverage::Partial),
+                (SpeedPhase::Upload, PhaseCoverage::Cancelled),
+            ]
+            .into_iter()
+            .map(|(phase, coverage)| PhaseLatency {
+                phase,
+                coverage,
+                stats: crate::network::stats::LatencyStats {
+                    p50_ms: Some(34.5),
+                    replies: 3,
+                    ..Default::default()
+                },
+            })
+            .collect(),
+            download_delta_ms: None,
+            upload_delta_ms: None,
+        });
+        a.history.push(e);
+        let frame = render_to_string(&a, 80, 24);
+        for w in [
+            "Insufficient samples",
+            "P50 34.50",
+            "Partial",
+            "Cancelled",
+            "Recovery: Not measured",
+        ] {
+            assert!(frame.contains(w), "{w} {frame}")
+        }
+        let (id, _, _) = a.start_speed_test();
+        for i in 1..=310 {
+            a.on_speed_progress(
+                id,
+                crate::speedtest::SpeedProgress {
+                    phase: crate::speedtest::Phase::Download,
+                    bytes: i,
+                    rate_bps: 5e6,
+                },
+            );
+            a.net.log(i, "synthetic".into())
+        }
+        assert_eq!(a.net.rates.len(), 256);
+        assert_eq!(a.net.events.len(), 128);
+        let frame = render_to_string(&a, 120, 40);
+        assert!(frame.contains("Throughput") && frame.contains("5.00 Mbps"));
+    }
+
+    #[test]
+    fn net_frame_native_and_legacy() {
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        let mut e = crate::history::Entry::blank();
+        e.ping_loaded_ms = Some(42.5);
+        e.download_bps = 92e6;
+        e.upload_bps = 12e6;
+        a.history = vec![e; 15];
+        for (w, h) in [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            for (page, words) in [
+                (
+                    0,
+                    vec!["CELL", "LINK", "HOST", "earfcn", "bars", "LAST RECORDED"],
+                ),
+                (
+                    2,
+                    vec![
+                        "DOWNLOAD",
+                        "UPLOAD",
+                        "Legacy",
+                        "42.50",
+                        "Recovery: Not recorded",
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        "Logical Topology",
+                        "LAN",
+                        "CPE",
+                        "CELL",
+                        "OPERATOR",
+                        "WAN",
+                        "THIS HOST",
+                        "Unverified",
+                    ],
+                ),
+                (5, vec!["ICMP", "TCP", "EVENT LOG", "Active", "Router"]),
+            ] {
+                a.net.page = page;
+                let frame = render_to_string(&a, w, h);
+                for word in words {
+                    assert!(frame.contains(word), "{word} {w}\n{frame}");
+                }
+                assert!(!frame.contains("Download loaded 42"));
+                assert!(a.net.active().next().is_none());
+            }
+        }
     }
 
     /// A frame drawn before the first sample names what it is doing instead of
@@ -2100,6 +2626,7 @@ mod tests {
     fn the_cell_panel_names_bandwidth_not_bands() {
         let mut app = fixture_app();
         app.tab = Tab::Network;
+        app.net.classic = true;
         let text = render_to_string(&app, 120, 36);
         let row = text
             .lines()
@@ -2113,19 +2640,24 @@ mod tests {
     fn network_tab_renders_ping_panel_and_result() {
         let mut app = fixture_app();
         app.tab = Tab::Network;
+        app.net.classic = true;
         let text = render_to_string(&app, 100, 26);
         assert!(text.contains("TEST · this host"));
         assert!(text.contains("no test yet"));
 
-        app.set_ping(crate::worker::PingOutcome {
-            host: "1.1.1.1".into(),
-            sent: 3,
-            received: 3,
-            loss_pct: 0,
-            avg_ms: Some(12.4),
-            ok: true,
-            detail: "3/3 replies · 0% loss".into(),
-        });
+        let run = app.ping_runs.begin();
+        app.set_ping(
+            run,
+            crate::worker::PingOutcome {
+                host: "1.1.1.1".into(),
+                sent: 3,
+                received: 3,
+                loss_pct: 0,
+                avg_ms: Some(12.4),
+                ok: true,
+                detail: "3/3 replies · 0% loss".into(),
+            },
+        );
         let text = render_to_string(&app, 100, 26);
         assert!(text.contains("1.1.1.1"));
         assert!(text.contains("12.4 ms"));
@@ -4020,6 +4552,7 @@ mod tests {
     fn a_finished_test_is_drawn_with_its_radio_and_its_window() {
         let mut app = fixture_app();
         app.select_tab(Tab::Network);
+        app.net.classic = true;
         app.speed = Some(crate::speedtest::SpeedResult {
             download_bps: 94_000_000.0,
             upload_bps: 12_000_000.0,
@@ -4068,6 +4601,7 @@ mod tests {
     fn a_short_window_is_labelled_ramp_limited() {
         let mut app = fixture_app();
         app.select_tab(Tab::Network);
+        app.net.classic = true;
         app.speed = Some(crate::speedtest::SpeedResult {
             download_bps: 400_000_000.0,
             down_secs: 0.9,
@@ -4082,6 +4616,7 @@ mod tests {
     fn a_running_test_shows_progress_not_a_stale_result() {
         let mut app = fixture_app();
         app.select_tab(Tab::Network);
+        app.net.classic = true;
         let (run, _, _) = app.start_speed_test();
         app.on_speed_progress(
             run,
@@ -4108,6 +4643,7 @@ mod tests {
             2000,
         );
         app.select_tab(Tab::Network);
+        app.net.classic = true;
         app.speed = Some(crate::speedtest::SpeedResult {
             download_bps: 20_000_000.0,
             ..crate::speedtest::SpeedResult::default()
@@ -4120,6 +4656,7 @@ mod tests {
     fn the_panel_survives_eighty_by_twenty_four() {
         let mut app = fixture_app();
         app.select_tab(Tab::Network);
+        app.net.classic = true;
         app.speed = Some(crate::speedtest::SpeedResult {
             download_bps: 94_000_000.0,
             ..crate::speedtest::SpeedResult::default()

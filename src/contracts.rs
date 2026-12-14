@@ -27,6 +27,12 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/ui/tabs.rs", include_str!("ui/tabs.rs")),
     ("src/ui/dash_tests.rs", include_str!("ui/dash_tests.rs")),
     ("src/main.rs", include_str!("main.rs")),
+    ("src/network/radio.rs", include_str!("network/radio.rs")),
+    ("tests/cli.rs", include_str!("../tests/cli.rs")),
+    (
+        "tests/pty_hangup.rs",
+        include_str!("../tests/pty_hangup.rs"),
+    ),
 ];
 
 /// The 1-based line that starts `fn name(`, or None when the file has no such
@@ -93,4 +99,38 @@ fn a_cited_guard_must_carry_the_test_attribute() {
     let line = fn_line(second_attr, "a_guard").expect("the attribute fixture names it");
     assert!(carries_test_attr(second_attr, line));
     assert_eq!(fn_line(helper, "another_guard"), None);
+}
+
+#[test]
+fn network_phase0() {
+    use crate::{error::ApiError, history::Entry, model::Snapshot};
+    use serde_json::{from_str, to_value, Value};
+
+    let rows = include_str!("../fixtures/speed-history-sample.jsonl");
+    assert!(!rows.is_empty());
+    for line in rows.lines() {
+        let entry: Entry = from_str(line).unwrap();
+        assert_eq!(to_value(entry).unwrap(), from_str::<Value>(line).unwrap());
+    }
+
+    let raw = include_str!("../fixtures/sample-snapshot.json");
+    let snapshot = to_value(from_str::<Snapshot>(raw).unwrap()).unwrap();
+    let mut keys: Vec<_> = snapshot
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys.join(" "),
+        "all_bands_mask clients connection device dns generated_at net_mode plmn router signal sms supported_bands traffic wired_hosts"
+    );
+    assert_eq!(snapshot["generated_at"], 1_770_000_000);
+    assert_eq!(snapshot["signal"]["rsrp_dbm"], -95.0);
+
+    assert_eq!(ApiError::Quiet(0).exit_code(), 0);
+    assert_eq!(ApiError::Router(1).exit_code(), 1);
+    assert_eq!(ApiError::Network(String::new()).exit_code(), 2);
+    assert_eq!(ApiError::Usage(String::new()).exit_code(), 3);
 }

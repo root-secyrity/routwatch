@@ -58,8 +58,10 @@ pub enum Cmd {
         on: bool,
         intent: WriteIntent,
     },
-    /// Local `ping` - never HTTP, runs on its own short-lived thread.
-    Ping(String),
+    /// Local `ping` - never HTTP, runs on its own short-lived thread in one
+    /// of `network::probe::PROBE_SLOTS`. The id names the run the answer
+    /// belongs to.
+    Ping(crate::network::ProbeRunId, String),
     /// A throughput test through this host: the config, the ping host, its run
     /// id, and the flag `Esc` sets. Runs on its own thread, never on the router
     /// thread.
@@ -92,7 +94,7 @@ pub enum Ev {
     Error(String),
     /// Intermediate and final write states (Pending → Verifying → Success/Failed).
     Write(WriteState),
-    Ping(PingOutcome),
+    Ping(crate::network::ProbeRunId, PingOutcome),
     /// Intermediate throughput while a test runs, tagged with its run id.
     SpeedProgress(u64, crate::speedtest::SpeedProgress),
     /// The finished test, or the reason it stopped.
@@ -199,35 +201,81 @@ pub fn ping_args(count: u32, host: &str) -> Vec<String> {
     ]
 }
 
-/// Run the real ping binary off the UI thread and report one event.
-fn spawn_ping(host: String, ev_tx: Sender<Ev>) {
-    std::thread::spawn(move || {
-        let output = std::process::Command::new("ping")
-            .args(ping_args(3, &host))
-            .output();
-        let outcome = match output {
-            Ok(o) => {
-                let text = String::from_utf8_lossy(&o.stdout).to_string()
-                    + &String::from_utf8_lossy(&o.stderr);
-                let mut outcome = parse_ping(&host, &text);
-                if !o.status.success() && outcome.received == 0 {
-                    outcome.ok = false;
-                    outcome.detail = format!("no reply ({})", o.status);
+/// A ping that could not run: nothing was sent, so nothing was lost.
+fn ping_refused(host: &str, detail: String) -> PingOutcome {
+    PingOutcome {
+        host: host.to_string(),
+        sent: 0,
+        received: 0,
+        loss_pct: 100,
+        avg_ms: None,
+        ok: false,
+        detail,
+    }
+}
+
+/// Echoes one TUI ping sends.
+const PING_ECHOES: u32 = 3;
+
+/// Every echo at its `-W 2` wait plus slack for the tool to start and print;
+/// past it the process is killed and reaped.
+const PING_DEADLINE: Duration = Duration::from_secs(PING_ECHOES as u64 * 2 + 4);
+
+/// Run the real ping binary off the UI thread in a supervisor slot and report
+/// one event tagged with its run. A full supervisor answers at once instead of
+/// starting another process.
+fn spawn_ping(
+    run: crate::network::ProbeRunId,
+    host: String,
+    ev_tx: Sender<Ev>,
+    probes: &crate::network::probe::ProbeSupervisor,
+) {
+    if let Err(e) = crate::network::probe::validate_target(&host) {
+        let _ = ev_tx.send(Ev::Ping(run, ping_refused(&host, e)));
+        return;
+    }
+    let Some(slot) = probes.try_acquire() else {
+        let detail = format!(
+            "{} probes already running; try again when one ends",
+            crate::network::probe::PROBE_SLOTS
+        );
+        let _ = ev_tx.send(Ev::Ping(run, ping_refused(&host, detail)));
+        return;
+    };
+    let failed = (ev_tx.clone(), host.clone());
+    let spawned = std::thread::Builder::new()
+        .name("routwatch-ping".into())
+        .spawn(move || {
+            let _slot = slot;
+            let mut cmd = std::process::Command::new("ping");
+            cmd.args(ping_args(PING_ECHOES, &host)).env("LC_ALL", "C");
+            let out =
+                crate::network::probe::run_bounded(cmd, PING_DEADLINE, &AtomicBool::new(false));
+            let outcome = match (&out.spawn_error, out.ended) {
+                (Some(e), _) => ping_refused(&host, format!("cannot run ping: {e}")),
+                (None, crate::network::ProbeState::TimedOut) => ping_refused(
+                    &host,
+                    format!("ping did not finish in {} s", PING_DEADLINE.as_secs()),
+                ),
+                (None, _) => {
+                    let mut outcome = parse_ping(&host, &out.text());
+                    match out.status {
+                        Some(s) if !s.success() && outcome.received == 0 => {
+                            outcome.ok = false;
+                            outcome.detail = format!("no reply ({s})");
+                        }
+                        _ => {}
+                    }
+                    outcome
                 }
-                outcome
-            }
-            Err(e) => PingOutcome {
-                host: host.clone(),
-                sent: 0,
-                received: 0,
-                loss_pct: 100,
-                avg_ms: None,
-                ok: false,
-                detail: format!("cannot run ping: {e}"),
-            },
-        };
-        let _ = ev_tx.send(Ev::Ping(outcome));
-    });
+            };
+            let _ = ev_tx.send(Ev::Ping(run, outcome));
+        });
+    if spawned.is_err() {
+        let (tx, host) = failed;
+        let detail = "cannot start the ping thread".to_string();
+        let _ = tx.send(Ev::Ping(run, ping_refused(&host, detail)));
+    }
 }
 
 /// One measured run: the transfer, its two pings and its wall time.
@@ -241,78 +289,290 @@ pub struct SpeedRun {
 /// Quiet window before the idle ping, so a poll already in flight can finish.
 const PING_WARM_SECS: u64 = 2;
 const PING_IDLE_COUNT: u32 = 4;
+/// Loaded attempts per transfer phase (download, then upload).
 const PING_LOADED_COUNT: u32 = 3;
+/// Space between two attempts, the system `ping` default interval.
+const PING_SPACING: Duration = Duration::from_secs(1);
+/// One attempt is `ping -c 1 -W 2`, so it answers or gives up in about two
+/// seconds; the deadline only catches a `ping` that hangs.
+const PING_ATTEMPT_DEADLINE: Duration = Duration::from_secs(4);
 
-/// `-w` bounds the whole ping, so a rate-limited ICMP path cannot outlast the
-/// watchdog. Measured with iputils ping 20250625; busybox accepts `-w` too.
-fn run_ping(host: &str, count: u32) -> Option<PingOutcome> {
-    let args = [
-        "-c".to_string(),
-        count.to_string(),
-        "-W".to_string(),
-        "2".into(),
-        "-w".to_string(),
-        "6".into(),
-        host.to_string(),
-    ];
-    let out = std::process::Command::new("ping")
-        .args(&args)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    Some(parse_ping(host, &text))
+/// Ids for measured runs, so every sample of a run carries the same one.
+static SPEED_PROBE_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// One `ping -c 1` attempt with its own send time and answer time, both in
+/// milliseconds since `start`.
+fn ping_attempt(
+    run: crate::network::ProbeRunId,
+    seq: u32,
+    host: &str,
+    start: Instant,
+    phase: crate::network::speed::SpeedPhase,
+    stop: impl Fn() -> bool,
+) -> (crate::network::NetworkSample, u64) {
+    use crate::network::{
+        probe, unix_ms_now, MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome,
+        ProbeTarget, TargetKind,
+    };
+    let target = ProbeTarget {
+        kind: TargetKind::User,
+        host: host.to_string(),
+        port: None,
+    };
+    let sent_ms = start.elapsed().as_millis() as u64;
+    let at = unix_ms_now();
+    let sample = |addr, outcome, rtt, detail: String| {
+        NetworkSample::new(
+            run,
+            seq,
+            target.clone(),
+            addr,
+            ProbeKind::Icmp,
+            MeasureSource::SpeedTest,
+            MeasurePhase::SpeedTest(phase),
+            at,
+            sent_ms,
+            outcome,
+            rtt,
+        )
+        .with_detail(detail)
+    };
+    if let Err(e) = probe::validate_target(host) {
+        return (sample(None, ProbeOutcome::InternalError, None, e), sent_ms);
+    }
+    let mut cmd = std::process::Command::new("ping");
+    cmd.args(["-c", "1", "-W", "2", host]).env("LC_ALL", "C");
+    let out = probe::run_until(cmd, PING_ATTEMPT_DEADLINE, stop);
+    let end_ms = start.elapsed().as_millis() as u64;
+    let s = match out.failure_outcome() {
+        Some(o) => sample(None, o, None, String::new()),
+        None => match probe::parse_ping_attempts(&out.text(), 1)
+            .into_iter()
+            .next()
+        {
+            Some(a) => sample(a.addr, a.outcome, a.rtt_ms, String::new()),
+            None => sample(
+                None,
+                ProbeOutcome::InternalError,
+                None,
+                "ping printed nothing this code reads".into(),
+            ),
+        },
+    };
+    (s, end_ms)
 }
 
-/// Ping, transfer, ping. The loaded ping runs on its own scoped thread and only
-/// counts when it provably overlapped the transfer.
+/// The legacy summary of a set of attempts, for the history fields that
+/// predate phases. Attempts that never reached the network (a missing tool,
+/// a refused permission) are not loss; a set of only those gives `None`.
+fn summarise_attempts(
+    host: &str,
+    attempts: &[&crate::network::NetworkSample],
+) -> Option<PingOutcome> {
+    use crate::network::ProbeOutcome;
+    let sent: Vec<_> = attempts
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.outcome,
+                ProbeOutcome::Success
+                    | ProbeOutcome::Timeout
+                    | ProbeOutcome::NoReply
+                    | ProbeOutcome::Unreachable
+            )
+        })
+        .collect();
+    if sent.is_empty() {
+        return None;
+    }
+    let rtts: Vec<f64> = sent.iter().filter_map(|s| s.rtt_ms).collect();
+    let sent_n = sent.len() as u32;
+    let received = rtts.len() as u32;
+    let loss_pct = (sent_n - received) * 100 / sent_n;
+    let avg_ms = (!rtts.is_empty()).then(|| rtts.iter().sum::<f64>() / rtts.len() as f64);
+    Some(PingOutcome {
+        host: host.to_string(),
+        sent: sent_n,
+        received,
+        loss_pct,
+        avg_ms,
+        ok: received > 0,
+        detail: if received > 0 {
+            format!("{received}/{sent_n} replies · {loss_pct}% loss")
+        } else {
+            format!("no reply ({loss_pct}% loss)")
+        },
+    })
+}
+
+/// Sleep until `until`, waking early when `stop` is set. Returns false when
+/// it was stopped.
+fn wait_until(until: Instant, stop: &AtomicBool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    while Instant::now() < until {
+        if stop.load(Relaxed) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20).min(until - Instant::now()));
+    }
+    !stop.load(Relaxed)
+}
+
+/// Ping, transfer, ping. Every attempt is its own `ping -c 1` with its own
+/// send and answer time, and it belongs to a phase only when that whole window
+/// lies inside the phase: the download runs from the request to the first
+/// upload tick, the upload from there to the end of the transfer.
 pub fn run_measured(
     cfg: &crate::config::Speedtest,
     host: &str,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(crate::speedtest::SpeedProgress),
 ) -> Result<SpeedRun, String> {
-    use std::sync::atomic::{AtomicBool as Flag, Ordering::Relaxed};
+    use crate::network::speed::{LoadedLatency, PhaseTimeline, SpeedPhase};
+    use crate::network::ProbeRunId;
+    use crate::speedtest::Phase;
+    use std::sync::atomic::{AtomicBool as Flag, AtomicU64, Ordering::Relaxed};
+    let run = ProbeRunId(SPEED_PROBE_RUNS.fetch_add(1, Relaxed));
     let start = Instant::now();
-    std::thread::sleep(Duration::from_secs(PING_WARM_SECS));
+    let ms = |t: Instant| t.saturating_duration_since(start).as_millis() as u64;
+    if !wait_until(start + Duration::from_secs(PING_WARM_SECS), cancel) {
+        return Err("cancelled".into());
+    }
+    let idle_start = Instant::now();
+    let mut samples = Vec::new();
+    for i in 0..PING_IDLE_COUNT {
+        if !wait_until(idle_start + PING_SPACING * i, cancel) {
+            return Err("cancelled".into());
+        }
+        samples.push(ping_attempt(
+            run,
+            i + 1,
+            host,
+            start,
+            SpeedPhase::IdleBaseline,
+            || cancel.load(Relaxed),
+        ));
+    }
     if cancel.load(Relaxed) {
         return Err("cancelled".into());
     }
-    let idle = run_ping(host, PING_IDLE_COUNT);
-    if cancel.load(Relaxed) {
-        return Err("cancelled".into());
-    }
+    let idle_end = Instant::now();
 
-    let busy = Arc::new(Flag::new(false));
-    let seen = busy.clone();
+    // Milliseconds since `start` at the first upload tick; zero until then.
+    let upload_at = AtomicU64::new(0);
+    let busy = Flag::new(false);
+    let done = Flag::new(false);
+    let transfer_start = Instant::now();
     let (result, loaded) = std::thread::scope(|s| {
-        let ping = s.spawn(move || {
-            // Wait for the first byte, but never past this deadline: a transfer
-            // that fails before it starts must not park the ping thread.
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !seen.load(Relaxed) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let started = Instant::now();
-            let out = if seen.load(Relaxed) {
-                run_ping(host, PING_LOADED_COUNT)
-            } else {
-                None
-            };
-            (started, out)
-        });
+        let pinger = std::thread::Builder::new()
+            .name("routwatch-loaded".into())
+            .spawn_scoped(s, || {
+                let mut out = Vec::new();
+                let stopped = || done.load(Relaxed) || cancel.load(Relaxed);
+                // Wait for the first byte for as long as the transfer runs: a slow
+                // first byte is the congested link this measures, and a transfer
+                // that ends first (or fails) raises `done`.
+                while !busy.load(Relaxed) && !stopped() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !busy.load(Relaxed) {
+                    return out;
+                }
+                let mut seq = PING_IDLE_COUNT + 1;
+                for phase in [SpeedPhase::Download, SpeedPhase::Upload] {
+                    if phase == SpeedPhase::Upload {
+                        while upload_at.load(Relaxed) == 0 && !stopped() {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    }
+                    let began = Instant::now();
+                    for i in 0..PING_LOADED_COUNT {
+                        if stopped() || !wait_until(began + PING_SPACING * i, &done) {
+                            break;
+                        }
+                        let in_phase = match phase {
+                            SpeedPhase::Download => upload_at.load(Relaxed) == 0,
+                            _ => true,
+                        };
+                        if !in_phase {
+                            break;
+                        }
+                        out.push(ping_attempt(run, seq, host, start, phase, stopped));
+                        seq += 1;
+                    }
+                    if stopped() {
+                        break;
+                    }
+                }
+                out
+            })
+            .map_err(|e| format!("cannot start loaded ping: {e}"))?;
         let mut on_progress = |p: crate::speedtest::SpeedProgress| {
             if p.bytes > 0 {
                 busy.store(true, Relaxed);
             }
+            if p.phase == Phase::Upload && upload_at.load(Relaxed) == 0 {
+                upload_at.store(ms(Instant::now()).max(1), Relaxed);
+            }
             progress(p);
         };
+        // Raised on every exit, unwinding included, so the pinger never waits
+        // on a transfer that is gone.
+        struct Raise<'a>(&'a Flag);
+        impl Drop for Raise<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Relaxed);
+            }
+        }
+        let raise = Raise(&done);
         let r = crate::speedtest::run(cfg, cancel, &mut on_progress);
+        drop(raise);
         let transfer_end = Instant::now();
-        let (ping_started, out) = ping.join().unwrap_or((transfer_end, None));
-        let overlapped = ping_started < transfer_end;
-        (r, out.filter(|_| overlapped))
-    });
+        let loaded = pinger
+            .join()
+            .map_err(|_| "loaded ping stopped unexpectedly".to_owned())?;
+        Ok::<_, String>((r, (loaded, transfer_end)))
+    })?;
     let result = result?;
+    let (loaded, transfer_end) = loaded;
+    samples.extend(loaded);
+
+    let end_ms = ms(transfer_end);
+    let up_ms = upload_at.load(Relaxed);
+    let mut timeline = PhaseTimeline::default();
+    timeline.push(run, SpeedPhase::Preparation, 0, ms(idle_start));
+    timeline.push(run, SpeedPhase::IdleBaseline, ms(idle_start), ms(idle_end));
+    let mut planned = vec![(SpeedPhase::IdleBaseline, PING_IDLE_COUNT)];
+    if up_ms > 0 {
+        timeline.push(run, SpeedPhase::Download, ms(transfer_start), up_ms);
+        timeline.push(run, SpeedPhase::Upload, up_ms, end_ms);
+        planned.push((SpeedPhase::Download, PING_LOADED_COUNT));
+        planned.push((SpeedPhase::Upload, PING_LOADED_COUNT));
+    } else {
+        timeline.push(run, SpeedPhase::Download, ms(transfer_start), end_ms);
+        planned.push((SpeedPhase::Download, PING_LOADED_COUNT));
+    }
+    let cancelled_in = cancel.load(Relaxed).then_some(if up_ms > 0 {
+        SpeedPhase::Upload
+    } else {
+        SpeedPhase::Download
+    });
+    let latency = LoadedLatency::build(run, host, timeline, &samples, &planned, cancelled_in);
+
+    let in_phase = |want: &[SpeedPhase]| -> Vec<&crate::network::NetworkSample> {
+        samples
+            .iter()
+            .filter(|(s, end)| {
+                latency
+                    .timeline
+                    .contains(s.mono_ms, *end)
+                    .is_some_and(|p| want.contains(&p))
+            })
+            .map(|(s, _)| s)
+            .collect()
+    };
+    let idle = summarise_attempts(host, &in_phase(&[SpeedPhase::IdleBaseline]));
+    let loaded = summarise_attempts(host, &in_phase(&[SpeedPhase::Download, SpeedPhase::Upload]));
     Ok(SpeedRun {
         result,
         elapsed: start.elapsed(),
@@ -320,6 +580,7 @@ pub fn run_measured(
             host: Some(host.to_string()),
             idle,
             loaded,
+            latency: Some(latency),
         },
     })
 }
@@ -329,6 +590,16 @@ pub fn run_measured(
 /// a restore message would never arrive from a dead sender.
 fn pausing(pause_until: Option<Instant>, now: Instant) -> bool {
     pause_until.is_some_and(|t| now < t)
+}
+
+/// The pause after the speed thread reports its run over: polling resumes at
+/// once instead of waiting out the worst-case budget.
+pub fn resume_poll(pause_until: Option<Instant>, ended: &AtomicBool) -> Option<Instant> {
+    if ended.load(std::sync::atomic::Ordering::Acquire) {
+        None
+    } else {
+        pause_until
+    }
 }
 
 /// The endpoint groups the loop schedules. One interval cannot serve a read that
@@ -424,6 +695,10 @@ impl TierStamp {
     }
 }
 
+fn speed_available(ended: &AtomicBool) -> bool {
+    ended.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Run the transfer off both the UI thread and the router thread: a test can
 /// last a minute and must not delay a poll or a redraw. `id` comes back on
 /// every event, so a late answer can be recognised and dropped.
@@ -433,8 +708,10 @@ fn spawn_speed(
     id: u64,
     ev_tx: Sender<Ev>,
     cancel: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
 ) {
     let tx = ev_tx.clone();
+    let flag = ended.clone();
     let spawned = std::thread::Builder::new()
         .name("routwatch-speed".into())
         .spawn(move || {
@@ -443,11 +720,15 @@ fn spawn_speed(
             let out = run_measured(&cfg, &host, &cancel, &mut |p| {
                 let _ = tx.send(Ev::SpeedProgress(id, p));
             });
+            // Set before the result goes out, so the poll loop resumes no
+            // later than the UI hears the run is over.
+            flag.store(true, std::sync::atomic::Ordering::Release);
             let _ = tx.send(Ev::SpeedDone(id, out.map(Box::new)));
         });
     // A failed spawn must not take the router thread down with it; the UI gets
     // an answer it can render instead of a silent forever-running test.
     if let Err(e) = spawned {
+        ended.store(true, std::sync::atomic::Ordering::Release);
         let _ = ev_tx.send(Ev::SpeedDone(
             id,
             Err(format!("could not start the test thread: {e}")),
@@ -523,6 +804,10 @@ fn run(
     // Set while a speed run measures the link; it lapses on its own so a dead
     // speed thread cannot stop polling for good.
     let mut pause_until: Option<Instant> = None;
+    // Raised by the speed thread when its run is over; a fresh one per run, so
+    // a flag from a finished run cannot end the pause of the next.
+    let mut speed_ended = Arc::new(AtomicBool::new(true));
+    let probes = crate::network::view::slots();
     let mut attempt: usize = 0;
     let mut next_try = Instant::now();
     // The frame the loop mutates one group at a time. It is held rather than
@@ -632,11 +917,20 @@ fn run(
                 let _ = ev_tx.send(Ev::Write(settled));
                 continue;
             }
-            Ok(Cmd::Ping(host)) => {
-                spawn_ping(host, ev_tx.clone());
+            Ok(Cmd::Ping(run, host)) => {
+                spawn_ping(run, host, ev_tx.clone(), &probes);
                 continue;
             }
             Ok(Cmd::SpeedTest(cfg, host, id, cancel)) => {
+                if !speed_available(&speed_ended)
+                    || cancel.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    let _ = ev_tx.send(Ev::SpeedDone(
+                        id,
+                        Err("speed test cancelled or already running".into()),
+                    ));
+                    continue;
+                }
                 // While the run measures the link, polling would make the
                 // "idle" ping a lie. The pause expires by itself, so a dead
                 // speed thread cannot freeze the poller.
@@ -644,7 +938,8 @@ fn run(
                     Instant::now()
                         + Duration::from_secs(crate::speedtest::worst_case_secs(&cfg) + 5),
                 );
-                spawn_speed(cfg, host, id, ev_tx.clone(), cancel);
+                speed_ended = Arc::new(AtomicBool::new(false));
+                spawn_speed(cfg, host, id, ev_tx.clone(), cancel, speed_ended.clone());
                 continue;
             }
             Ok(Cmd::Extras) => {
@@ -850,6 +1145,7 @@ fn run(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        pause_until = resume_poll(pause_until, &speed_ended);
         if paused || pausing(pause_until, Instant::now()) {
             continue;
         }
@@ -1128,6 +1424,41 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
     }
 
     #[test]
+    fn speed_guard() {
+        let busy = AtomicBool::new(false);
+        assert!(!speed_available(&busy));
+        busy.store(true, std::sync::atomic::Ordering::Release);
+        assert!(speed_available(&busy));
+        assert!(
+            PING_WARM_SECS + u64::from(PING_IDLE_COUNT) * PING_ATTEMPT_DEADLINE.as_secs()
+                <= crate::speedtest::PING_BUDGET_SECS
+        );
+    }
+
+    #[test]
+    fn a_full_supervisor_answers_without_starting_ping() {
+        use crate::network::probe::{ProbeSupervisor, PROBE_SLOTS};
+        let sup = ProbeSupervisor::new(PROBE_SLOTS);
+        let held: Vec<_> = (0..PROBE_SLOTS)
+            .map(|_| sup.try_acquire().unwrap())
+            .collect();
+        let (tx, rx) = channel::<Ev>();
+        let run = crate::network::ProbeRunId(7);
+        spawn_ping(run, "192.0.2.1".into(), tx, &sup);
+        match rx.try_recv() {
+            Ok(Ev::Ping(r, out)) => {
+                assert_eq!(r, run);
+                assert!(!out.ok);
+                assert_eq!(out.sent, 0, "nothing was sent");
+                assert!(out.detail.contains("already running"), "{}", out.detail);
+            }
+            other => panic!("expected an immediate refusal, got {other:?}"),
+        }
+        assert_eq!(sup.in_use(), PROBE_SLOTS, "no slot was taken");
+        drop(held);
+    }
+
+    #[test]
     fn parses_loss_and_no_reply() {
         let lossy = "--- 10.0.0.1 ping statistics ---\n3 packets transmitted, 1 received, 66% packet loss, time 2003ms\nrtt min/avg/max/mdev = 1.0/1.2/1.5/0.2 ms";
         let p = parse_ping("10.0.0.1", lossy);
@@ -1156,12 +1487,14 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
             upload_mb: 1,
             ..crate::config::Speedtest::default()
         };
+        let ended = Arc::new(AtomicBool::new(false));
         spawn_speed(
             cfg,
             "127.0.0.1".into(),
             7,
             tx,
             Arc::new(AtomicBool::new(false)),
+            ended.clone(),
         );
         let mut seen = Vec::new();
         loop {
@@ -1177,6 +1510,18 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
                     run.pings.idle.is_some(),
                     "the quiet ping runs before the transfer"
                 );
+                assert!(
+                    ended.load(std::sync::atomic::Ordering::Acquire),
+                    "the run is marked over before its result is sent"
+                );
+                let latency = run.pings.latency.as_ref().expect("phases are measured");
+                let idle = latency
+                    .phase(crate::network::speed::SpeedPhase::IdleBaseline)
+                    .expect("an idle phase");
+                assert_eq!(idle.stats.attempts, PING_IDLE_COUNT);
+                for span in &latency.timeline.spans {
+                    assert!(span.start_ms <= span.end_ms);
+                }
                 break;
             }
             seen.push(out);
@@ -1185,6 +1530,55 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
             !seen.is_empty(),
             "a five megabyte transfer through the mock emits progress"
         );
+    }
+
+    /// The pause ends as soon as the speed thread marks its run over.
+    #[test]
+    fn resume_poll_clears_the_pause_when_the_run_ended() {
+        let now = Instant::now();
+        let held = Some(
+            now + Duration::from_secs(crate::speedtest::worst_case_secs(&Default::default()) + 5),
+        );
+        let ended = AtomicBool::new(true);
+        let after = resume_poll(held, &ended);
+        assert_eq!(after, None);
+        assert!(!pausing(after, now), "polling resumes at once");
+    }
+
+    #[test]
+    fn resume_poll_keeps_the_pause_while_the_run_is_on() {
+        let now = Instant::now();
+        let held = Some(
+            now + Duration::from_secs(crate::speedtest::worst_case_secs(&Default::default()) + 5),
+        );
+        let running = AtomicBool::new(false);
+        assert_eq!(resume_poll(held, &running), held);
+        assert!(pausing(resume_poll(held, &running), now));
+    }
+
+    /// A finished run's flag cannot cut short the next run's pause: each run
+    /// carries a fresh flag, and the old one is not consulted again.
+    #[test]
+    fn resume_poll_pauses_a_second_run_again() {
+        let now = Instant::now();
+        let first = Arc::new(AtomicBool::new(false));
+        first.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(
+            resume_poll(Some(now + Duration::from_secs(5)), &first),
+            None
+        );
+        let second = Arc::new(AtomicBool::new(false));
+        let held = Some(
+            now + Duration::from_secs(crate::speedtest::worst_case_secs(&Default::default()) + 5),
+        );
+        assert_eq!(
+            resume_poll(held, &second),
+            held,
+            "the new run holds the loop"
+        );
+        // The default budget the pause falls back to, from the constants.
+        let budget = crate::speedtest::worst_case_secs(&crate::config::Speedtest::default()) + 5;
+        assert_eq!(budget, 118);
     }
 
     /// The poll pause expires on its own: nothing has to be sent back from the

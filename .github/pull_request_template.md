@@ -13,7 +13,9 @@ reviewer would ask about anyway.
 
 ## Checklist
 
-CI runs these; tick them after a local run, not instead of one:
+- [ ] Ran `python3 scripts/check-changes.py` locally. Level and targets:
+
+For FULL only, tick these after a local run. Otherwise delete these lines:
 
 - [ ] `make fmt` and `make lint` clean (clippy, `-D warnings`)
 - [ ] `make test` passes, and the test count in `CONTRIBUTING.md` still matches

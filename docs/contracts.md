@@ -54,6 +54,10 @@ unattended.
 | The feed keeps its footer when an entry wraps | `the_feed_keeps_its_footer_when_an_entry_wraps` | `src/ui/mod.rs` |
 | The detail box prints the whole message of one entry | `the_detail_box_prints_the_whole_message` | `src/ui/mod.rs` |
 | A settled write leaves the open feed its keys | `a_settled_write_does_not_take_the_keys_of_an_open_feed` | `src/main.rs` |
+| A redacted recording hides every probe detail, typed target and address | `redaction_hides_every_detail` | `src/network/radio.rs` |
+| A replay starts no probe | `a_replay_starts_no_probe` | `tests/pty_hangup.rs` |
+| The CLI speed test keeps its JSON fields and runs no ping | `speedtest_json_keeps_its_fields_against_a_local_server` | `tests/cli.rs` |
+| A target that starts with `-` is refused before `ping` runs | `ping_refuses_an_option_like_target` | `tests/cli.rs` |
 
 ## Adding a contract
 

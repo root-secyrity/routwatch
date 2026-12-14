@@ -7,7 +7,7 @@ This file answers: how do I get routwatch onto this machine, and what goes in
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.11.3/routwatch-0.11.3-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.11.3-1-x86_64.pkg.tar.zst` |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.12.0/routwatch-0.12.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.12.0-1-x86_64.pkg.tar.zst` |
 | Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - permanent links, link nothing, run on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
 | Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
 | Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
@@ -68,6 +68,8 @@ graph_style = "braille" # braille is the renderer; ascii is the single-width
                         # cell. `dots` and `bars` from an older file still load:
                         # they draw braille and say so once
 budget_gb = 100         # GB since the baseline; the router month counter is read when it exists
+kitty_latency = false   # true draws the Network Latency chart as a Kitty RGBA image,
+                        # in a local Kitty window only; Unicode Solid otherwise
 ```
 
 The password ladder is `--password-stdin` → `ROUTWATCH_PASSWORD` → `secret-tool`
