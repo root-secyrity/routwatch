@@ -9,7 +9,8 @@ line they were taken from at that revision.
 The architecture map names the shared time axis, the panel layer, the ALIGN body with its
 thirty-second strip, the version in the header and the read of the cells catalog; the sequence
 map adds a fourth stage: a guarded message delete, one request per index, verified by re-reading
-the inbox.
+the inbox. Both maps predate the shared radio module of 0.13.0: its radio history, statistics and
+events are not drawn in them.
 Nothing here is hand-drawn, and nothing here describes a device that was tested:
 the diagrams describe the code, and the screenshots they reference are the same
 synthetic fixtures used in the README.
@@ -51,7 +52,8 @@ check rejects that character in docs.
 والأدلة المكتوبة داخل ملف HTML مرتبطة بأسطر الكود التي أُخذت منها.
 مخطط المعمارية يسمّي محور الوقت الموحّد وطبقة اللوحات وجسم تبويب ALIGN وشريط الثلاثين ثانية ورقم
 النسخة في الترويسة وقراءة سجل الخلايا، ومخطط التسلسل يضيف مرحلة رابعة: حذف رسالة
-بعد تأكيد، طلب واحد لكل فهرس، ويُتحقَّق منه بقراءة صندوق الوارد مرة أخرى. لا شيء هنا مرسوم
+بعد تأكيد، طلب واحد لكل فهرس، ويُتحقَّق منه بقراءة صندوق الوارد مرة أخرى. الخريطتان أقدم من
+وحدة radio المشتركة في 0.13.0، فلا يظهر فيهما سجل الإشارة الموحّد ولا إحصاءاته ولا أحداثه. لا شيء هنا مرسوم
 يدويًا، ولا شيء هنا يصف جهازًا جرى اختباره: المخططات تصف الكود، واللقطات التي
 تشير إليها هي نفس الـ fixtures الاصطناعية المستخدمة في README.
 

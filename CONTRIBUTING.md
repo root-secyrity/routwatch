@@ -97,9 +97,10 @@ its top. Run them in sequence when you gate a round.
 - **No real device data in any tracked file** - no SSID, MAC, IMEI, serial or WAN
   IP, not in code, not in a comment, not in a commit message. The snapshots in
   `fixtures/` are synthetic on purpose; use them instead of your own router.
-- **`DOCK/` and `tests/` are local-only** and not tracked. If your change needs a
-  capture from your own router, keep it there and describe in the PR what it
-  showed.
+- **`DOCK/` is local-only, and so is everything in `tests/` that `.gitignore`
+  does not name**: the CLI and live test files and their synthetic fixture are
+  tracked, captures are not. If your change needs a capture from your own
+  router, keep it there untracked and describe in the PR what it showed.
 - **The test count in `CONTRIBUTING.md` is a promise** - if you add or remove a
   test, update the number in the same PR.
 - **`docs/contracts.md` is machine-checked.** Adding a contract means adding the

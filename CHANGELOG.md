@@ -68,6 +68,13 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   repeated instants) that the bisected window holds exactly the reads a full scan admits. On the
   bundled benchmark a 480-read ring takes a median 82 us instead of 430 us, with 5 allocations
   instead of 12.
+- **The radio tabs cost more to draw on a large terminal, and this release accepts it**: the
+  structured pages draw more panels, so the bundled benchmark (`examples/radio_bench.rs`, release
+  build, one desktop host) puts the median frame at 683 us for Align, 901 us for Signal and 516 us
+  for Bands at 200x55, against 354, 697 and 310 us before the round. The round's budget of 10%
+  over the previous draw holds only for Align at 120x40 and Signal at 120x40 and 160x45. Every
+  frame stays under 1 ms, and a frame is drawn on a read, a key press or the one second pulse,
+  while the shortest refresh period is 500 ms.
 
 ### Added
 
@@ -130,7 +137,13 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
 
 ### Compatibility
 
-- MSRV stays 1.88, no dependency changed. Config files, speed history, recordings and sweep CSV
+- MSRV stays 1.88: the release build and the full test suite pass on the official Rust 1.88.0
+  toolchain.
+- The Radio Intelligence work adds no dependency. The lockfile carries the updates already on
+  `main` from #133: `serde`, `serde_core` and `serde_derive` 1.0.229 to 1.0.230, `ureq` 3.5.2 to
+  3.6.0 and `ureq-proto` 0.7.1 to 0.7.2. The dependency list in `Cargo.toml` is unchanged since
+  0.12.0.
+- Config files, speed history, recordings and sweep CSV
   files from 0.12.0 load unchanged; the sweep CSV may now carry `band` and `earfcn` in columns 5
   and 6 and reads them when present. A synthetic recording in the 0.12 format
   (`fixtures/legacy-recording-v0.12.jsonl`) replays through all three radio tabs in the tests.

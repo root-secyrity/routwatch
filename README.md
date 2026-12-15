@@ -19,11 +19,43 @@ measurements up against the router's radio readings.
 
 ![routwatch dashboard](docs/screenshots/01-dashboard.png)
 
-Every screenshot is synthetic: the tab frames are rendered from
-`fixtures/sample-snapshot*.json` with `routwatch preview --ansi`, and the Network
-frames come from a synthetic recording replayed in Kitty, so device names, MACs,
-WAN address, targets and identifiers are placeholders. The other frames are
-indexed in [`docs/screenshots/README.md`](docs/screenshots/README.md).
+Every screenshot is synthetic and taken in a real Kitty window: the radio tabs
+replay the synthetic recording `fixtures/legacy-recording-v0.12.jsonl`, the other
+tabs show the frame `routwatch preview --ansi` renders from
+`fixtures/sample-snapshot*.json`, and the Network frames come from a synthetic
+recording, so device names, MACs, WAN address, targets and identifiers are
+placeholders. The frames are indexed in
+[`docs/screenshots/README.md`](docs/screenshots/README.md).
+
+## Radio Intelligence
+
+Align, Signal and Bands read one radio history and one cell identity, so the three
+tabs agree on what the router reported and when.
+
+| Align | Signal |
+|---|---|
+| ![Align tab: the verdict beside its evidence, the SINR history and the cells seen](docs/screenshots/more/10-align.png) | ![Signal tab: four reading cards over one synchronized five-minute history](docs/screenshots/more/09-signal.png) |
+| **Bands** | |
+| ![Bands tab: serving carrier, band matrix, configuration and write safety](docs/screenshots/02-bands.png) | |
+
+- **One radio engine.** A cell is keyed by carrier and PCI everywhere (the band
+  stands in for a missing carrier), and each read carries its frame time.
+- **Statistics with their evidence.** Per figure and per window (30 s up to one hour,
+  once the history covers it): current, minimum, maximum, P10, median and P90, with the
+  reads counted against the reads the refresh promises. They are computed once per
+  read, never per frame.
+- **Radio events.** One list records each cell, carrier or band change, missed-read gap,
+  out-of-range read and confirmed Align direction, once.
+- **A verdict that waits.** Align reads `NOT COMPARABLE YET` until each 15 s window holds
+  two finite reads at least 1 s apart; a gap longer than 5 s breaks the hold time.
+- **Replay.** A recording plays through all three tabs, counts its reads against the
+  pace it was taken at, and lists the cells it played without touching the live cell
+  catalog.
+- **Write safety.** Every TUI write needs `--allow-write`, `u` on Bands reviews before it
+  writes back, and `d` opens a read-only details overlay that owns every key but `q`.
+
+Missing data stays missing: a value no UE can report enters no computation, and a
+silence is drawn as a gap of its own length. Limits are in [`docs/limits.md`](docs/limits.md).
 
 ## Network workspace
 
@@ -117,7 +149,8 @@ Two maps of the codebase, in English and Arabic: one for the architecture, one
 for a fetch cycle and the two verified writes it can carry (a band mask, an SMS
 delete). Both are generated with Archify from the source at
 commit `f237e380fbfee04e3c99b0118bd1f43a193c8a72`, and every claim drawn inside the HTML carries the source line it
-came from.
+came from. They predate the shared radio module of 0.13.0, so the radio history,
+statistics and events are not drawn in them.
 
 | Arabic | English |
 |---|---|
