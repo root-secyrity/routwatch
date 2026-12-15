@@ -665,52 +665,25 @@ why each one is stated instead of hidden.
   measurement: 8 reads at a 2000 ms refresh and 25 at 600 ms. The right edge of the strip
   is the newest read, never the wall clock, and the tab prints no "instant" or "real-time"
   figure because no reading is one.
-- **The Align face is zones against a height budget, in a fixed order**: the verdict
-  block comes first, then the strip's ink row, the context readings, the hold band,
-  the row of recent values, the cells ledger, the strip's extra rows, the strip's time
-  axis and the rest of the ledger. That is the order zones are LOST in, not the order they
-  are drawn: on screen the hold band sits under the verdict number it plots, and the raw
-  reads under the strip they are drawn from. A panel that cannot hold a zone drops that
-  zone whole: the tab never draws half a gauge or a cut table, and the ledger is the one
-  zone granted in part, because a table that prints some of its rows and names the
-  remainder is still a table. The cells ledger is memory read once at start-up, never
-  while a frame is drawn, so the rows can be older than the session and no keystroke
-  costs a file read.
-- **Each Align zone wears a title that says what it is for**, from 12 inner rows up: the
-  verdict, the hold band, the window, the readings and the cells on file each name their
-  own block and what a reader aiming an antenna does with it. A title is part of what its
-  zone asks for, so a zone that does not fit loses its title with its body and no heading
-  is left naming rows that were never drawn, and under 12 rows every title is dropped and
-  the rows go to the readings instead.
-- **The Align body is two columns from 130 terminal columns up**: the aim and the window
-  it is judged by on the left in 68 cells, the readings and the cells on file on the
-  right. 68 cells is the widest left row the tab writes, the hold time beside the note
-  that the peak was cleared at a cell change, so the split cannot clip a sentence. The
-  hold band axis is sized to its zone instead: its `dB` label ends on the zone's last
-  cell, or one cell short where that cell would make the span even. Under
-  130 columns the body is one column and every row keeps the full width, which is the
-  width every panel test below that threshold is written against.
-- **A tall Align body separates its zones, and boxes them when it is wide enough**: from 28
-  inner rows every titled zone is charged one more row, the height at which that row costs
-  no zone in the panel the tests measure. Under 80 cells of panel width that row is a blank
-  line above each title after the first; from 80 cells each zone is drawn in its own box
-  with the title on the top border, the row of the first zone in each column becoming the
-  box's bottom border, so a box costs the rows the blank lines would have. The boxed left
-  column is 70 cells, the 68 cell rows plus the two borders. A boxed body draws no frame
-  around its boxes: the first box of the left column carries the panel's title and the
-  cell (`ALIGN · <cell> · VERDICT ...`), and the rows and columns a frame would take go to
-  the zones. In each boxed column the last box runs down to the body's bottom row, and in
-  two columns a box is raised to the
-  height of the box facing it, so the seams run straight across the panel; a box is never
-  cut to line up, so when the raise would leave the last box less than its own rows the
-  boxes keep their own heights. A shorter body keeps the flat
-  face it had, and a short two column body rules its columns apart with a line in the gap.
-- **The CELL LEDGER lives only in the split's left column, under the strip**: one row per
-  cell on file with when it was first seen, how many reads the store holds and how long
-  ago its best SINR was read. It is paid from the rows the strip leaves, so it never makes
-  the strip shorter; an empty store draws no ledger, and the single column lists the same
-  cells under CELLS SEEN instead. When the cells do not fit, the last row says how many
-  more are on file.
+- **The Align page is one column of boxed zones, read top down**: the verdict beside the
+  measurement evidence it rests on, the SINR, RSRP and RSRQ cards, the SINR history of the
+  two windows, the signal stability beside the serving cell, and the cells on file. Each
+  zone is its own box with its title on the top border, and the verdict alone wears a
+  thick border, because it is the one box whose content is a decision. The layout is the
+  same at every width: a wider terminal widens the boxes and never adds a second column.
+- **A short Align page drops whole zones, cells first**: when the body cannot hold every
+  zone at its least, the cells on file go first, then the stability row, then the cards.
+  The verdict and the history are never dropped, and the history takes every row the other
+  zones leave, so a taller terminal buys a taller chart rather than blank rows. A zone that
+  does not fit is not drawn at all: the tab never draws half a gauge or a box with no
+  rows. A body under 60 columns or 12 rows says the terminal is too small instead.
+- **CELLS SEEN lists the cells on file, not a ranking**: one row per cell, newest first,
+  with its band, PCI, EARFCN, best SINR and when it was last seen; from 84 inner columns
+  it also says when the cell was first seen and how many reads the store holds. The row of
+  the serving cell is marked. When the cells do not fit, the last row says how many more
+  are on file, and an empty store says the catalog fills as reads arrive. The store is
+  memory read once at start-up, never while a frame is drawn, so the rows can be older
+  than the session and no keystroke costs a file read.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
@@ -777,11 +750,17 @@ why each one is stated instead of hidden.
 - **A replayed recording keeps its own time on the Align tab**: each read is stamped with
   the recorded frame's time, so the windows measure the recording and not how fast it is
   played back.
+- **A replay is judged at the recording's own pace**: `routwatch record` writes a frame every
+  `--interval` seconds (2 by default) plus the time the read took, stamped in whole seconds.
+  A replay takes the median spacing of its frames as the poll period, so the read counts,
+  missed-read gaps and data integrity of Align and Signal measure the recording and not the
+  refresh of the config that plays it. One long pause does not set the pace, and a recording
+  whose frames never advance the clock keeps the config's refresh.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
-  window and the higher read of the two. The strip's height follows the panel, up to four
-  rows, and from 28 inner rows the rows a column has left after every zone is granted give
-  the strip up to four more; the rows are one bar chart that tall: eight levels per row on the same slots
+  window and the higher read of the two. The strip's height is the SINR HISTORY box less
+  its time axis and its row of raw reads, and that box takes the rows the other zones
+  leave; the rows are one bar chart that tall: eight levels per row on the same slots
   and the same window, so a taller panel buys vertical resolution and never a second slice
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
