@@ -3940,7 +3940,7 @@ fn network_key(app: &mut App, code: KeyCode) -> bool {
 /// Prepares a session to replay `frames`. The radio evidence judges gaps and
 /// coverage against the pace the reads arrived at, which in a replay is the
 /// recording's `--interval`, not this config's poll period. The cells ledger
-/// starts empty and fills from the played frames alone, in memory.
+/// switches to `App::replay_cells`.
 fn replay_pace(app: &mut App, frames: &[record::RecordFrame]) {
     if let Some(ms) = record::cadence_ms(frames) {
         app.refresh_ms = ms;

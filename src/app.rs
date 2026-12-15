@@ -680,9 +680,8 @@ pub struct App {
     /// writes. `None` keeps the ledger off disk: preview folds nothing in, and
     /// a replay folds in memory only, through `replay_cells`.
     pub cells_live: Option<Instant>,
-    /// A replay folds each played frame into `cells_seen` in memory, so the
-    /// ledger lists the cells the recording has reached so far. Nothing on
-    /// disk is read or written for it.
+    /// Set for a replay: `cells_seen` then lists only the cells the played
+    /// frames have reached.
     pub replay_cells: bool,
     /// The drift guard's reading of the signal log. Like incidents, a reading of
     /// history: loaded at start and on a slow timer, never per snapshot.

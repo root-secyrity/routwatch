@@ -294,8 +294,9 @@ pub fn radio_events<'a>(
         let Some(key) = key_from_sample(s) else {
             continue;
         };
-        // Only fields both reads carry are compared, the rule `same_cell`
-        // follows: a read that lost its ARFCN or its band is not a new cell.
+        // Only fields both reads carry are compared, the rule
+        // `crate::align::same_cell` follows: a read that lost its ARFCN or
+        // its band is not a new cell.
         // The reference read is kept until a read names at least as much of
         // the cell, so an edge across a poorer read still shows, and `from_*`
         // quotes that reference.
