@@ -97,7 +97,8 @@ pub enum RadioEventKind {
     CarrierChanged,
     /// The band changed.
     BandChanged,
-    /// The reads stopped for longer than one and a half cadences; stamped at
+    /// The reads stopped for a silence [`crate::network::radio::is_missed_read`]
+    /// calls missed; stamped at
     /// the read that resumed them, which is when the silence is known.
     MeasurementGap {
         silent_ms: u64,

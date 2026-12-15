@@ -1061,7 +1061,7 @@ mod tests {
         }
 
         // A window holds only its own reads, the hour waits until it is
-        // covered, and a silence longer than one and a half reads is a gap.
+        // covered, and a silence `is_missed_read` calls missed is a gap.
         let mut ring = RadioRing::new(4320);
         for i in 0..100u64 {
             let at = if i < 50 {

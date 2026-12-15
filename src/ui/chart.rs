@@ -416,8 +416,8 @@ pub fn resample_scaled_to_window(
 /// column.
 ///
 /// A reading stands for the poll interval it closes: back to the reading
-/// before it when that one is at most one and a half `cadence_ms` older,
-/// otherwise one `cadence_ms`. A longer silence is a missed read and stays
+/// before it unless [`crate::network::radio::is_missed_read`] calls the
+/// silence missed, otherwise one `cadence_ms`. A missed read stays
 /// blank, so a 30 s outage draws as 30 s of nothing instead of two adjacent
 /// columns. A slot no reading reached holds `min`, which draws nothing above
 /// the baseline.

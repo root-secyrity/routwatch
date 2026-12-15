@@ -71,7 +71,7 @@ const ITERS: usize = 100;
 /// Radio reads replayed before any frame is drawn: the Signal history ring
 /// holds this many, so every chart is full.
 const READS: u64 = 480;
-/// The five terminal sizes the radio tabs are checked at.
+/// The terminal sizes the radio tabs are checked at.
 const SIZES: [(u16, u16); 5] = [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)];
 
 struct Row {

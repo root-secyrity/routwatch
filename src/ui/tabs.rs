@@ -6714,9 +6714,9 @@ fn push_run(spans: &mut Vec<Span<'static>>, glyph: char, style: Style) {
     spans.push(Span::styled(glyph.to_string(), style));
 }
 
-/// Eight heights of a block, from one eighth to a full cell.
+/// Heights of a block, from one eighth to a full cell.
 const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-/// The same eight levels in single-width glyphs, for the `ascii` graph style.
+/// The same levels in single-width glyphs, for the `ascii` graph style.
 const ASCII_EIGHTHS: [char; 8] = ['.', '.', ':', ':', '=', '=', '#', '#'];
 
 // -------------------------------------------------------------------- gauges
