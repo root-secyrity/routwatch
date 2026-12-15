@@ -294,20 +294,27 @@ pub fn radio_events<'a>(
         let Some(key) = key_from_sample(s) else {
             continue;
         };
-        if let Some((old, old_key)) = &keyed {
-            if *old_key != key {
-                let band = |x: &RadioSample| x.band.clone().filter(|b| !b.is_empty() && b != "-");
-                let (b0, b1) = (band(old), band(s));
-                let kind = if b0.is_some() && b1.is_some() && b0 != b1 {
-                    RadioEventKind::BandChanged
-                } else if old.earfcn_dl.is_some()
-                    && s.earfcn_dl.is_some()
-                    && old.earfcn_dl != s.earfcn_dl
-                {
-                    RadioEventKind::CarrierChanged
-                } else {
-                    RadioEventKind::CellChanged
-                };
+        // Only fields both reads carry are compared, the rule `same_cell`
+        // follows: a read that lost its ARFCN or its band is not a new cell.
+        // The reference read is kept until a read names at least as much of
+        // the cell, so an edge across a poorer read still shows, and `from_*`
+        // quotes that reference.
+        let band = |x: &RadioSample| x.band.clone().filter(|b| !b.is_empty() && b != "-");
+        let moved = |a: Option<u32>, b: Option<u32>| a.is_some() && b.is_some() && a != b;
+        let mut edge = false;
+        if let Some((old, _)) = &keyed {
+            let (b0, b1) = (band(old), band(s));
+            let kind = if b0.is_some() && b1.is_some() && b0 != b1 {
+                Some(RadioEventKind::BandChanged)
+            } else if moved(old.earfcn_dl, s.earfcn_dl) {
+                Some(RadioEventKind::CarrierChanged)
+            } else if moved(old.pci, s.pci) {
+                Some(RadioEventKind::CellChanged)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                edge = true;
                 out.push(RadioEvent {
                     at_ms: s.at_ms,
                     kind,
@@ -320,7 +327,17 @@ pub fn radio_events<'a>(
                 });
             }
         }
-        keyed = Some((s, key));
+        let richer = match &keyed {
+            None => true,
+            Some((old, _)) => {
+                (band(old).is_none() || band(s).is_some())
+                    && (old.earfcn_dl.is_none() || s.earfcn_dl.is_some())
+                    && (old.pci.is_none() || s.pci.is_some())
+            }
+        };
+        if edge || richer {
+            keyed = Some((s, key));
+        }
     }
     out
 }
@@ -523,6 +540,33 @@ mod tests {
             })
             .collect();
         assert!(radio_events(flat.iter(), 1000).is_empty());
+    }
+
+    #[test]
+    fn a_read_that_drops_the_arfcn_moves_no_identity_edge() {
+        // H122-373 11.0.2.21, measured 2026-11-21 to 2026-12-15: some reads
+        // carry the PCI without the EARFCN; such a read is not a new cell.
+        let dropped = [
+            read(0, Some(12), Some(1650), "B3"),
+            read(1000, Some(12), None, "B3"),
+            read(2000, Some(12), Some(1650), "B3"),
+        ];
+        assert!(radio_events(dropped.iter(), 1000).is_empty());
+
+        // An ARFCN that moves across the poorer read still shows, once, and
+        // quotes the last read that named the carrier.
+        let moved = [
+            read(0, Some(12), Some(1650), "B3"),
+            read(1000, Some(12), None, "B3"),
+            read(2000, Some(12), Some(1300), "B3"),
+        ];
+        let events = radio_events(moved.iter(), 1000);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, RadioEventKind::CarrierChanged);
+        assert_eq!(
+            (events[0].from_earfcn, events[0].to_earfcn),
+            (Some(1650), Some(1300))
+        );
     }
 
     #[test]
