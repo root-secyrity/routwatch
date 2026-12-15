@@ -1991,6 +1991,31 @@ fn a_json_replay_honours_redact() {
     assert!(text.contains(routwatch::scrub::HIDDEN), "{text}");
 }
 
+/// A recording a v0.12 build wrote still loads whole: every frame, both serving
+/// bands, and the one network appendix in a format this build cannot read is
+/// dropped while its frame stays. The radio tabs over the same file are held by
+/// `ui::tabs::tests::a_legacy_recording_draws_every_radio_tab`.
+#[test]
+fn a_legacy_recording_still_replays_every_frame() {
+    let out = run(
+        &["replay", "--json", "fixtures/legacy-recording-v0.12.jsonl"],
+        &[("XDG_CONFIG_HOME", NO_CONFIG)],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let frames: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout(&out)).expect("the frames as JSON");
+    assert_eq!(frames.len(), 56);
+    let bands: std::collections::BTreeSet<&str> = frames
+        .iter()
+        .filter_map(|f| f["snapshot"]["signal"]["band"].as_str())
+        .collect();
+    assert_eq!(bands.into_iter().collect::<Vec<_>>(), ["B1", "B3"]);
+    assert!(
+        frames.iter().all(|f| f.get("network").is_none()),
+        "an unreadable appendix is dropped, never replayed"
+    );
+}
+
 /// A config that points at a port nothing listens on. A test that must reach
 /// the connect step uses this rather than the shared `config()`, so it can never
 /// talk to whatever answers at the default address.

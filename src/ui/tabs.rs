@@ -9285,6 +9285,76 @@ mod tests {
         }
     }
 
+    /// A recording a v0.12 build wrote replays through the radio tabs the way
+    /// `replay` feeds them: each frame sets the replay clock, then hands over
+    /// its snapshot, at the pace the recording was sampled at. The file is
+    /// `fixtures/legacy-recording-v0.12.jsonl`:
+    /// reads every 5 s, twenty seconds with no read, the serving band moving
+    /// from B1 to B3, and one network appendix in a format this build cannot
+    /// read, which costs that appendix and not the frame.
+    #[test]
+    fn a_legacy_recording_draws_every_radio_tab() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/legacy-recording-v0.12.jsonl");
+        let frames = crate::record::load(&path).expect("the legacy recording");
+        assert_eq!(frames.len(), 56, "every frame loads");
+        assert!(frames.iter().all(|f| f.network.is_none()));
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        app.refresh_ms = crate::record::cadence_ms(&frames).expect("a pace");
+        for frame in &frames {
+            app.net.replay_frame(frame.at, frame.network.as_ref());
+            app.on_snapshot(frame.snapshot.clone(), 0);
+        }
+        assert_eq!(
+            app.net.radio.len(),
+            frames.len(),
+            "one radio read per frame"
+        );
+        let screen = |app: &mut App, tab: Tab| {
+            app.tab = tab;
+            crate::ui::render_to_string(app, 120, 40)
+        };
+        let align = screen(&mut app, Tab::Align);
+        for want in [
+            "every 5.0 s",
+            "gaps        none in the last 30 s",
+            "peak cleared at the cell change · from pci 481",
+        ] {
+            assert!(align.contains(want), "Align lacks {want:?}:\n{align}");
+        }
+        let signal = screen(&mut app, Tab::Signal);
+        for want in [
+            "56 of 60 reads",
+            "gaps     1 · longest 25 s",
+            "cadence  every 5.0 s",
+            "band B1 → B3",
+            "gap 25 s without a read",
+        ] {
+            assert!(signal.contains(want), "Signal lacks {want:?}:\n{signal}");
+        }
+        assert_eq!(
+            signal.matches("without a read").count(),
+            1,
+            "the reads at the recording's own pace are not gaps:\n{signal}"
+        );
+        let bands = screen(&mut app, Tab::Bands);
+        for band in ["│ B1 ", "│ B3 "] {
+            assert!(
+                bands
+                    .lines()
+                    .any(|l| l.starts_with(band) && l.contains('█')),
+                "Bands shows no served time for {band:?}:\n{bands}"
+            );
+        }
+        assert!(bands.contains("PCC"), "{bands}");
+    }
+
     /// The tab over a synthetic session: `demo_history` fills the ring the tab
     /// reads, and its newest read is the right edge of the strip.
     fn align_screen(w: u16, h: u16, samples: usize) -> Vec<String> {

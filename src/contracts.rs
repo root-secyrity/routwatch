@@ -28,6 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/ui/dash_tests.rs", include_str!("ui/dash_tests.rs")),
     ("src/main.rs", include_str!("main.rs")),
     ("src/align.rs", include_str!("align.rs")),
+    ("src/record.rs", include_str!("record.rs")),
     ("src/network/radio.rs", include_str!("network/radio.rs")),
     ("tests/cli.rs", include_str!("../tests/cli.rs")),
     (

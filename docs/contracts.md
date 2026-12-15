@@ -67,6 +67,9 @@ unattended.
 | A stretch over 5000 ms without a read is neither held time nor a peak | `the_held_gap_limit_breaks_only_above_its_value` | `src/align.rs` |
 | The same PCI on another carrier is another Align cell | `the_same_pci_on_another_carrier_is_another_cell` | `src/align.rs` |
 | A replayed frame moves the Align view at the recording's time | `a_replayed_frame_moves_the_align_view_and_carries_the_frame_time` | `src/app.rs` |
+| A replay is paced by the median spacing of its frames, not by the config's refresh | `a_recording_sets_its_own_pace` | `src/record.rs` |
+| A recording in the 0.12 format loads every frame and drops an appendix it cannot read | `a_legacy_recording_still_replays_every_frame` | `tests/cli.rs` |
+| A recording in the 0.12 format draws Align, Signal and Bands, its gaps judged at its own pace | `a_legacy_recording_draws_every_radio_tab` | `src/ui/tabs.rs` |
 
 ## Adding a contract
 

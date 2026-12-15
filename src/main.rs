@@ -1264,6 +1264,12 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 return Ok(());
             }
             let mut app = ui_opts.build(&cfg)?;
+            // The radio evidence judges gaps and coverage against the pace the
+            // reads arrived at. In a replay that pace is the recording's
+            // `--interval`, not this config's poll period.
+            if let Some(ms) = record::cadence_ms(&frames) {
+                app.refresh_ms = ms;
+            }
             run_replay(&mut app, frames, speed.max(1), cli.redact)
         }
         Some(Cmd::Snapshot { json, raw, all }) => {
