@@ -2683,6 +2683,36 @@ const BANDS_HISTORY_LABEL_W: usize = 5;
 const BANDS_HISTORY_MIN_H: u16 = 5;
 /// Reads a band needs before its median is shown in the history table.
 const BANDS_MEDIAN_MIN_READS: usize = 10;
+/// The thickest a band strip grows when the history has rows to spare.
+const BANDS_STRIP_MAX_H: usize = 3;
+
+/// The rows the band history fills at most: its borders, every seen band at
+/// the thickest strip, the time axis, the per band table, and the band and
+/// carrier changes with their heading, then the legend.
+fn bands_history_need(app: &App) -> u16 {
+    if app.net.radio.samples().next().is_none() {
+        // The borders and the one line that says no read has arrived.
+        return 3;
+    }
+    use crate::radio::RadioEventKind;
+    let n = bands_seen(app).len();
+    let changes = app
+        .radio_events()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                RadioEventKind::BandChanged | RadioEventKind::CarrierChanged
+            )
+        })
+        .count();
+    let strips = if n == 0 { 1 } else { n * BANDS_STRIP_MAX_H };
+    let table = if n == 0 { 0 } else { 1 + n };
+    let need = 2 + strips + 2 + table + 1 + changes.max(1) + 1;
+    u16::try_from(need)
+        .unwrap_or(u16::MAX)
+        .max(BANDS_HISTORY_MIN_H)
+}
 
 /// The Bands tab, top to bottom: the carrier the radio serves and what it
 /// reports about NR and carrier aggregation, what each source says per band,
@@ -2753,6 +2783,9 @@ pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
         heights[5] += heights[2];
         heights[2] = 0;
     }
+    // A history taller than its content would draw blank rows inside its
+    // border, so the rows past its need stay under the last panel instead.
+    heights[2] = heights[2].min(bands_history_need(app));
     let zones = zone_areas(area, &heights);
     if let Some(r) = zones[0] {
         bands_monitor(f, r, app);
@@ -2896,7 +2929,9 @@ fn bands_monitor(f: &mut Frame, area: Rect, app: &App) {
         (0, Line::from(head)),
         (1, Line::from(Span::styled(truncate(&link, lw), fg))),
     ];
-    if with_earfcn.chars().count() <= lw {
+    // A panel with a fourth row gives the EARFCN its own line rather than
+    // leaving that row blank beside the NR panel.
+    if with_earfcn.chars().count() <= lw && left.height < 6 {
         carrier.push((2, Line::from(Span::styled(with_earfcn, fg))));
     } else {
         carrier.push((2, Line::from(Span::styled(truncate(&ids, lw), fg))));
@@ -3450,6 +3485,26 @@ fn bands_history(f: &mut Frame, area: Rect, app: &App) {
         }
     }
     if legend == 1 {
+        // Rows left once everything is listed thicken the strips, the label
+        // on the first row of each only.
+        let drawn = seen.len().min(band_rows);
+        let spare = height - lines.len() - 1;
+        let extra = (spare.checked_div(drawn).unwrap_or(0)).min(BANDS_STRIP_MAX_H - 1);
+        if extra > 0 {
+            let blank = Span::styled(" ".repeat(BANDS_HISTORY_LABEL_W + 1), dim);
+            let mut thick = Vec::with_capacity(lines.len() + drawn * extra);
+            for (i, line) in lines.into_iter().enumerate() {
+                if i < drawn {
+                    let mut copy = line.clone();
+                    copy.spans[0] = blank.clone();
+                    thick.push(line);
+                    thick.extend(std::iter::repeat_n(copy, extra));
+                } else {
+                    thick.push(line);
+                }
+            }
+            lines = thick;
+        }
         let filler = height - lines.len() - 1;
         lines.extend((0..filler).map(|_| Line::default()));
         let text = if ascii {
@@ -7977,6 +8032,7 @@ mod tests {
         phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells, AlignRow,
         PathForm, GAUGE_SPAN, MCS_TOP, PHY_H, PHY_H_NSA,
     };
+    use super::{bands_history_need, BANDS_STRIP_MAX_H};
     use super::{signal_history, SIGNAL_FIGURES_W, SIGNAL_LABEL_W, SIGNAL_WINDOW_SECS};
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
@@ -11127,8 +11183,8 @@ mod tests {
     }
 
     /// The wide Bands tab keeps every other zone at the rows it wants and
-    /// gives the rows over them to the band history, which spends them on the
-    /// per band table and then on the band and carrier changes.
+    /// gives the rows over them to the band history up to what it can fill:
+    /// the per band table, the band and carrier changes, then thicker strips.
     #[test]
     fn the_wide_bands_tab_gives_its_surplus_to_the_history() {
         let mut app = fixture_app();
@@ -11142,11 +11198,24 @@ mod tests {
         };
         let short = panel_rows(160, 35, |f, a| super::bands_tab(f, a, &app));
         let tall = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
+        let taller = panel_rows(160, 60, |f, a| super::bands_tab(f, a, &app));
         let (s_top, s_h, _) = box_named(&short, history);
         let (t_top, t_h, _) = box_named(&tall, history);
+        let (_, full_h, col) = box_named(&taller, history);
+        let need = usize::from(bands_history_need(&app));
         assert_eq!(s_top, t_top, "the zones above the history keep their rows");
-        assert_eq!(t_h - s_h, 11, "every added row goes to the history");
-        for rows in [&short, &tall] {
+        assert!(t_h > s_h, "added rows go to the history: {s_h} then {t_h}");
+        assert!(
+            t_h <= need,
+            "the history stops at its need: {t_h} over {need}"
+        );
+        assert_eq!(full_h, need, "{}", taller.join("\n"));
+        let strip = taller
+            .iter()
+            .filter(|r| r.chars().skip(col).filter(|c| *c == '█').count() > 10)
+            .count();
+        assert_eq!(strip, BANDS_STRIP_MAX_H, "{}", taller.join("\n"));
+        for rows in [&short, &tall, &taller] {
             let (top, h, _) = box_named(rows, history);
             assert_eq!(
                 top + h,
@@ -11187,6 +11256,49 @@ mod tests {
             "{}",
             tall.join("\n")
         );
+    }
+
+    /// No Bands panel draws a row with nothing between its borders, at any
+    /// size and with or without NR in the read: rows the content cannot use
+    /// stay under the last panel.
+    #[test]
+    fn the_tall_bands_tab_leaves_no_idle_rows() {
+        let fixtures = [
+            include_str!("../../fixtures/sample-snapshot.json"),
+            include_str!("../../fixtures/sample-snapshot-5g.json"),
+        ];
+        for json in fixtures {
+            let mut app = fixture_app();
+            let snap: crate::model::Snapshot = serde_json::from_str(json).expect("fixture");
+            app.on_snapshot(snap, 432);
+            app.tab = Tab::Bands;
+            app.demo_history(480);
+            // The tab area of a full screen: two header rows and a status row.
+            for (w, h) in [(80u16, 21u16), (100, 27), (120, 37), (160, 42), (200, 52)] {
+                let rows = panel_rows(w, h, |f, a| super::bands_tab(f, a, &app));
+                let grid: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
+                for (y, row) in grid.iter().enumerate() {
+                    for (x, c) in row.iter().enumerate() {
+                        if !matches!(c, '┌' | '┏') {
+                            continue;
+                        }
+                        let right = (x + 1..row.len())
+                            .find(|&r| matches!(row[r], '┐' | '┓'))
+                            .expect("a box has a right corner");
+                        for line in &grid[y + 1..] {
+                            if matches!(line[x], '└' | '┗') {
+                                break;
+                            }
+                            assert!(
+                                line[x + 1..right].iter().any(|c| *c != ' '),
+                                "an idle row in the box at {x},{y} at {w}x{h}:\n{}",
+                                rows.join("\n")
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The monitor stays above the control at every size: what the radio
