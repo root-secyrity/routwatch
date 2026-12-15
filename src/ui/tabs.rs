@@ -3061,7 +3061,11 @@ fn bands_matrix(f: &mut Frame, area: Rect, app: &App) {
         let mut spans = vec![label(name)];
         for b in shown {
             let (text, style) = mark(*b);
-            spans.push(Span::styled(format!("{text:<cell$}"), style));
+            // The padding is unstyled, so an underline or the cursor's fill
+            // marks the band itself and not the gap to the next column.
+            let pad = cell.saturating_sub(text.chars().count());
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(" ".repeat(pad)));
         }
         Line::from(spans)
     };
@@ -11263,6 +11267,53 @@ mod tests {
         assert!(
             screen.contains("an allowed band is not a carrier"),
             "{screen}"
+        );
+    }
+
+    /// The cursor's fill and the serving band's underline cover the band's
+    /// own token, never the padding before the next column.
+    #[test]
+    fn the_band_matrix_styles_the_band_and_not_its_padding() {
+        use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let row = (0..40u16)
+            .find(|&y| {
+                let text: String = (0..120u16).map(|x| buf[(x, y)].symbol()).collect();
+                text.starts_with("│ band ")
+            })
+            .expect("a band row");
+        let text: Vec<String> = (0..120u16)
+            .map(|x| buf[(x, row)].symbol().to_string())
+            .collect();
+        let line: String = text.concat();
+        let span_of = |token: &str| -> (u16, u16) {
+            let byte = line
+                .find(token)
+                .unwrap_or_else(|| panic!("{token}: {line}"));
+            let start = line[..byte].chars().count() as u16;
+            (start, start + token.chars().count() as u16)
+        };
+        let (s0, s1) = span_of("[B1]");
+        assert!(
+            (s0..s1).all(|x| buf[(x, row)].modifier.contains(Modifier::UNDERLINED)),
+            "the serving band is underlined: {line}"
+        );
+        assert!(
+            !buf[(s1, row)].modifier.contains(Modifier::UNDERLINED),
+            "the underline stops at the token: {line}"
+        );
+        let (c0, c1) = span_of("[B5]");
+        let fill = buf[(c0, row)].bg;
+        assert_ne!(fill, ratatui::style::Color::Reset, "the cursor is filled");
+        assert!((c0..c1).all(|x| buf[(x, row)].bg == fill), "{line}");
+        assert_ne!(
+            buf[(c1, row)].bg,
+            fill,
+            "the fill stops at the token: {line}"
         );
     }
 }
