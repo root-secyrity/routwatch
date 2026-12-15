@@ -11,7 +11,7 @@ documentation = "https://github.com/root-secyrity/routwatch/blob/main/docs/READM
 keywords = ["huawei", "lte", "5g", "router", "tui"]
 categories = ["command-line-utilities"]
 # These trees serve the GitHub page or local tooling only; crates.io loads the README images from the repository.
-exclude = ["/docs/diagrams/", "/docs/screenshots/", "/.github/", "/.prowl/", "/packaging/", "/scripts/"]
+exclude = ["/docs/diagrams/", "/docs/screenshots/", "/.github/", "/.prowl/", "/packaging/", "/scripts/", "/examples/"]
 
 [dependencies]
 ureq = { version = "3.4", default-features = false }
