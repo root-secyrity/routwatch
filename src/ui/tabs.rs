@@ -530,7 +530,9 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
             app,
             sig,
             serving.2,
-            crate::app::unix_now(),
+            app.net
+                .replay
+                .map_or_else(crate::app::unix_now, |ms| ms / 1000),
             inner_h(cells),
             inner_w(cells),
         );
@@ -3866,7 +3868,9 @@ pub(crate) fn radio_details(app: &App, width: usize) -> RadioDetails {
                     app,
                     sig,
                     serving.2,
-                    crate::app::unix_now(),
+                    app.net
+                        .replay
+                        .map_or_else(crate::app::unix_now, |ms| ms / 1000),
                     app.cells_seen.len() + 2,
                     width,
                 );

@@ -1264,12 +1264,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 return Ok(());
             }
             let mut app = ui_opts.build(&cfg)?;
-            // The radio evidence judges gaps and coverage against the pace the
-            // reads arrived at. In a replay that pace is the recording's
-            // `--interval`, not this config's poll period.
-            if let Some(ms) = record::cadence_ms(&frames) {
-                app.refresh_ms = ms;
-            }
+            replay_pace(&mut app, &frames);
             run_replay(&mut app, frames, speed.max(1), cli.redact)
         }
         Some(Cmd::Snapshot { json, raw, all }) => {
@@ -3940,6 +3935,19 @@ fn network_key(app: &mut App, code: KeyCode) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Prepares a session to replay `frames`. The radio evidence judges gaps and
+/// coverage against the pace the reads arrived at, which in a replay is the
+/// recording's `--interval`, not this config's poll period. The cells ledger
+/// starts empty and fills from the played frames alone, in memory.
+fn replay_pace(app: &mut App, frames: &[record::RecordFrame]) {
+    if let Some(ms) = record::cadence_ms(frames) {
+        app.refresh_ms = ms;
+    }
+    app.cells_live = None;
+    app.cells_seen.clear();
+    app.replay_cells = true;
 }
 
 /// Replay recorded frames into the same UI, with no router contact at all.

@@ -677,9 +677,13 @@ pub struct App {
     /// The Align ledger renders this field and never opens a file while drawing.
     pub cells_seen: Vec<crate::cells::CellRecord>,
     /// When `load_cells` seeded `cells_seen` from a catalog this session also
-    /// writes. `None` keeps the ledger as loaded: preview and replay feed
-    /// snapshots that no catalog recorded, so they fold nothing in.
+    /// writes. `None` keeps the ledger off disk: preview folds nothing in, and
+    /// a replay folds in memory only, through `replay_cells`.
     pub cells_live: Option<Instant>,
+    /// A replay folds each played frame into `cells_seen` in memory, so the
+    /// ledger lists the cells the recording has reached so far. Nothing on
+    /// disk is read or written for it.
+    pub replay_cells: bool,
     /// The drift guard's reading of the signal log. Like incidents, a reading of
     /// history: loaded at start and on a slow timer, never per snapshot.
     pub guard: crate::advisor::GuardAdvice,
@@ -926,6 +930,7 @@ impl App {
             incidents: Vec::new(),
             cells_seen: Vec::new(),
             cells_live: None,
+            replay_cells: false,
             guard: crate::advisor::GuardAdvice::default(),
             guard_alerted: None,
             budget_gb: budget_gb as f64,
@@ -1059,6 +1064,11 @@ impl App {
                     self.cells_seen =
                         crate::cells::with_read(&self.cells_seen, &snap, snap.generated_at);
                 }
+            } else if self.replay_cells {
+                // The frame's recorded second, so "last seen" reads against
+                // the replay clock and not against today.
+                let at = self.net.replay.map_or(snap.generated_at, |ms| ms / 1000);
+                self.cells_seen = crate::cells::with_read(&self.cells_seen, &snap, at);
             }
             // The alignment tab averages on its own time base, so the sample
             // carries the read's stamp and the cell it came from; a read with
@@ -2962,6 +2972,47 @@ mod tests {
             "later frames reuse it: {} hits",
             cache.hits
         );
+    }
+
+    /// A replay rebuilds the cells ledger in memory from the frames it has
+    /// played, and a preview folds nothing in.
+    #[test]
+    fn a_replay_rebuilds_cells_seen_up_to_its_frame() {
+        let mut snap = fixture_snap();
+        // Without a catalog and outside a replay nothing folds in: a preview
+        // keeps the ledger it was given.
+        let mut app = fixture_app();
+        app.net.replay_frame(1_000, None);
+        app.on_snapshot(snap.clone(), 0);
+        assert!(app.cells_seen.is_empty(), "{:?}", app.cells_seen);
+
+        let mut app = fixture_app();
+        app.replay_cells = true;
+        app.net.replay_frame(1_000, None);
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(app.cells_seen.len(), 1, "the first frame's cell only");
+        assert_eq!(app.cells_seen[0].last_seen, 1_000, "the recorded second");
+
+        app.net.replay_frame(1_005, None);
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(app.cells_seen.len(), 1, "the same cell again");
+        assert_eq!(
+            (app.cells_seen[0].rows, app.cells_seen[0].last_seen),
+            (2, 1_005),
+            "one read adds one row"
+        );
+
+        snap.signal.pci = Some(112);
+        snap.signal.earfcn = Some("DL:1300 UL:19300".into());
+        snap.signal.band = Some("B3".into());
+        app.net.replay_frame(1_010, None);
+        app.on_snapshot(snap, 0);
+        let seen: Vec<_> = app
+            .cells_seen
+            .iter()
+            .map(|c| (c.pci, c.first_seen))
+            .collect();
+        assert_eq!(seen, vec![(112, 1_010), (481, 1_000)], "newest first");
     }
 
     /// A replayed frame is a radio read: the tab must follow its SINR, and the
