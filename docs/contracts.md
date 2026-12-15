@@ -58,6 +58,15 @@ unattended.
 | A replay starts no probe | `a_replay_starts_no_probe` | `tests/pty_hangup.rs` |
 | The CLI speed test keeps its JSON fields and runs no ping | `speedtest_json_keeps_its_fields_against_a_local_server` | `tests/cli.rs` |
 | A target that starts with `-` is refused before `ping` runs | `ping_refuses_an_option_like_target` | `tests/cli.rs` |
+| A TUI write key sends nothing to the router without `--allow-write` | `no_write_key_reaches_the_worker_without_allow_write` | `src/main.rs` |
+| The router thread refuses a write the session was not allowed, and still reads | `the_worker_refuses_a_write_it_was_not_allowed` | `src/worker.rs` |
+| Every worker command is classified as a read or a write | `every_worker_command_has_a_write_policy` | `src/worker.rs` |
+| Bands `u` reviews the restored mask and writes only on `y` | `the_undo_key_asks_before_it_writes` | `src/main.rs` |
+| A cancelled undo review sends nothing and keeps the undo point | `a_cancelled_undo_review_sends_nothing` | `src/main.rs` |
+| An Align window needs two finite reads a second apart before it judges | `a_window_needs_both_reads_and_cover` | `src/align.rs` |
+| A stretch over 5000 ms without a read is neither held time nor a peak | `the_held_gap_limit_breaks_only_above_its_value` | `src/align.rs` |
+| The same PCI on another carrier is another Align cell | `the_same_pci_on_another_carrier_is_another_cell` | `src/align.rs` |
+| A replayed frame moves the Align view at the recording's time | `a_replayed_frame_moves_the_align_view_and_carries_the_frame_time` | `src/app.rs` |
 
 ## Adding a contract
 

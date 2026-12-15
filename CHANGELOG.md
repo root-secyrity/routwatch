@@ -4,6 +4,50 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.12.1
+
+**Radio Safety & Correctness: every TUI write needs `--allow-write`, `u` asks before it writes
+back, and the Align verdict waits for evidence**
+
+### Security
+
+- **The TUI write gate now holds for every write**: in 0.12.0 the Bands `a` and `u` keys, the
+  DNS apply, preset and reset keys and the Device restart prompt reached the router without
+  `--allow-write`, although the help and `docs/keys.md` promised otherwise. The TUI now refuses
+  them with `writes are off: start with --allow-write`, and the router thread refuses any write
+  command on its own when the session was started without the flag. Every worker command is
+  classified as read or write, and a new command cannot compile without that classification.
+  Reads stay available without the flag. **Behaviour change**: a session that wrote without
+  `--allow-write` in 0.12.0 must now be started with it.
+- **`u` reviews before it writes back**: in 0.12.0 `u` on the Bands tab sent the saved mask to
+  the router at once, forced, with no confirmation. It now restores the draft, opens a
+  `restore bands?` review with the current mask, the mask it restores and the band difference,
+  and writes only on `y`. `n` or `Esc` sends nothing and keeps the undo point.
+
+### Fixed
+
+- **The Align verdict waits for evidence**: each 15 s window needs two finite reads at least
+  1 s apart before it sets a direction or a peak; until then the tab reads `NOT COMPARABLE YET`.
+  The 3.6 dB deadband is unchanged. These floors are operational, not a field calibration.
+- **Gaps are not held time**: a stretch longer than 5000 ms without a read breaks the hold time
+  and disqualifies a peak window; exactly 5000 ms still joins. Above a 5 s refresh the tab shows
+  no hold time and no peak.
+- **The same PCI on another carrier is another cell**: Align keys the serving cell by carrier
+  and PCI, with the band standing in for a missing carrier, the way the cell catalog does. A
+  read without SINR that names another cell withdraws the old verdict and peak, and the title
+  names the new cell with its own PCI instead of the previous one.
+- **Replay moves the Align tab**: replayed reads carry the recording's frame time, and the view
+  is rebuilt on each new read instead of staying on the first frame.
+- **Non-finite readings are not readings**: a signal figure that parses to infinity or NaN is
+  dropped, and a sweep CSV (`preview --align-fixture`) refuses such a row with its line number.
+  Range limits are not part of this release.
+
+### Compatibility
+
+- MSRV stays 1.88, no dependency changed. Config files, speed history, recordings and sweep CSV
+  files from 0.12.0 load unchanged; the sweep CSV may now carry `band` and `earfcn` in columns 5
+  and 6 and reads them when present.
+
 ## 0.12.0
 
 **Network Intelligence: a host-side measurement engine and a six-page Network workspace**
