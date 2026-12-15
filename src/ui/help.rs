@@ -131,6 +131,11 @@ pub fn rows() -> Vec<HelpRow> {
             full: "event feed: j/k reads back, space pauses, Esc closes",
         }),
         Key(KeyRow {
+            keys: "d",
+            short: "radio details, read only",
+            full: "radio details on Align, Signal, Bands (read only)",
+        }),
+        Key(KeyRow {
             keys: "r",
             short: "refresh now",
             full: "refresh now; Shift+r reads the extras on SMS/Device",

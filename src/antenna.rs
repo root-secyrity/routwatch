@@ -211,10 +211,12 @@ pub fn antenna_worth(
     report
 }
 
-fn window_label(seconds: u64) -> String {
-    if seconds.is_multiple_of(3600) {
+/// A window length as the reports print it: whole hours, then whole minutes,
+/// then seconds.
+pub(crate) fn window_label(seconds: u64) -> String {
+    if seconds >= 3600 && seconds.is_multiple_of(3600) {
         format!("{} h", seconds / 3600)
-    } else if seconds.is_multiple_of(60) {
+    } else if seconds >= 60 && seconds.is_multiple_of(60) {
         format!("{} min", seconds / 60)
     } else {
         format!("{seconds} s")

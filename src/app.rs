@@ -104,7 +104,7 @@ impl Tab {
                 "j/k · enter open · s sort · f filter · v view · r refresh · P pause · e report"
             }
             Tab::Bands => {
-                "space tick · s save · a apply · u undo · j/k · n preset · x del · m mode · o nr · e report"
+                "space tick · s save · a apply · u undo · j/k · n preset · x del · m mode · o nr · d details · e report"
             }
             Tab::Traffic => "d edit DNS · D auto DNS · b reset budget · e report",
             Tab::Network => "p ping host · T speed test · c Classic · e report",
@@ -112,10 +112,15 @@ impl Tab {
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
             Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
             Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
-            Tab::Signal => "v view · e report",
-            Tab::Align => "h scale · r refresh · P pause",
+            Tab::Signal => "v view · d details · e report",
+            Tab::Align => "h scale · d details · r refresh · P pause",
         }
     }
+
+    /// The keys the read-only radio details accept, drawn in place of the
+    /// tab's own while the overlay holds the keys.
+    pub const RADIO_DETAILS_HINTS: &'static str =
+        "d or Esc close · j/k scroll · Tab or digit switch";
 
     /// The digit that reaches this tab: 1..9 for the first nine, 0 for the
     /// tenth. The bar prints it, so the label and the key never disagree.
@@ -649,6 +654,14 @@ pub struct App {
     pub paused: bool,
     pub quit: bool,
     pub help: bool,
+    /// The radio details overlay: `d` on Align, Signal and Bands. It only
+    /// reads, so no key it owns reaches the worker.
+    pub radio_details: bool,
+    /// First visible line of the radio details overlay.
+    pub radio_details_off: u16,
+    /// The largest first line the last frame could show, recorded by the
+    /// renderer so the scroll keys stop at the end of the text.
+    pub radio_details_max: std::cell::Cell<u16>,
     /// First visible line of the grouped help, counted in lines of
     /// `ui::help::rows()` where a heading is one line.
     pub help_off: u16,
@@ -817,6 +830,11 @@ impl App {
         }
     }
 
+    /// Align, Signal and Bands: the tabs the radio details overlay serves.
+    pub fn on_radio_tab(&self) -> bool {
+        matches!(self.tab, Tab::Align | Tab::Signal | Tab::Bands)
+    }
+
     /// Choosing a section leaves a stripped view: Lite, Dense and Gauges are
     /// single-screen summaries that ignore `tab`, so a digit there must still
     /// select one.
@@ -883,6 +901,9 @@ impl App {
             paused: false,
             quit: false,
             help: false,
+            radio_details: false,
+            radio_details_off: 0,
+            radio_details_max: std::cell::Cell::new(0),
             help_off: 0,
             help_cap: std::cell::Cell::new(1),
             client_sel: 0,

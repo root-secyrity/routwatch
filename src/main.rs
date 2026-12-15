@@ -3996,6 +3996,14 @@ fn run_replay(
                     // sequence arrives in pieces, and only the library knows
                     // when one is complete.
                     Ok(true) => match event::read() {
+                        // The overlay is routed first, so its Esc closes it
+                        // instead of ending the replay.
+                        Ok(Event::Key(k))
+                            if k.kind == KeyEventKind::Press
+                                && radio_details_key(app, normalise_key(k.code)) =>
+                        {
+                            draw_session(&mut terminal, app, &mut layers)?
+                        }
                         Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
                             KeyCode::Char('q') | KeyCode::Esc => {
                                 quit = true;
@@ -4201,6 +4209,50 @@ fn drain(app: &mut App, rx: &Receiver<Ev>) {
     app.speed_watchdog();
 }
 
+/// The radio details overlay only reads. `d` opens it on Align, Signal or
+/// Bands in the full view when no other overlay is up; while it is open it
+/// owns every key except `q`, so nothing typed there reaches the worker.
+/// Returns whether the key was spent here.
+fn radio_details_key(app: &mut App, code: KeyCode) -> bool {
+    if !app.radio_details {
+        let free = app.on_radio_tab()
+            && app.view == View::Full
+            && !app.help
+            && !app.events_open
+            && !app.settings_open
+            && app.input.is_none()
+            && matches!(app.write, WriteState::Idle);
+        if code == KeyCode::Char('d') && free {
+            app.radio_details = true;
+            app.radio_details_off = 0;
+            return true;
+        }
+        return false;
+    }
+    match code {
+        KeyCode::Char('q') => return false,
+        KeyCode::Char('d') | KeyCode::Esc => app.radio_details = false,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.radio_details_off = (app.radio_details_off + 1).min(app.radio_details_max.get());
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.radio_details_off = app.radio_details_off.saturating_sub(1);
+        }
+        KeyCode::Tab => app.select_tab(app.tab.next()),
+        KeyCode::BackTab => app.select_tab(app.tab.prev()),
+        KeyCode::Char(d @ '0'..='9') => {
+            if let Some(tab) = Tab::from_key(d) {
+                app.select_tab(tab)
+            }
+        }
+        _ => {}
+    }
+    if !app.on_radio_tab() {
+        app.radio_details = false;
+    }
+    true
+}
+
 fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // The settings overlay is modal for appearance keys.
     if app.settings_open {
@@ -4369,13 +4421,18 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // `Esc` stops a running test. After every overlay block, so an open modal
     // keeps its own Esc, and guarded on input so a typed name is not cancelled
     // by the same key.
-    if app.speed_running && k.code == KeyCode::Esc && app.input.is_none() {
+    if app.speed_running && k.code == KeyCode::Esc && app.input.is_none() && !app.radio_details {
         app.cancel_speed_test();
         return;
     }
     // `u` belongs to the verdict it undoes, so it is read before the banner that
     // swallows every other key while a write is settled.
-    if app.tab == Tab::Bands && matches!(normalise_key(k.code), KeyCode::Char('u')) {
+    // The radio details are read only: `u` there must not stage the undo
+    // write, so the overlay key reader below owns it.
+    if app.tab == Tab::Bands
+        && !app.radio_details
+        && matches!(normalise_key(k.code), KeyCode::Char('u'))
+    {
         // The revert is a write like any other: `u` stages the payload the
         // device carried before the apply and opens the same confirmation `a`
         // does; only `y` sends it. It goes out forced, because the apply it
@@ -4446,6 +4503,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // (D = DNS reset, R = lazy extras), and each of those also has a case-free
     // alias below so nothing depends on holding Shift.
     let code = normalise_key(k.code);
+
+    if radio_details_key(app, code) {
+        return;
+    }
 
     // While the feed is open it owns j/k/space and its own Esc. `i` toggles it
     // in both directions, and everything else (q, digits, Tab) still works.
@@ -5693,6 +5754,182 @@ mod key_tests {
             100,
             2000,
         )
+    }
+
+    /// Every key a hand can reach without Ctrl: letters both cases, the
+    /// punctuation the handler binds, and the named keys.
+    fn every_key() -> Vec<KeyEvent> {
+        let mut keys: Vec<KeyEvent> = ('a'..='z')
+            .filter(|c| !matches!(c, 'd' | 'q'))
+            .flat_map(|c| [key(KeyCode::Char(c)), shift_key(c)])
+            .collect();
+        keys.extend(
+            ['[', ']', '-', '+', ',', '?', '.', ' ', '/', '=']
+                .into_iter()
+                .map(|c| key(KeyCode::Char(c))),
+        );
+        keys.extend(
+            [
+                KeyCode::Enter,
+                KeyCode::Backspace,
+                KeyCode::Up,
+                KeyCode::Down,
+                KeyCode::Left,
+                KeyCode::Right,
+                KeyCode::PageUp,
+                KeyCode::PageDown,
+                KeyCode::Home,
+                KeyCode::End,
+            ]
+            .into_iter()
+            .map(key),
+        );
+        keys
+    }
+
+    /// The overlay only reads, so a key typed inside it reaches neither the
+    /// worker nor a write gesture, with writes allowed and on the tab that
+    /// writes. Live goes through `handle_key`; replay has no worker channel
+    /// at all, so there the test pins that the overlay keeps its keys and its
+    /// Esc closes it instead of ending the replay.
+    #[test]
+    fn the_radio_details_overlay_never_writes() {
+        use super::radio_details_key;
+        for tab in [Tab::Align, Tab::Signal, Tab::Bands] {
+            let (tx, rx) = channel();
+            let mut app = bare_app();
+            app.allow_write = true;
+            app.select_tab(tab);
+            // A verified apply left an undo point, so `u` has a revert to
+            // stage: the overlay must hold that key too.
+            app.bands_supported = vec![1, 3, 5];
+            app.bands_selected = vec![1];
+            app.band_mode = "03".into();
+            app.undo_full = Some(routwatch::app::UndoPoint {
+                net_mode: "00".into(),
+                bands: vec![1, 3],
+                mask: "80000009".into(),
+                option: None,
+            });
+            app.undo_mask = Some(vec![1, 3]);
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(app.radio_details, "d opens the overlay on {tab:?}");
+            for k in every_key() {
+                handle_key(&mut app, k, &tx);
+                assert!(
+                    rx.try_recv().is_err(),
+                    "{k:?} inside the overlay on {tab:?} reached the worker"
+                );
+                assert!(app.radio_details, "{k:?} closed the overlay on {tab:?}");
+                assert_eq!(app.tab, tab, "{k:?} left {tab:?}");
+                assert!(
+                    matches!(app.write, routwatch::write::WriteState::Idle),
+                    "{k:?} started a write on {tab:?}"
+                );
+                assert!(app.input.is_none() && !app.speed_confirm && !app.reset_confirm);
+                assert!(!app.settings_open && !app.help && !app.events_open && !app.quit);
+            }
+            handle_key(&mut app, key(KeyCode::Esc), &tx);
+            assert!(!app.radio_details, "Esc closes the overlay on {tab:?}");
+            // The channel is watched: outside the overlay the same `r` asks
+            // the worker for a read.
+            handle_key(&mut app, key(KeyCode::Char('r')), &tx);
+            assert!(
+                matches!(rx.try_recv(), Ok(WorkerCmd::Refresh)),
+                "the control key reached the worker"
+            );
+
+            let mut app = bare_app();
+            app.select_tab(tab);
+            assert!(radio_details_key(&mut app, KeyCode::Char('d')));
+            assert!(
+                app.radio_details,
+                "d opens the overlay in replay on {tab:?}"
+            );
+            for k in every_key() {
+                assert!(
+                    radio_details_key(&mut app, k.code),
+                    "{k:?} escaped the overlay in replay on {tab:?}"
+                );
+                assert!(app.radio_details && app.tab == tab);
+            }
+            assert!(
+                !radio_details_key(&mut app, KeyCode::Char('q')),
+                "q still ends the replay"
+            );
+            assert!(radio_details_key(&mut app, KeyCode::Esc));
+            assert!(!app.radio_details, "Esc closes the overlay, not the replay");
+            assert!(
+                !radio_details_key(&mut app, KeyCode::Esc),
+                "a closed overlay leaves Esc alone"
+            );
+            assert!(radio_details_key(&mut app, KeyCode::Char('d')));
+            assert!(radio_details_key(&mut app, KeyCode::Char('d')));
+            assert!(
+                !app.radio_details,
+                "d closes the overlay in replay on {tab:?}"
+            );
+        }
+    }
+
+    /// `d` opens the overlay only where it had no meaning: Traffic and DNS
+    /// still open the DNS input, SMS still owns its delete, and a digit that
+    /// leaves the radio tabs closes the overlay.
+    #[test]
+    fn the_radio_details_key_is_free_on_every_radio_tab() {
+        let (tx, rx) = channel();
+        for tab in [Tab::Traffic, Tab::Dns] {
+            let mut app = bare_app();
+            app.select_tab(tab);
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(!app.radio_details, "d on {tab:?} is not the overlay");
+            assert!(
+                matches!(
+                    app.input.as_ref().map(|i| i.kind),
+                    Some(routwatch::app::InputKind::Dns)
+                ),
+                "d on {tab:?} still opens the DNS input"
+            );
+        }
+        let mut app = bare_app();
+        app.select_tab(Tab::Sms);
+        handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+        assert!(!app.radio_details, "d on SMS is not the overlay");
+        assert!(
+            app.live_notice()
+                .is_some_and(|n| n.contains(routwatch::worker::WRITES_OFF)),
+            "d on SMS still asks for a delete, which a read-only session refuses"
+        );
+        for tab in [Tab::Align, Tab::Signal, Tab::Bands] {
+            let mut app = bare_app();
+            app.select_tab(tab);
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(app.radio_details, "d on {tab:?} opens the overlay");
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(!app.radio_details, "a second d on {tab:?} closes it");
+            // Not over another overlay, and not from a summary view.
+            app.help = true;
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(!app.radio_details, "d does not open over the help");
+            app.help = false;
+            app.view = View::Gauges;
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(!app.radio_details, "d does not open over a summary view");
+            app.view = View::Full;
+            // Not over a write review either: there `d` is not an answer.
+            app.write = routwatch::write::WriteState::Confirming(app.band_intent());
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            assert!(!app.radio_details, "d does not open over a write review");
+            app.write = routwatch::write::WriteState::Idle;
+            handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+            handle_key(&mut app, key(KeyCode::Char('3')), &tx);
+            assert_eq!(app.tab, Tab::Traffic);
+            assert!(
+                !app.radio_details,
+                "leaving the radio tabs closes the overlay"
+            );
+        }
+        assert!(rx.try_recv().is_err(), "no d reached the worker");
     }
 
     use super::drain_events;

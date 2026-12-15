@@ -330,6 +330,18 @@ impl RadioMetric {
         }
     }
 
+    /// The name a column prints and the unit of the figure.
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            RadioMetric::Rsrp => ("RSRP", "dBm"),
+            RadioMetric::Rsrq => ("RSRQ", "dB"),
+            RadioMetric::Sinr => ("SINR", "dB"),
+            RadioMetric::Rssi => ("RSSI", "dBm"),
+            RadioMetric::NrRsrp => ("NR RSRP", "dBm"),
+            RadioMetric::NrSinr => ("NR SINR", "dB"),
+        }
+    }
+
     fn index(self) -> usize {
         self as usize
     }

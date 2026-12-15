@@ -138,6 +138,108 @@ impl RadioEvent {
             to_band: None,
         }
     }
+
+    /// The mark a list prints before the event: an identity edge, a silence,
+    /// a refused value, or a direction the Align engine confirmed.
+    pub fn glyph(&self) -> &'static str {
+        match self.kind {
+            RadioEventKind::CellChanged
+            | RadioEventKind::CarrierChanged
+            | RadioEventKind::BandChanged => "▼",
+            RadioEventKind::MeasurementGap { .. } => "×",
+            RadioEventKind::InvalidReadings { .. } => "!",
+            RadioEventKind::AlignImproving => "↑",
+            RadioEventKind::AlignDegrading => "↓",
+        }
+    }
+
+    /// One line naming what changed, with both sides of an identity edge. A
+    /// side the reads did not carry prints as `?`, never as a guess.
+    pub fn describe(&self) -> String {
+        let pci = |p: Option<u32>| p.map_or_else(|| "?".to_string(), |p| p.to_string());
+        let arfcn = |p: Option<u32>| p.map_or_else(|| "?".to_string(), |p| p.to_string());
+        match &self.kind {
+            RadioEventKind::CellChanged => {
+                let mut s = format!("cell PCI {} → {}", pci(self.from_pci), pci(self.to_pci));
+                if let Some(b) = &self.to_band {
+                    s.push_str(&format!(" · same {b}"));
+                }
+                if let Some(e) = self.to_earfcn {
+                    s.push_str(&format!(" EARFCN {e}"));
+                }
+                s
+            }
+            RadioEventKind::CarrierChanged => format!(
+                "carrier EARFCN {} → {} · PCI {} → {}",
+                arfcn(self.from_earfcn),
+                arfcn(self.to_earfcn),
+                pci(self.from_pci),
+                pci(self.to_pci)
+            ),
+            RadioEventKind::BandChanged => format!(
+                "band {} → {} · PCI {} → {}",
+                self.from_band.as_deref().unwrap_or("?"),
+                self.to_band.as_deref().unwrap_or("?"),
+                pci(self.from_pci),
+                pci(self.to_pci)
+            ),
+            RadioEventKind::MeasurementGap { silent_ms } => {
+                format!("gap {} s without a read", silent_ms / 1000)
+            }
+            RadioEventKind::InvalidReadings { count } => {
+                format!("{count} value(s) outside the accept range")
+            }
+            RadioEventKind::AlignImproving => "Align confirmed IMPROVING".to_string(),
+            RadioEventKind::AlignDegrading => "Align confirmed DEGRADING".to_string(),
+        }
+    }
+}
+
+/// The heading over the quality counts. It counts reads, not time: a slow
+/// poll or a gap would give a time share to readings nobody took.
+pub const SAMPLES_BY_QUALITY: &str = "SAMPLES BY QUALITY";
+
+/// Reads of one metric per class, and the samples that carried no reading
+/// of it at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QualityCounts {
+    pub good: usize,
+    pub fair: usize,
+    pub poor: usize,
+    pub missing: usize,
+}
+
+impl QualityCounts {
+    /// The reads the classes count, without the missing ones.
+    pub fn read(&self) -> usize {
+        self.good + self.fair + self.poor
+    }
+}
+
+/// The quality counts of SINR, RSRP, RSRQ and RSSI over a run of samples, in
+/// that order, on the scales above. A value that is not finite counts as
+/// missing: it is no reading.
+pub fn quality_distribution<'a>(
+    samples: impl IntoIterator<Item = &'a crate::network::radio::RadioSample>,
+) -> [QualityCounts; 4] {
+    let mut out = [QualityCounts::default(); 4];
+    let add = |slot: &mut QualityCounts, v: Option<f32>, class: fn(f32) -> QualityClass| match v
+        .filter(|v| v.is_finite())
+        .map(class)
+    {
+        Some(QualityClass::Good) => slot.good += 1,
+        Some(QualityClass::Fair) => slot.fair += 1,
+        Some(QualityClass::Poor) => slot.poor += 1,
+        None => slot.missing += 1,
+    };
+    for s in samples {
+        let [sinr, rsrp, rsrq, rssi] = &mut out;
+        add(sinr, s.sinr_db, classify_sinr);
+        add(rsrp, s.rsrp_dbm, classify_rsrp);
+        add(rsrq, s.rsrq_db, classify_rsrq);
+        add(rssi, s.rssi_dbm, classify_rssi);
+    }
+    out
 }
 
 /// The events in a run of radio samples, oldest first. A sample with no cell
@@ -295,6 +397,61 @@ mod tests {
             r.endc = Some(i % 2 == 0);
         }
         rows
+    }
+
+    /// The counts are reads per class on the classifiers the theme colours
+    /// with, and a sample without the figure is counted apart, never as poor.
+    #[test]
+    fn the_quality_counts_are_reads_per_class() {
+        use crate::network::radio::RadioSample;
+        let s = |sinr: Option<f32>, rsrp: Option<f32>| RadioSample {
+            sinr_db: sinr,
+            rsrp_dbm: rsrp,
+            ..Default::default()
+        };
+        let run = [
+            s(Some(25.0), Some(-70.0)),
+            s(Some(20.0), Some(-80.0)),
+            s(Some(15.0), Some(-90.0)),
+            s(Some(9.5), None),
+            s(Some(f32::NAN), Some(-120.0)),
+        ];
+        let [sinr, rsrp, rsrq, rssi] = quality_distribution(run.iter());
+        assert_eq!(
+            sinr,
+            QualityCounts {
+                good: 2,
+                fair: 1,
+                poor: 1,
+                missing: 1
+            }
+        );
+        assert_eq!(
+            rsrp,
+            QualityCounts {
+                good: 2,
+                fair: 1,
+                poor: 1,
+                missing: 1
+            }
+        );
+        assert_eq!(rsrq.read(), 0);
+        assert_eq!(rssi.missing, 5);
+        // A good count is a green cell on screen: the theme's step agrees
+        // with the class each read was counted under.
+        let theme = crate::theme::dark();
+        let good_sinr = run
+            .iter()
+            .filter_map(|r| r.sinr_db.filter(|v| v.is_finite()))
+            .filter(|v| theme.sinr_step(*v) == QualityClass::Good.step())
+            .count();
+        assert_eq!(good_sinr, sinr.good);
+        let poor_rsrp = run
+            .iter()
+            .filter_map(|r| r.rsrp_dbm)
+            .filter(|v| theme.rsrp_step(*v) == QualityClass::Poor.step())
+            .count();
+        assert_eq!(poor_rsrp, rsrp.poor);
     }
 
     #[test]

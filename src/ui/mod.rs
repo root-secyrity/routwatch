@@ -136,6 +136,9 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_entry_detail(f, area, app);
         }
     }
+    if app.radio_details && app.on_radio_tab() {
+        tabs::draw_radio_details(f, area, app);
+    }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
         draw_write_modal(f, area, app);
@@ -874,7 +877,11 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let available = (area.width as usize)
         .saturating_sub(used + tail.chars().count())
         .saturating_sub(1);
-    let hint = app.tab.hints();
+    let hint = if app.radio_details && app.on_radio_tab() {
+        crate::app::Tab::RADIO_DETAILS_HINTS
+    } else {
+        app.tab.hints()
+    };
     if !hint.is_empty() && available >= 20 {
         // " · " costs three columns; the hint gets what is left, no more.
         let room = available.saturating_sub(3);
@@ -3946,7 +3953,7 @@ mod tests {
         // hand-written number behind.
         let total = crate::ui::help::rows().len();
         assert!(
-            text.contains(&format!("rows 1-15 of {total}")),
+            text.contains(&format!("rows 1-16 of {total}")),
             "the window must say where it is\n{text}"
         );
     }
@@ -4084,10 +4091,10 @@ mod tests {
     fn the_help_groups_the_keys_under_a_heading() {
         // Wrapping makes the list taller than its source rows, so the whole
         // list needs the drawn height, not the row count.
-        let text = help_frame(120, 64, false);
+        let text = help_frame(120, 65, false);
         assert!(
             !text.contains("rows 1-"),
-            "a 120x64 frame holds the whole wrapped list, so nothing may be windowed\n{text}"
+            "a 120x65 frame holds the whole wrapped list, so nothing may be windowed\n{text}"
         );
         let lines: Vec<&str> = text.lines().collect();
         let mut at = 0usize;
@@ -4112,16 +4119,16 @@ mod tests {
         );
     }
 
-    /// The complaint this round fixes: a description that did not fit was cut and
-    /// ended in an ellipsis. The narrowest panel fills the frame, so the frame is
-    /// the panel; at 34x64 the wrapped list is drawn whole, and only the last line
+    /// A description that does not fit wraps, it is never cut to an ellipsis.
+    /// The narrowest panel fills the frame, so the frame is
+    /// the panel; at 34x65 the wrapped list is drawn whole, and only the last line
     /// (the footer, one sentence rather than a description) may still be cut.
     #[test]
     fn the_help_never_cuts_a_description_it_can_wrap() {
-        let text = help_frame(34, 64, false);
+        let text = help_frame(34, 65, false);
         assert!(
             !text.contains("rows "),
-            "34x64 must hold the whole wrapped list\n{text}"
+            "34x65 must hold the whole wrapped list\n{text}"
         );
         let panel: Vec<&str> = text
             .lines()
@@ -4155,7 +4162,7 @@ mod tests {
             "one row less must window the list\n{short}"
         );
         assert!(
-            fit <= 64,
+            fit <= 65,
             "the whole list stays within a tall terminal: {fit} rows"
         );
     }

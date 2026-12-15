@@ -2695,7 +2695,17 @@ fn matrix_lines(app: &App, width: usize, with_freq: bool) -> Vec<Line<'static>> 
         }
     }
 
-    // 3. the mask itself: 64 cells, one per band number, filled when ticked.
+    // 3. the mask itself.
+    out.extend(mask_lines(app, width));
+    out
+}
+
+/// The band mask as the router holds it: 64 cells, one per band number, filled
+/// when ticked, shaded when advertised and not ticked.
+fn mask_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let t = &app.theme;
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let supported: Vec<u8> = app.bands_supported.iter().map(|b| *b as u8).collect();
     let hex = app.band_mask_hex();
     let advertised_hex = app
         .snap
@@ -3275,6 +3285,278 @@ fn bands_stacked(f: &mut Frame, area: Rect, app: &App) {
         t,
     );
 }
+
+// ------------------------------------------------------------ radio details
+
+/// What the radio details overlay shows for the tab in view: the panels the
+/// Design A face leaves out or drops at a small size, then the statistics of
+/// every window, the events of this session or recording, the quality counts
+/// and where each field comes from. Text to read, never a control.
+pub(crate) struct RadioDetails {
+    pub(crate) title: String,
+    pub(crate) sections: Vec<(String, Vec<Line<'static>>)>,
+}
+
+pub(crate) fn radio_details(app: &App, width: usize) -> RadioDetails {
+    use crate::app::Tab;
+    use crate::network::radio::RadioMetric;
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let tab = match app.tab {
+        Tab::Align => "ALIGN",
+        Tab::Signal => "SIGNAL",
+        _ => "BANDS",
+    };
+    let mut sections: Vec<(String, Vec<Line<'static>>)> = Vec::new();
+    if let Some(s) = &app.snap {
+        let sig = &s.signal;
+        match app.tab {
+            Tab::Align => {
+                let serving = serving_cell(sig, app);
+                let rows = ledger_table_rows(
+                    app,
+                    sig,
+                    serving.2,
+                    crate::app::unix_now(),
+                    app.cells_seen.len() + 2,
+                    width,
+                );
+                sections.push((
+                    "CELLS SEEN · newest first · not ranked".to_string(),
+                    rows.into_iter().map(Line::from).collect(),
+                ));
+            }
+            Tab::Bands => {
+                sections.push((
+                    "PRESETS · saved on this machine".to_string(),
+                    presets_lines(app, width, true),
+                ));
+                sections.push((
+                    "MASK · one cell per band number".to_string(),
+                    mask_lines(app, width),
+                ));
+                sections.push((
+                    "WRITE LOG · this session".to_string(),
+                    log_lines(app, width, crate::app::BAND_LOG_CAP),
+                ));
+                sections.push((
+                    "RSRP · newest reads, oldest left".to_string(),
+                    vec![Line::from(history_strip(app, width.saturating_sub(1)))],
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let stats = app.net.radio.stats(app.radio_cadence_ms());
+    let fig = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for w in &stats.windows {
+        lines.push(Line::from(Span::styled(
+            format!(
+                " {} · reads {} of {} · gaps {} · refused {}{}",
+                crate::antenna::window_label(w.secs),
+                w.reads,
+                w.expected,
+                w.gaps,
+                w.out_of_range,
+                if w.full {
+                    ""
+                } else {
+                    " · history shorter than the window"
+                }
+            ),
+            dim,
+        )));
+        for m in RadioMetric::ALL {
+            let ms = w.metric(m);
+            if ms.count == 0 {
+                continue;
+            }
+            let (name, unit) = m.label();
+            let long = format!(
+                "   {name:<8} now {}  min {}  P10 {}  P50 {}  P90 {}  max {} {unit} · {} reads",
+                fig(ms.current),
+                fig(ms.min),
+                fig(ms.p10),
+                fig(ms.p50),
+                fig(ms.p90),
+                fig(ms.max),
+                ms.count
+            );
+            let short = format!(
+                "   {name:<7} {} · {}..{} · P10/50/90 {}/{}/{} · {}",
+                fig(ms.current),
+                fig(ms.min),
+                fig(ms.max),
+                fig(ms.p10),
+                fig(ms.p50),
+                fig(ms.p90),
+                ms.count
+            );
+            lines.push(Line::from(fit_form(width, &[long, short])));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(" no radio read yet", dim)));
+    }
+    sections.push((
+        "RADIO STATISTICS · each window ends at the newest read".to_string(),
+        lines,
+    ));
+
+    let events = app.radio_events();
+    let newest = app.radio_clock().unwrap_or(0);
+    let lines: Vec<Line<'static>> = if events.is_empty() {
+        vec![Line::from(Span::styled(
+            " no radio event in this session",
+            dim,
+        ))]
+    } else {
+        events
+            .iter()
+            .rev()
+            .map(|e| {
+                Line::from(format!(
+                    " {:>9} ago  {} {}",
+                    age_text(newest, e.at_ms),
+                    e.glyph(),
+                    e.describe()
+                ))
+            })
+            .collect()
+    };
+    sections.push((
+        "RADIO EVENTS · this session or recording · newest first".to_string(),
+        lines,
+    ));
+
+    let counts = crate::radio::quality_distribution(app.net.radio.samples());
+    let lines = ["SINR", "RSRP", "RSRQ", "RSSI"]
+        .iter()
+        .zip(counts)
+        .map(|(name, c)| {
+            let mut text = format!(
+                "   {name:<5} good {} · fair {} · poor {} · of {} reads",
+                c.good,
+                c.fair,
+                c.poor,
+                c.read()
+            );
+            if c.missing > 0 {
+                text.push_str(&format!(" · {} without one", c.missing));
+            }
+            Line::from(text)
+        })
+        .collect();
+    sections.push((
+        format!("{} · reads, not time", crate::radio::SAMPLES_BY_QUALITY),
+        lines,
+    ));
+
+    let mut sources = vec![
+        " RSRP RSRQ SINR RSSI · PCI · cell id · band · EARFCN · TM · CQI · MCS",
+        "     /api/device/signal, every radio read",
+        " NR figures · /api/device/signal, only when the firmware fills them",
+        " network type · ENDC · /api/monitoring/status",
+        "     ENDC says NR is offered, not that NR carries data",
+    ];
+    if app.tab == Tab::Bands {
+        sources.push(" allowed bands · network mode · /api/net/net-mode");
+        sources.push(" supported bands · /api/net/net-mode-list");
+    }
+    sources.push(" statistics · events · counts · this session or the loaded recording");
+    sections.push((
+        "FIELD SOURCES".to_string(),
+        sources
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, dim)))
+            .collect(),
+    ));
+
+    RadioDetails {
+        title: format!("RADIO DETAILS · {tab} · read only"),
+        sections,
+    }
+}
+
+/// The overlay covers the tab bar and the body and leaves the header and the
+/// status bar, so the router stays named while it is open.
+pub(crate) fn draw_radio_details(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let r = Rect {
+        x: area.x,
+        y: area.y + 1,
+        width: area.width,
+        height: area.height.saturating_sub(2),
+    };
+    if r.height == 0 || r.width == 0 {
+        return;
+    }
+    f.render_widget(Clear, r);
+    // The key reader keeps the overlay open at any size, so a screen too small
+    // for the panel still says what holds the keys and how to let them go.
+    if r.height < RADIO_DETAILS_MIN.1 || r.width < RADIO_DETAILS_MIN.0 {
+        let note = fit_form(
+            r.width as usize,
+            &[
+                "radio details need a larger screen · d or Esc closes".to_string(),
+                "too small · d or Esc closes".to_string(),
+                "d/Esc closes".to_string(),
+            ],
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(note, dim))).wrap(Wrap { trim: false }),
+            r,
+        );
+        app.radio_details_max.set(0);
+        return;
+    }
+    let details = radio_details(app, r.width.saturating_sub(2) as usize);
+    let block = panel(details.title.clone(), t);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let mut body = inner;
+    if app.tab == crate::app::Tab::Signal && app.snap.is_some() && inner.height >= 16 {
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(7), Constraint::Min(0)]).areas(inner);
+        speed_panel(f, top, app, true);
+        body = rest;
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (i, (head, rows)) in details.sections.into_iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(Span::styled(
+            head,
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        )));
+        lines.extend(rows);
+    }
+    let [text, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
+    // A row wider than the panel wraps instead of losing its end, and the
+    // scroll limit counts the wrapped rows the reader actually sees.
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total = para.line_count(text.width);
+    let max = u16::try_from(total.saturating_sub(text.height as usize)).unwrap_or(u16::MAX);
+    app.radio_details_max.set(max);
+    let off = app.radio_details_off.min(max);
+    f.render_widget(para.scroll((off, 0)), text);
+    let footer = fit_form(
+        foot.width as usize,
+        &[
+            " d or Esc closes · j k scroll · nothing here writes".to_string(),
+            " d/Esc closes · j k · read only".to_string(),
+            " d/Esc closes".to_string(),
+        ],
+    );
+    f.render_widget(Paragraph::new(Line::from(Span::styled(footer, dim))), foot);
+}
+
+/// The smallest area, in columns and rows, the overlay draws its panel in.
+const RADIO_DETAILS_MIN: (u16, u16) = (30, 6);
 
 // ----------------------------------------------------------------- traffic
 
@@ -7870,6 +8152,100 @@ mod tests {
             .find(|r| r.starts_with('┏'))
             .expect("a thick box");
         assert!(thick.contains("ALIGN VERDICT"), "{thick}");
+    }
+
+    /// The overlay carries what each radio tab leaves out, and the shared
+    /// sections in one order: statistics, events, quality counts, sources.
+    #[test]
+    fn the_radio_details_carry_what_each_tab_leaves_out() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        let own = [
+            (Tab::Align, vec!["CELLS SEEN"]),
+            (Tab::Signal, vec![]),
+            (
+                Tab::Bands,
+                vec!["PRESETS", "MASK", "WRITE LOG", "RSRP · newest reads"],
+            ),
+        ];
+        for (tab, heads) in own {
+            app.tab = tab;
+            let d = super::radio_details(&app, 116);
+            let names: Vec<&str> = d.sections.iter().map(|(h, _)| h.as_str()).collect();
+            for (i, head) in heads.iter().enumerate() {
+                assert!(names[i].starts_with(head), "{tab:?}: {names:?}");
+            }
+            let shared: Vec<&str> = names[heads.len()..]
+                .iter()
+                .map(|h| h.split(" · ").next().unwrap_or(h))
+                .collect();
+            assert_eq!(
+                shared,
+                [
+                    "RADIO STATISTICS",
+                    "RADIO EVENTS",
+                    crate::radio::SAMPLES_BY_QUALITY,
+                    "FIELD SOURCES"
+                ],
+                "{tab:?}"
+            );
+            assert!(d.title.contains("read only"), "{}", d.title);
+        }
+        app.tab = Tab::Signal;
+        app.radio_details = true;
+        let text = crate::ui::render_to_string(&app, 120, 40);
+        assert!(
+            text.contains("RADIO DETAILS · SIGNAL · read only"),
+            "{text}"
+        );
+        assert!(
+            text.contains("SPEED"),
+            "Signal carries the SPEED panel:\n{text}"
+        );
+        assert!(text.contains("d or Esc closes"), "{text}");
+        // The overlay leaves the header and the status bar in view.
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(!rows[0].contains("RADIO DETAILS"));
+        assert!(rows[1].contains("RADIO DETAILS"));
+        app.tab = Tab::Align;
+        let small = crate::ui::render_to_string(&app, 80, 24);
+        assert!(
+            small.contains("CELLS SEEN"),
+            "the cells 80x24 drops are here:\n{small}"
+        );
+    }
+
+    /// The overlay holds the keys at any size the app draws, so it is never
+    /// invisible: a screen too small for the panel names the way out, and a
+    /// narrow one wraps its rows instead of cutting their ends.
+    #[test]
+    fn the_radio_details_wrap_and_never_vanish() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        app.radio_details = true;
+        for tab in [Tab::Align, Tab::Signal, Tab::Bands] {
+            app.tab = tab;
+            for (w, h) in [(24u16, 24u16), (28, 24), (80, 7)] {
+                let text = crate::ui::render_to_string(&app, w, h);
+                assert!(
+                    text.contains("closes"),
+                    "{tab:?} at {w}x{h} says how to close:\n{text}"
+                );
+            }
+        }
+        app.tab = Tab::Bands;
+        app.radio_details_off = u16::MAX;
+        let text = crate::ui::render_to_string(&app, 40, 40);
+        assert!(
+            text.contains("/api/net/net-mode-list"),
+            "the last source is whole at 40 columns:\n{text}"
+        );
+        assert!(
+            text.contains("nothing here writes") || text.contains("read only"),
+            "the footer keeps its point:\n{text}"
+        );
+        let text = crate::ui::render_to_string(&app, 30, 40);
+        assert!(text.contains("d/Esc closes"), "{text}");
     }
 
     #[test]
