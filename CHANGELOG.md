@@ -158,6 +158,9 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   files from 0.12.0 load unchanged; the sweep CSV may now carry `band` and `earfcn` in columns 5
   and 6 and reads them when present. A synthetic recording in the 0.12 format
   (`fixtures/legacy-recording-v0.12.jsonl`) replays through all three radio tabs in the tests.
+- The redesigned Align, Signal and Bands tabs were manually tested by the maintainer on a real
+  Huawei router. Automated regression testing relies on synthetic fixtures and recordings.
+  Broader validation across router models and firmware versions remains limited.
 
 ## 0.12.0
 
