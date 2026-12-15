@@ -184,9 +184,9 @@ pub fn rows() -> Vec<HelpRow> {
             full: "apply the ticked merge; y confirms, n or Esc cancels",
         }),
         Key(KeyRow {
-            keys: "u",
-            short: "undo the apply",
-            full: "put the mask the last apply replaced back in the tick list",
+            keys: "u / y",
+            short: "undo, then y",
+            full: "restore the mask the last apply replaced; y writes it back, n or Esc keeps it unsent",
         }),
         Key(KeyRow {
             keys: "n / s / x",

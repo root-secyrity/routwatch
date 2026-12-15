@@ -352,7 +352,9 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                 rows: Vec::new(),
                 warning: None,
             });
+            let staged = app.undo_staged.as_ref();
             let title = match intent {
+                WriteIntent::ApplyBands { .. } if staged.is_some() => " restore bands? ",
                 WriteIntent::ApplyBands { .. } => " apply bands? ",
                 WriteIntent::SetDns { .. } => " set dns? ",
                 WriteIntent::ResetDns => " reset dns? ",
@@ -362,6 +364,35 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
             let mut body = vec![intent.label(), String::new()];
             for (key, value) in &p.rows {
                 body.push(format!("  {key:<12} {value}"));
+            }
+            // A revert names both masks and the difference, so the review shows
+            // what `y` would send rather than only the bands it adds up to.
+            if let (Some(payload), WriteIntent::ApplyBands { bands: back, .. }) = (staged, intent) {
+                let now_mask = app
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.net_mode.lte_band.clone())
+                    .map(|m| format!("0x{m}"))
+                    .unwrap_or_else(|| "not reported".into());
+                body.push(format!("  {:<12} {now_mask}", "mask now"));
+                body.push(format!("  {:<12} 0x{}", "mask back", payload.lte_band));
+                let now = crate::preflight::current_bands(app.snap.as_ref());
+                let mut change: Vec<String> = back
+                    .iter()
+                    .filter(|b| !now.contains(b))
+                    .map(|b| format!("+B{b}"))
+                    .collect();
+                change.extend(
+                    now.iter()
+                        .filter(|b| !back.contains(b))
+                        .map(|b| format!("-B{b}")),
+                );
+                let change = if change.is_empty() {
+                    "none: the device already carries this mask".to_string()
+                } else {
+                    change.join(" ")
+                };
+                body.push(format!("  {:<12} {change}", "change"));
             }
             if let Some(warning) = &p.warning {
                 body.push(String::new());
@@ -2348,6 +2379,47 @@ mod tests {
         assert!(text.contains("offline"), "link-drop warning missing");
         app.cancel_confirm();
         assert!(matches!(app.write, crate::write::WriteState::Idle));
+    }
+
+    /// The revert review shows both masks and the difference between them, so
+    /// `y` answers a write the screen has fully described.
+    #[test]
+    fn the_undo_review_names_both_masks() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        let payload = crate::router::bands::BandPayload {
+            network_mode: "03".into(),
+            network_band: "5".into(),
+            lte_band: "5".into(),
+            network_option: None,
+        };
+        let intent = crate::write::WriteIntent::ApplyBands {
+            mode: "03".into(),
+            bands: vec![1, 3],
+            mask: "5".into(),
+            option: None,
+        };
+        app.stage_undo_write(payload, intent);
+        let text = render_to_string(&app, 100, 30);
+        assert!(
+            text.contains("restore bands?"),
+            "review title missing\n{text}"
+        );
+        assert!(
+            text.contains("mask now     0x88080095"),
+            "current mask missing\n{text}"
+        );
+        assert!(
+            text.contains("mask back    0x5"),
+            "restored mask missing\n{text}"
+        );
+        let change = text
+            .lines()
+            .find(|l| l.contains("change "))
+            .unwrap_or_else(|| panic!("change row missing\n{text}"));
+        assert!(change.contains("-B5") && change.contains("-B8"), "{change}");
+        assert!(!change.contains("+B"), "nothing is added back: {change}");
+        assert!(text.contains("y confirm"), "the review asks for y\n{text}");
     }
 
     #[test]

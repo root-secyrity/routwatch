@@ -441,7 +441,8 @@ fn the_observed_cadence_is_measured_end_to_end() {
     cfg.app.refresh_ms = 1_000;
     eprintln!("budget: {SAMPLES} collects at a 1000 ms interval");
 
-    let (tx, rx) = worker::spawn(cfg.clone(), pass);
+    // A read-only probe: the worker refuses any write it is handed.
+    let (tx, rx) = worker::spawn(cfg.clone(), pass, false);
     let mut arrivals: Vec<(Instant, u128)> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(120);
     while arrivals.len() < SAMPLES && Instant::now() < deadline {
@@ -506,7 +507,8 @@ fn a_ten_minute_quota_at_the_new_cadence_is_clean() {
         secs / 3 * FAST_TIER.len() as u64
     );
 
-    let (tx, rx) = worker::spawn(cfg.clone(), pass);
+    // A read-only probe: the worker refuses any write it is handed.
+    let (tx, rx) = worker::spawn(cfg.clone(), pass, false);
     let deadline = Instant::now() + Duration::from_secs(secs + 30);
     let mut snapshots = 0usize;
     let mut errors: Vec<String> = Vec::new();

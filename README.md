@@ -157,8 +157,9 @@ question.
   touch and warns that a deleted message cannot be recovered; `y` sends, `n` or
   `Esc` cancels without a POST.
 - The TUI itself starts read-only: `routwatch --allow-write` is what opens the write
-  keys (Bands `a`, Device `b`, `W renew` and `f`/`F` Wi-Fi, SMS `d` and `m`). Without it those
-  keys answer `writes are off: start with --allow-write` and send nothing.
+  keys (Bands `a` and `u`, DNS apply and reset, Device `b`, `W renew` and `f`/`F` Wi-Fi, SMS `d`
+  and `m`). Without it those keys answer `writes are off: start with --allow-write` and send
+  nothing, and the router thread refuses any write command on its own as well.
 
 What a write costs on the link, and what was measured on a real device, are in
 [`docs/bands.md`](docs/bands.md) and [`docs/limits.md`](docs/limits.md).

@@ -54,7 +54,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 | `h` | Align | strip scale: the window's own two reads, or the whole SINR range |
 | `space` | Bands | tick a band (in the event feed, the same key pauses) |
 | `a` then `y` | Bands | apply the ticked merge · `y` confirms, `n` or `Esc` cancels |
-| `u` | Bands | put the mask the last apply replaced back in the tick list (says so when there is nothing to undo) |
+| `u` then `y` | Bands | put the mask the last apply replaced back in the tick list and open a review of the revert; `y` writes it back, `n` or `Esc` sends nothing and keeps the undo point (says so when there is nothing to undo) |
 | `n` `s` `x` | Bands | next merge preset · save the ticked merge · delete it |
 | `m` `o` | Bands | network mode · NR option |
 | `j` `k` | SMS | move the cursor over the inbox rows; it wraps at both ends |
@@ -90,11 +90,13 @@ state (`● live`, `● recovering #3 8s`, `● disconnected`), `paused`, the ag
 the last sample (`stale 45s`) and, while a scan runs, the endpoint being read
 (`✓ plmn 3/10`); on a narrow terminal the state is the last thing dropped.
 
-The write keys (`a` on Bands, `d` on Traffic/DNS, `b`, `Shift+W`, `f` and `Shift+F` on
-Device, `d` and `m` on SMS) are the only ones that change the router; `b` on Traffic only moves
-the local budget baseline, which is why it asks for a `y` but dials nothing. All of
-them stay off unless the TUI is started with `--allow-write`; without it the key
-answers `writes are off: start with --allow-write` and sends nothing. The three
+The write keys (`a` and `u` on Bands, `d`, `z`, `Shift+d`, `Enter` and `a` on Traffic/DNS,
+`b`, `Shift+W`, `f` and `Shift+F` on Device, `d` and `m` on SMS) are the only ones that change
+the router; `b` on Traffic only moves the local budget baseline, which is why it asks for a `y`
+but dials nothing. All of them stay off unless the TUI is started with `--allow-write`;
+without it the key answers `writes are off: start with --allow-write` and sends nothing. The
+router thread holds the same rule on its own, so a write command that reaches it from a
+session without the flag is refused there too. The three
 rules that guard them are in the README's Safety list; what can go wrong during a
 write is in [limits.md](limits.md).
 
