@@ -78,6 +78,14 @@ back, and the Align verdict waits for evidence**
   window of 30 s, 2, 5 and 15 minutes and one hour once the history covers it, the current value,
   minimum, maximum, P10, median and P90, the read count against the reads the refresh promises,
   and the missed reads. They are computed at most once per new read, never per frame.
+- **Radio events**: one list, held in memory for the session or the loaded recording, records each
+  edge once: a cell, carrier or band change, a missed-read gap (stamped when the reads resume), a
+  read with a value outside the accept range, and a confirmed Align direction. Replaying the same
+  recording gives the same list. An ENDC flag that flips on its own is not an event. A cell
+  change here is a new carrier or PCI; the Network correlation keeps marking a change of the
+  reported cell id, so a handover can show on one timeline and not the other.
+- **One quality scale**: the good, fair and poor cuts of RSRP, RSRQ, SINR and RSSI live in one
+  module that the theme paints and the advisor and antenna class read; no colour changes.
 
 ### Compatibility
 

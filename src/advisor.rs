@@ -431,8 +431,8 @@ pub fn advise(input: &Input) -> Advice {
 /// Where a gauge stops saying "fair": the cut the signal bars are labelled
 /// with, declared once so a bar that reads "poor" and a class that reads
 /// "limited" cannot disagree on the same number.
-pub const RSRP_FAIR_DBM: f32 = -100.0;
-pub const SINR_FAIR_DB: f32 = 10.0;
+pub const RSRP_FAIR_DBM: f32 = crate::radio::RSRP_FAIR_DBM;
+pub const SINR_FAIR_DB: f32 = crate::radio::SINR_FAIR_DB;
 
 /// How far today's best SINR must sit below the baseline to be called drift.
 /// The measured daily spread of one cell's best SINR over 80.55 h was 3 dB, so

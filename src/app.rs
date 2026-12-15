@@ -22,6 +22,8 @@ pub const HISTORY: usize = 480;
 /// The time window every plot on the dashboard draws, in seconds. One window
 /// for the whole screen: the cell granularity adapts, the window never does.
 pub const WINDOW_SECS: u64 = 240;
+/// The confirmed Align edges a session keeps; older ones fall off the front.
+const ALIGN_EVENTS: usize = 64;
 
 /// The Bands write log keeps this many settled operations in memory. It is a
 /// session record, not a file: nothing is written to disk and a restart forgets
@@ -623,6 +625,11 @@ pub struct App {
     /// Bumped on every change to `align_samples` or `align_cell_gap`; the key
     /// the align view is cached under.
     align_seq: u64,
+    /// The direction the Align engine read at the last sample, and the
+    /// confirmed edges it crossed this session: the Align half of the radio
+    /// events, since the ring cannot replay the engine's windows cheaply.
+    align_dir: Direction,
+    align_events: VecDeque<crate::radio::RadioEvent>,
     /// The serving cell moved and no read with a SINR has arrived from the new
     /// one yet. The old cell's verdict must not stand under the new cell's
     /// name, so the view says the cell changed and holds no direction or peak.
@@ -865,6 +872,8 @@ impl App {
             align_samples: VecDeque::new(),
             align_cache: std::cell::RefCell::new(AlignCache::default()),
             align_seq: 0,
+            align_dir: Direction::NotComparable,
+            align_events: VecDeque::new(),
             align_cell_gap: false,
             stamps: crate::worker::TierStamp::default(),
             needs_draw: true,
@@ -1038,6 +1047,7 @@ impl App {
                     }
                     self.align_cell_gap = false;
                     self.align_seq += 1;
+                    self.note_align_edge(observed.unwrap_or_else(|| self.net.now()));
                 }
                 None => {
                     let read = align_sample(&snap.signal, at_ms, 0.0);
@@ -1048,6 +1058,7 @@ impl App {
                     if gap != self.align_cell_gap {
                         self.align_cell_gap = gap;
                         self.align_seq += 1;
+                        self.note_align_edge(observed.unwrap_or_else(|| self.net.now()));
                     }
                 }
             }
@@ -1800,6 +1811,9 @@ impl App {
         }
         self.align_cell_gap = false;
         self.align_seq += 1;
+        // A synthetic session, not this one: none of its edges were seen.
+        self.align_events.clear();
+        self.align_dir = Direction::NotComparable;
     }
 
     /// Replace the radio ring with RSRP reads `step_ms` apart and pin the
@@ -1883,6 +1897,54 @@ impl App {
         }
         self.align_cell_gap = false;
         self.align_seq += 1;
+        // A file of rows is a designed sweep, not this session: none of its
+        // edges were seen happen.
+        self.align_events.clear();
+        self.align_dir = Direction::NotComparable;
+    }
+
+    /// Records an edge into a confirmed Align direction, stamped `at` on the
+    /// ring's clock: the time the radio ring gives the same read, so the
+    /// merged event list sorts in one unit. Called once per change to the
+    /// align samples, so the view it builds is the one the next frame reuses.
+    fn note_align_edge(&mut self, at: u64) {
+        // A new cell with no read yet hides the verdict; the cell change is
+        // already its own event, and the direction from before it is kept so
+        // the same move is not reported twice when reads resume.
+        if self.align_cell_gap {
+            return;
+        }
+        let view = self.align_view();
+        let kind = match view.direction {
+            Direction::Rising => Some(crate::radio::RadioEventKind::AlignImproving),
+            Direction::Falling => Some(crate::radio::RadioEventKind::AlignDegrading),
+            _ => None,
+        };
+        if view.direction != self.align_dir {
+            if let Some(kind) = kind {
+                if self.align_events.len() >= ALIGN_EVENTS {
+                    self.align_events.pop_front();
+                }
+                self.align_events
+                    .push_back(crate::radio::RadioEvent::at(at, kind));
+            }
+        }
+        self.align_dir = view.direction;
+    }
+
+    /// The radio events of this session or of the loaded recording, oldest
+    /// first: the ring's identity, gap and validity edges and the Align
+    /// engine's confirmed directions, in one list. Held in memory only.
+    pub fn radio_events(&self) -> Vec<crate::radio::RadioEvent> {
+        let d = self.net.radio.diagnostics(self.radio_cadence_ms());
+        let mut all: Vec<_> = d
+            .events
+            .iter()
+            .cloned()
+            .chain(self.align_events.iter().cloned())
+            .collect();
+        all.sort_by_key(|e| e.at_ms);
+        all
     }
 
     /// Builds and reuses of the align view since boot, in that order: the two
@@ -2944,6 +3006,105 @@ mod tests {
     }
 
     #[test]
+    fn an_align_edge_is_one_radio_event() {
+        let play = || {
+            let mut app = App::new(
+                Theme::get("terminal"),
+                GraphStyle::Braille,
+                View::Full,
+                100,
+                1000,
+            );
+            let sinr = |k: u64| match k {
+                0..20 => 5.0,
+                20..60 => 15.0,
+                _ => 2.0,
+            };
+            for k in 0..100u64 {
+                app.net.replay_frame(2_000_000 + k, None);
+                let mut s = fixture_snap();
+                s.signal.sinr_db = Some(sinr(k));
+                app.on_snapshot(s, 0);
+            }
+            app.radio_events()
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        crate::radio::RadioEventKind::AlignImproving
+                            | crate::radio::RadioEventKind::AlignDegrading
+                    )
+                })
+                .map(|e| e.kind)
+                .collect::<Vec<_>>()
+        };
+        let first = play();
+        assert_eq!(
+            first,
+            vec![
+                crate::radio::RadioEventKind::AlignImproving,
+                crate::radio::RadioEventKind::AlignDegrading
+            ]
+        );
+        assert_eq!(play(), first, "the same recording is the same events");
+    }
+
+    #[test]
+    fn a_live_align_edge_carries_the_ring_clock() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            1000,
+        );
+        for k in 0..60u64 {
+            // The session clock runs one second per read, as a live poll's
+            // would, while the ring stamps each read on the wall clock.
+            app.started = Instant::now()
+                .checked_sub(std::time::Duration::from_secs(k))
+                .expect("the machine has been up for a minute");
+            app.stamps.set(crate::worker::Tier::Radio, Instant::now());
+            let mut s = fixture_snap();
+            s.signal.sinr_db = Some(if k < 20 { 5.0 } else { 15.0 });
+            app.on_snapshot(s, 0);
+        }
+        let events = app.radio_events();
+        let edge = events
+            .iter()
+            .find(|e| e.kind == crate::radio::RadioEventKind::AlignImproving)
+            .expect("the rise is an edge");
+        let oldest = app.net.radio.samples().next().expect("a ring read").at_ms;
+        assert!(
+            edge.at_ms >= oldest && edge.at_ms <= app.net.now(),
+            "the edge at {} sits outside the ring's clock {oldest}..{}",
+            edge.at_ms,
+            app.net.now()
+        );
+    }
+
+    #[test]
+    fn a_demo_session_drops_the_edges_of_the_one_before() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            1000,
+        );
+        for k in 0..60u64 {
+            app.net.replay_frame(2_000_000 + k, None);
+            let mut s = fixture_snap();
+            s.signal.sinr_db = Some(if k < 20 { 5.0 } else { 15.0 });
+            app.on_snapshot(s, 0);
+        }
+        assert!(!app.align_events.is_empty(), "the replay had an edge");
+        app.demo_history(120);
+        assert!(app.align_events.is_empty());
+        assert_eq!(app.align_dir, Direction::NotComparable);
+    }
+
+    #[test]
     fn a_new_cell_without_a_reading_hides_the_old_verdict() {
         let mut app = App::new(
             Theme::get("terminal"),
@@ -3733,16 +3894,18 @@ mod tests {
             let view = app.align_view();
             assert_eq!(view.average, first.average, "a redraw changed the view");
         }
+        // The read itself builds the view (it checks for a confirmed edge),
+        // so every frame after it, the first included, is a reuse.
         assert_eq!(
             app.align_counters(),
-            (1, 100),
-            "one build, a hundred reuses"
+            (1, 101),
+            "one build, every frame a reuse"
         );
 
         app.stamps.set(Tier::Radio, Instant::now());
         app.on_snapshot(fixture_snap(), 0);
         let _ = app.align_view();
-        assert_eq!(app.align_counters(), (2, 100), "a new read is a new view");
+        assert_eq!(app.align_counters(), (2, 102), "a new read is a new view");
     }
 
     #[test]

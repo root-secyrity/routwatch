@@ -108,8 +108,10 @@ why each one is stated instead of hidden.
      speed-test context, and a sweep CSV refuses it with its line number; the snapshot
      and the signal log still show what the firmware sent.
   4. *Classification bounds*, the good, fair and poor cuts of the gauges: RSRP -80 and
-     -100 dBm, RSRQ -10 and -15 dB, SINR 20 and 10 dB. These are display bands, not
-     limits, and say nothing about whether a value is valid.
+     -100 dBm, RSRQ -10 and -15 dB, SINR 20 and 10 dB, RSSI -75 and -95 dBm. These are
+     display bands, not limits, and say nothing about whether a value is valid. They
+     live in one place (`src/radio.rs`), which the theme paints and the advisor and
+     the antenna class read.
 - **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their

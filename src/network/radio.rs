@@ -191,6 +191,12 @@ pub struct RadioRing {
     /// sample must not add one.
     #[cfg(test)]
     pub stats_builds: std::cell::Cell<u64>,
+    /// How many times the events and counts were computed, held by the same
+    /// rule as `stats_builds`.
+    #[cfg(test)]
+    pub diagnostics_builds: std::cell::Cell<u64>,
+    diagnostics:
+        std::cell::RefCell<Option<(StatsStamp, std::rc::Rc<crate::radio::RadioDiagnostics>)>>,
 }
 
 type StatsStamp = (u64, u64, usize, Option<u64>);
@@ -204,6 +210,9 @@ impl RadioRing {
             stats: std::cell::RefCell::new(None),
             #[cfg(test)]
             stats_builds: std::cell::Cell::new(0),
+            #[cfg(test)]
+            diagnostics_builds: std::cell::Cell::new(0),
+            diagnostics: std::cell::RefCell::new(None),
         }
     }
 
@@ -251,6 +260,31 @@ impl RadioRing {
         self.stats_builds.set(self.stats_builds.get() + 1);
         *self.stats.borrow_mut() = Some((stamp, stats.clone()));
         stats
+    }
+
+    /// The events and counts of the ring, cached on the same stamp as the
+    /// statistics: a frame without a new sample reuses them.
+    pub fn diagnostics(&self, cadence_ms: u64) -> std::rc::Rc<crate::radio::RadioDiagnostics> {
+        let stamp = (
+            self.generation,
+            cadence_ms,
+            self.samples.len(),
+            self.samples.back().map(|s| s.at_ms),
+        );
+        if let Some((have, d)) = self.diagnostics.borrow().as_ref() {
+            if *have == stamp {
+                return d.clone();
+            }
+        }
+        let d = std::rc::Rc::new(crate::radio::RadioDiagnostics::build(
+            self.samples.iter(),
+            cadence_ms,
+        ));
+        #[cfg(test)]
+        self.diagnostics_builds
+            .set(self.diagnostics_builds.get() + 1);
+        *self.diagnostics.borrow_mut() = Some((stamp, d.clone()));
+        d
     }
 }
 
@@ -574,6 +608,12 @@ pub const RUN_GAP_MS: u64 = 5_000;
 /// span with the unix milliseconds of its run's start, because a span counts
 /// from that start. A radio change is emitted only when both sides carry the
 /// field. The result is ordered by time.
+///
+/// A cell change here is a change of the reported cell identity (the cell id
+/// string), the marker the Network correlation lines up with its own samples.
+/// The radio tabs key a cell by its carrier and PCI (`crate::radio::radio_events`
+/// over `crate::cells::key_from_sample`), so a handover that keeps the cell id
+/// and a PCI change on one carrier can show on one timeline and not the other.
 pub fn correlation_events(
     samples: &[NetworkSample],
     radio: &RadioRing,
