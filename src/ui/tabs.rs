@@ -6348,10 +6348,6 @@ mod tests {
         app
     }
 
-    /// The ALIGN header names one cell. A snapshot that moves to another
-    /// carrier with no SINR pushes no align sample, so the sample ring keeps
-    /// the cell the reads came from while the header's band and ARFCN come
-    /// from the new snapshot: the title must not pair the two.
     #[test]
     fn the_align_header_never_pairs_a_new_carrier_with_an_old_pci() {
         let mut app = fixture_app();
