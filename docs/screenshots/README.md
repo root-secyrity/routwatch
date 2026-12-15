@@ -19,7 +19,7 @@ PNG is stripped of its metadata chunks.
 | File | Tab | Rendered at |
 |---|---|---|
 | [`01-dashboard.png`](01-dashboard.png) | Dashboard (1): signal, traffic, clients, events | 120x34 |
-| [`02-bands.png`](02-bands.png) | Bands (2): the tick grid, the serving link, the write log | 120x34 |
+| [`02-bands.png`](02-bands.png) | Bands (2): the serving carrier, the band matrix, the configuration and the write safety | 120x34 |
 | [`more/03-traffic.png`](more/03-traffic.png) | Traffic (3) | 120x34 |
 | [`more/04-network.png`](more/04-network.png) | Network (4), Overview page: CELL, LINK, the last recorded speed test, host connectivity | 120x33 |
 | [`more/04-network-latency.png`](more/04-network-latency.png) | Network, Latency page drawn as a Kitty RGBA image (`app.kitty_latency = true`) | 120x40 |

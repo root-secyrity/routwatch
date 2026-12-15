@@ -2354,36 +2354,34 @@ mod tests {
         app.select_tab(Tab::Bands);
         app.bands_supported = vec![1, 3, 5, 8, 20, 28, 32, 34, 39, 41];
         app.bands_selected = vec![1, 20];
-        let text = render_to_string(&app, 100, 24);
-        // Structural filter, never a word search: a grid row is the only line
-        // that opens with one of the four padded class labels. A `warn` line
-        // mentions "high" too and must never enter this check.
-        const LEAD: usize = 5;
-        const CELL: usize = 5;
-        let grid: Vec<String> = text
-            .lines()
-            .filter(|l| {
-                let chars: Vec<char> = l.chars().collect();
-                if chars.len() <= LEAD {
-                    return false;
-                }
-                let cls: String = chars[..LEAD].iter().collect();
-                ["low  ", "mid  ", "high ", "other"].contains(&cls.as_str())
-            })
-            .map(|l| l.to_string())
+        let text = render_to_string(&app, 120, 40);
+        let label_w = crate::ui::tabs::BANDS_LABEL_W;
+        let row = |label: &str| -> Vec<char> {
+            text.lines()
+                .find(|l| l.starts_with(&format!("│ {label:<label_w$} ")))
+                .unwrap_or_else(|| panic!("no {label} row\n{text}"))
+                .chars()
+                .collect()
+        };
+        let band = row("band");
+        // A band token starts at its bracket, or at its B when unbracketed.
+        let starts: Vec<usize> = (1..band.len())
+            .filter(|i| band[*i] == '[' || (band[*i] == 'B' && band[*i - 1] == ' '))
             .collect();
-        assert!(grid.len() >= 3, "three classes, three rows\n{text}");
-        for line in &grid {
-            let chars: Vec<char> = line.chars().collect();
-            for (i, ch) in chars.iter().enumerate() {
-                let starts_cell = *ch == '[' || (*ch == 'B' && i > 0 && chars[i - 1] != '[');
-                if starts_cell {
-                    assert!(
-                        i >= LEAD && (i - LEAD).is_multiple_of(CELL),
-                        "band token at char {i} is off the {CELL}-column grid: {line}"
-                    );
-                }
-            }
+        assert_eq!(starts.len(), 10, "one column per band: {band:?}");
+        // Every mark of every source row sits under the start of its band.
+        for label in ["supported", "allowed", "draft", "seen", "serving"] {
+            let marks: Vec<usize> = row(label)
+                .iter()
+                .enumerate()
+                .skip(label_w + 2)
+                .filter(|(_, c)| !matches!(**c, ' ' | '│' | 'C'))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(
+                marks, starts,
+                "the {label} row is off the band grid\n{text}"
+            );
         }
     }
 
@@ -3502,14 +3500,16 @@ mod tests {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
         let text = render_to_string(&app, 120, 30);
+        assert!(
+            text.contains("= device · nothing to apply"),
+            "the proposal must spell the merge and its diff\n{text}"
+        );
+        app.radio_details = true;
+        let text = render_to_string(&app, 120, 30);
         assert!(text.contains("PRESETS"), "preset region missing\n{text}");
         assert!(text.contains("B1+B3"), "ready-made merge missing\n{text}");
         assert!(
-            text.contains("= device · nothing to apply"),
-            "the ticked row must spell the merge and its diff\n{text}"
-        );
-        assert!(
-            text.contains("s save"),
+            text.contains("s saves the tick set"),
             "the save key must be discoverable\n{text}"
         );
 
@@ -3621,6 +3621,7 @@ mod tests {
     fn bands_presets_are_numbered_and_keep_the_missing_mark() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.band_presets = vec![
             crate::config::BandPreset::new(&[1, 3]),
             crate::config::BandPreset::new(&[1, 3, 66]),
@@ -3805,31 +3806,40 @@ mod tests {
             verdict: "verified".into(),
             at: std::time::Instant::now(),
         });
-        // 60x20: body 17 rows.
+        // 60x20: the monitor zone goes whole and the write safety keeps the
+        // chain, the outage and the keys row, which names the undo target.
         let tiny = render_to_string(&app, 60, 20);
         for gone in [
-            "link  ",
+            "link ",
             "secondary DL carrier",
             "no NR band reported",
-            "back to 0x",
-            "last  ",
+            "last ",
         ] {
             assert!(
                 !tiny.contains(gone),
                 "{gone:?} must not crowd 60x20\n{tiny}"
             );
         }
-        // 80x24: body 21 rows, so `link` (20) shows and `ca` (22) does not.
+        for kept in ["VERIFIED", "10-30 s offline", "[a] apply", "undo to 0x5"] {
+            assert!(tiny.contains(kept), "{kept:?} lost at 60x20\n{tiny}");
+        }
+        // 80x24: the monitor is back, the keys row still names the undo
+        // target and the last write is the row the short safety gives up.
         let mid = render_to_string(&app, 80, 24);
         assert!(mid.contains("link"), "link shows at 80x24\n{mid}");
+        assert!(mid.contains("secondary DL carrier"), "{mid}");
+        assert!(mid.contains("no NR band reported"), "{mid}");
+        assert!(mid.contains("undo to 0x5"), "{mid}");
         assert!(
-            !mid.contains("secondary DL carrier"),
-            "ca needs 22 body rows\n{mid}"
+            mid.contains("[d] write log"),
+            "the log is one key away\n{mid}"
         );
-        assert!(
-            !mid.contains("no NR band reported"),
-            "nr needs 24 body rows\n{mid}"
-        );
+        assert!(!mid.contains("last "), "{mid}");
+        // 120x40: every row of the write safety fits.
+        let wide = render_to_string(&app, 120, 40);
+        for kept in ["back to 0x", "last "] {
+            assert!(wide.contains(kept), "{kept:?} lost at 120x40\n{wide}");
+        }
     }
 
     #[test]
@@ -4818,14 +4828,19 @@ mod tests {
         app.select_tab(Tab::Bands);
         for (w, h) in [(120, 38), (200, 50), (130, 30)] {
             let text = render_to_string(&app, w, h);
-            for needle in [
-                "1 SERVING CELL",
-                "2 BAND MATRIX",
-                "3 MASK BITS",
-                "4 APPLY",
-                "5 PRESETS",
-                "6 WRITE LOG",
-            ] {
+            let mut needles = vec![
+                "SERVING CELL",
+                "NR · CARRIER AGGREGATION",
+                "BAND MATRIX",
+                "CONTROL · everything below writes",
+                "CURRENT CONFIGURATION",
+                "PROPOSED CONFIGURATION",
+                "WRITE SAFETY",
+            ];
+            if h >= 38 {
+                needles.push("BAND HISTORY");
+            }
+            for needle in needles {
                 assert!(
                     text.contains(needle),
                     "{needle:?} missing at {w}x{h}\n{text}"
@@ -4841,14 +4856,28 @@ mod tests {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
         let text = render_to_string(&app, 80, 24);
-        for needle in ["1 SERVING CELL", "2 BAND MATRIX", "4 APPLY", "6 WRITE LOG"] {
-            assert!(text.contains(needle), "{needle:?} missing at 80x24\n{text}");
-        }
-        // The stacked tier draws plain blocks: a border would eat two of four rows.
+        let row = |needle: &str| {
+            text.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle:?} missing at 80x24\n{text}"))
+        };
+        // One column of zones, the monitor first and the write safety last;
+        // the two pairs share a row.
         assert!(
-            !text.contains("┌ 1 SERVING CELL"),
-            "the stacked tier must not spend rows on borders\n{text}"
+            text.contains("┌ SERVING CELL"),
+            "the monitor is framed\n{text}"
         );
+        assert_eq!(row("SERVING CELL"), row("NR · CA"));
+        assert_eq!(row("CURRENT CONFIGURATION"), row("PROPOSED CONFIGURATION"));
+        let order = [
+            row("SERVING CELL"),
+            row("BAND MATRIX"),
+            row("CONTROL"),
+            row("CURRENT CONFIGURATION"),
+            row("WRITE SAFETY"),
+        ];
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}\n{text}");
+        assert!(text.lines().last().unwrap_or_default().contains("q quit"));
     }
 
     #[test]
@@ -5059,6 +5088,7 @@ mod tests {
         // for their own meaning.
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.bands_supported = (1..=64).collect();
         app.bands_selected = vec![1, 3, 20];
         let bands = render_to_string(&app, 140, 40);
@@ -5111,6 +5141,7 @@ mod tests {
     fn bands_mask_draws_all_sixty_four_bits() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.bands_supported = (1..=64).collect();
         app.bands_selected = vec![1, 2, 3];
         let wide = render_to_string(&app, 120, 38);
@@ -5146,12 +5177,18 @@ mod tests {
             "a ticked band the device lacks is marked\n{text}"
         );
         assert!(
-            text.contains("▒"),
-            "an advertised band is not blank\n{text}"
-        );
-        assert!(
             !text.contains("B5!"),
             "an advertised band is never marked missing\n{text}"
+        );
+        app.radio_details = true;
+        let details = render_to_string(&app, 120, 38);
+        assert!(
+            details.contains("▒"),
+            "an advertised band is not blank in the mask\n{details}"
+        );
+        assert!(
+            !details.contains("B5!"),
+            "an advertised band is never marked missing\n{details}"
         );
     }
 
@@ -5174,12 +5211,24 @@ mod tests {
     fn bands_write_log_keeps_the_newest_and_caps_its_ring() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         for i in 0..40 {
             app.note_band_op(format!("op {i}"), "ok".into(), true);
         }
         assert_eq!(app.band_log.len(), crate::app::BAND_LOG_CAP);
         assert_eq!(app.band_log.front().map(|e| e.what.as_str()), Some("op 39"));
-        let text = render_to_string(&app, 120, 38);
+        let text = render_to_string(&app, 120, 90);
+        let rows = text.lines().filter(|l| l.contains(" · ok")).count();
+        assert_eq!(
+            rows,
+            crate::app::BAND_LOG_CAP,
+            "one row per kept write\n{text}"
+        );
+        assert!(text.contains("op 39 · ok"), "the newest is kept\n{text}");
+        assert!(
+            !text.contains("op 7 · ok"),
+            "the oldest left the ring\n{text}"
+        );
         assert!(
             text.contains("session only · not persisted"),
             "the log lies about itself\n{text}"
@@ -5193,6 +5242,7 @@ mod tests {
     fn the_newest_write_row_wraps_and_keeps_the_footer() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.note_band_op(
             "lock B1+B3+B7".into(),
             "refused by the router: error 100006 while the session was still \
@@ -5227,6 +5277,7 @@ mod tests {
     fn an_older_write_row_keeps_one_row() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.note_band_op(
             "lock B20".into(),
             "older verdict: this sentence is far wider than the write log will \
@@ -5249,94 +5300,78 @@ mod tests {
         );
     }
 
-    /// The log's border closes in the body's last column.
+    /// The log lives in the radio details, whose panel spans the screen:
+    /// its rows run between the two walls of that panel.
     #[test]
     fn the_write_log_spans_the_body_width() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         let text = render_to_string(&app, 160, 44);
-        let top = text
+        let head = text
             .lines()
-            .find(|l| l.starts_with("┌ 6 WRITE LOG"))
+            .find(|l| l.contains("WRITE LOG · this session"))
             .expect("the write log is drawn");
-        // A row is padded to the terminal width whatever the panel does, so the
-        // claim is read from the corner: the log closes in the last column and
-        // no other panel shares its row.
-        let corners: Vec<usize> = top
-            .chars()
-            .enumerate()
-            .filter(|(_, c)| *c == '┐')
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(
-            corners,
-            vec![159],
-            "the write log takes the body width: {top}"
-        );
-    }
-
-    /// The footer is the log's last row at any width: a log that cannot say it
-    /// is memory only has no business showing rows.
-    #[test]
-    fn the_write_log_keeps_its_footer_at_full_width() {
-        let mut app = fixture_app();
-        app.select_tab(Tab::Bands);
-        for i in 0..40 {
-            app.note_band_op(format!("lock B{i}"), "accepted".into(), true);
-        }
-        let text = render_to_string(&app, 160, 44);
-        let lines: Vec<&str> = text.lines().collect();
-        let top = lines
-            .iter()
-            .position(|l| l.starts_with("┌ 6 WRITE LOG"))
-            .expect("the write log is drawn");
-        let bottom = lines
-            .iter()
-            .skip(top)
-            .position(|l| l.starts_with('└'))
-            .expect("the log panel is closed")
-            + top;
-        assert!(
-            lines[bottom - 1].contains("session only · not persisted"),
-            "the footer is the log's last row\n{text}"
-        );
-        // The footer row belongs to a body wide panel, so the only walls on it
-        // are the panel's own: a column border inside the body would add more.
-        let walls: Vec<usize> = lines[bottom - 1]
+        let walls: Vec<usize> = head
             .chars()
             .enumerate()
             .filter(|(_, c)| *c == '│')
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(
-            walls,
-            vec![0, 159],
-            "the footer row runs the body width: {}",
-            lines[bottom - 1]
-        );
+        assert_eq!(walls, vec![0, 159], "the log runs the screen width: {head}");
     }
 
-    /// The row threshold is a promise the docs state, so both sides of it are
-    /// read: one row shorter and the log stays inside the left column.
+    /// The footer follows the last kept write directly: a log that cannot
+    /// say it is memory only has no business showing rows.
     #[test]
-    fn the_bands_log_leaves_the_column_only_at_its_row_threshold() {
+    fn the_write_log_keeps_its_footer_at_full_width() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
-        for (height, expected) in [(32u16, 159usize), (31, 53)] {
-            let text = render_to_string(&app, 160, height);
-            let top = text
-                .lines()
-                .find(|l| l.starts_with("┌ 6 WRITE LOG"))
-                .expect("the write log is drawn at both heights");
-            let corner = top
-                .chars()
-                .position(|c| c == '┐')
-                .expect("the log panel closes");
-            assert_eq!(
-                corner, expected,
-                "at {height} rows the log closes in column {expected}: {top}"
-            );
+        app.radio_details = true;
+        for i in 0..40 {
+            app.note_band_op(format!("lock B{i}"), "accepted".into(), true);
         }
+        let text = render_to_string(&app, 160, 90);
+        let lines: Vec<&str> = text.lines().collect();
+        let last = lines
+            .iter()
+            .rposition(|l| l.contains(" · accepted"))
+            .expect("the write log is drawn");
+        assert!(
+            lines[last + 1].contains("session only · not persisted"),
+            "the footer is the log's last row\n{text}"
+        );
+        let walls: Vec<usize> = lines[last + 1]
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '│')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(walls, vec![0, 159], "the footer row runs the width");
+    }
+
+    /// A log longer than the screen is reached by scrolling the radio
+    /// details, never cut: its footer comes into view at the end.
+    #[test]
+    fn the_write_log_is_reached_by_scrolling_the_overlay() {
+        let mut app = fixture_app();
+        app.select_tab(Tab::Bands);
+        app.radio_details = true;
+        for i in 0..40 {
+            app.note_band_op(format!("lock B{i}"), "accepted".into(), true);
+        }
+        let top = render_to_string(&app, 160, 32);
+        assert!(
+            !top.contains("session only · not persisted"),
+            "the footer sits below the first screen\n{top}"
+        );
+        assert!(app.radio_details_max.get() > 0, "the overlay can scroll");
+        app.radio_details_off = app.radio_details_max.get();
+        let end = render_to_string(&app, 160, 32);
+        assert!(
+            end.contains("session only · not persisted"),
+            "scrolling reaches the footer\n{end}"
+        );
     }
 
     /// A verdict wider than the left column reads on one row at body width.
@@ -5344,6 +5379,7 @@ mod tests {
     fn a_wide_write_log_reads_a_verdict_on_one_row() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.note_band_op(
             "lock B1+B3+B7".into(),
             "refused by the router: error 100006 while the session was still \
@@ -5398,6 +5434,7 @@ mod tests {
     fn bands_presets_show_two_rows_each_and_the_device_note() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
+        app.radio_details = true;
         app.band_presets = vec![crate::config::BandPreset::new(&[1, 3])];
         app.bands_supported = vec![1, 3];
         let text = render_to_string(&app, 130, 34);
@@ -5441,26 +5478,30 @@ mod tests {
     fn bands_signal_strip_follows_the_history_it_is_given() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
-        app.radio_rsrp_series(2000, &[]);
-        assert!(
-            !render_to_string(&app, 120, 38).contains("sig  "),
-            "no samples, no strip"
-        );
-        app.radio_rsrp_series(2000, &[-90.0, -95.0, -100.0]);
-        let text = render_to_string(&app, 120, 38);
-        let strip = text
-            .lines()
-            .find(|l| l.contains("sig  "))
-            .expect("the strip is drawn once samples exist");
+        app.radio_details = true;
         const GLYPHS: &str = "▁▂▃▄▅▆▇█";
-        let cells = strip
-            .split("sig  ")
-            .nth(1)
-            .unwrap_or_default()
-            .chars()
-            .take_while(|c| GLYPHS.contains(*c))
-            .count();
-        assert_eq!(cells, 3, "one cell per sample, no invented points: {strip}");
+        // The strip is the row under its heading in the radio details.
+        let strip = |text: &str| -> usize {
+            let lines: Vec<&str> = text.lines().collect();
+            let at = lines
+                .iter()
+                .position(|l| l.contains("RSRP · newest reads"))
+                .unwrap_or_else(|| panic!("the strip heading is drawn\n{text}"));
+            lines[at + 1]
+                .chars()
+                .filter(|c| GLYPHS.contains(*c))
+                .count()
+        };
+        app.radio_rsrp_series(2000, &[]);
+        let text = render_to_string(&app, 120, 60);
+        assert_eq!(strip(&text), 0, "no samples, no cell\n{text}");
+        app.radio_rsrp_series(2000, &[-90.0, -95.0, -100.0]);
+        let text = render_to_string(&app, 120, 60);
+        assert_eq!(
+            strip(&text),
+            3,
+            "one cell per sample, no invented points\n{text}"
+        );
     }
 
     #[test]

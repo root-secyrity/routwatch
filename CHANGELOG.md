@@ -106,6 +106,11 @@ back, and the Align verdict waits for evidence**
   radio events above it), then the serving carrier as the router reports it, the data integrity
   of the window and the radio events. The Gauges view keeps the dials and graphs, and the speed
   panel moves to the radio details overlay.
+- **The Bands tab is laid out monitor first, control last**: the serving carrier and the NR and
+  carrier aggregation report, a band matrix with one row per source (supported, allowed, draft,
+  seen this session, serving), the band history, then the current and proposed configuration and
+  the write safety under a rule that says everything below writes. The presets, the mask and the
+  write log move to the radio details overlay on `d`; every key keeps its meaning.
 
 ### Compatibility
 

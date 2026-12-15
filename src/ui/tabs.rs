@@ -2447,19 +2447,6 @@ pub const RSRP_RANGE: (f32, f32) = (-140.0, -44.0);
 pub const RSRQ_RANGE: (f32, f32) = (-20.0, -3.0);
 pub const SINR_RANGE: (f32, f32) = (-10.0, 30.0);
 
-fn meter(value: Option<f32>, range: (f32, f32), cells: usize) -> String {
-    let Some(v) = value else {
-        return "·".repeat(cells);
-    };
-    let (lo, hi) = range;
-    let filled = (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * cells as f32).round() as usize;
-    format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(cells.saturating_sub(filled))
-    )
-}
-
 /// The last few RSRP samples as a single row, drawn from the same ring the
 /// Signal graphs read. Eight levels, RSRP domain, oldest on the left.
 fn history_strip(app: &App, cells: usize) -> String {
@@ -2489,218 +2476,6 @@ fn dash(text: Option<String>) -> String {
         Some(v) if !v.trim().is_empty() => v,
         _ => "-".into(),
     }
-}
-
-/// Region 1: the serving link, one fact per row, most useful first. A field the
-/// firmware did not send prints "-" and is never inferred.
-fn serving_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let t = &app.theme;
-    let Some(s) = app.snap.as_ref() else {
-        return vec![Line::from("waiting…")];
-    };
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let lte = s.signal.band.clone().unwrap_or_else(|| "-".into());
-    let band_no = lte.strip_prefix('B').and_then(|n| n.parse::<u8>().ok());
-    let radio = band_no.and_then(band_radio);
-
-    let mut head = vec![
-        Span::styled(
-            format!(" {lte} LTE "),
-            Style::default()
-                .fg(active_text_colour(t))
-                .bg(t.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("serving", Style::default().fg(t.dim)),
-        Span::styled(
-            format!(" · {}", mode_label(&app.band_mode)),
-            Style::default().fg(t.dim),
-        ),
-    ];
-    if let Some(nr) = s.signal.nr.as_ref().and_then(|n| n.band.clone()) {
-        head.push(Span::styled(
-            format!(" · {nr} NR"),
-            Style::default().fg(t.fg),
-        ));
-    }
-    out.push(Line::from(head));
-
-    let mhz = match s.signal.dl_mhz {
-        Some(m) => format!("{m} MHz"),
-        None => match radio {
-            Some((mhz, _)) => format!("{mhz} MHz"),
-            None => "-".into(),
-        },
-    };
-    let bw = dash(s.signal.dl_bw.clone());
-    let duplex = radio.map(|r| r.1.to_string()).unwrap_or_else(|| "-".into());
-    let tm = s.signal.tm.clone().unwrap_or_else(|| "-".into());
-    out.push(Line::from(Span::styled(
-        truncate(&format!("link {mhz} · {bw} · {duplex} · {tm}"), width),
-        Style::default().fg(t.fg),
-    )));
-
-    let mut ids: Vec<String> = Vec::new();
-    if let Some(pci) = s.signal.pci {
-        ids.push(format!("PCI {pci}"));
-    }
-    if let Some(mcs) = s.signal.dl_mcs {
-        ids.push(format!("MCS {mcs}"));
-    }
-    if let Some(tac) = s.signal.tac {
-        ids.push(format!("TAC {tac}"));
-    }
-    if ids.is_empty() {
-        ids.push("-".into());
-    }
-    out.push(Line::from(Span::styled(
-        truncate(&ids.join(" · "), width),
-        Style::default().fg(t.fg),
-    )));
-
-    let mut earfcn = String::from("EARFCN ");
-    earfcn.push_str(&dash(s.signal.earfcn.clone()));
-    earfcn.push_str(" · ");
-    earfcn.push_str(mode_label(&app.band_mode));
-    out.push(Line::from(Span::styled(
-        truncate(&earfcn, width),
-        Style::default().fg(t.dim),
-    )));
-
-    let nr_band = s.signal.nr.as_ref().and_then(|n| n.band.clone());
-    if nr_band.is_none() {
-        out.push(Line::from(Span::styled(
-            truncate("no NR band reported", width),
-            Style::default().fg(t.dim),
-        )));
-    }
-    if let Some(nr) = s.signal.nr.clone() {
-        if let Some(band) = nr.band.clone() {
-            let mut row = format!("{band} serving");
-            if let Some(rank) = nr.rank {
-                row.push_str(&format!(" · rank {rank}"));
-            }
-            if let Some(bw) = nr.dl_bw.clone() {
-                row.push_str(&format!(" · {bw}"));
-            }
-            out.push(Line::from(Span::styled(
-                truncate(&row, width),
-                Style::default().fg(t.fg),
-            )));
-        }
-    }
-
-    if let Some(mcs) = s.signal.dl_mcs_secondary {
-        out.push(Line::from(Span::styled(
-            truncate(&format!("CA · secondary DL carrier · MCS {mcs}"), width),
-            Style::default().fg(t.fg),
-        )));
-    }
-
-    let cells = width.saturating_sub(16).clamp(6, 14);
-    for (name, value, range, unit) in [
-        ("RSRP", s.signal.rsrp_dbm, RSRP_RANGE, "dBm"),
-        ("RSRQ", s.signal.rsrq_db, RSRQ_RANGE, "dB"),
-        ("SINR", s.signal.sinr_db, SINR_RANGE, "dB"),
-    ] {
-        let read = match value {
-            Some(v) => format!("{v:.0} {unit}"),
-            None => "-".into(),
-        };
-        out.push(Line::from(vec![
-            Span::styled(format!("{name} "), Style::default().fg(t.dim)),
-            Span::styled(meter(value, range, cells), Style::default().fg(t.accent)),
-            Span::styled(format!(" {read}"), Style::default().fg(t.fg)),
-        ]));
-    }
-
-    let strip = history_strip(app, width.saturating_sub(2).clamp(4, 40));
-    if !strip.is_empty() {
-        out.push(Line::from(vec![
-            Span::styled("sig  ", Style::default().fg(t.dim)),
-            Span::styled(strip, Style::default().fg(t.ok)),
-        ]));
-    }
-    out
-}
-
-/// Regions 2 and 3: one chip per band grouped by class, its frequency and
-/// duplex under it where the width allows, then the 64-bit mask.
-fn matrix_lines(app: &App, width: usize, with_freq: bool) -> Vec<Line<'static>> {
-    let t = &app.theme;
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let supported: Vec<u8> = app.bands_supported.iter().map(|b| *b as u8).collect();
-    let served = app
-        .snap
-        .as_ref()
-        .and_then(|s| s.signal.band.clone())
-        .unwrap_or_default();
-    let cursor_band = app.bands_in_draw_order().get(app.band_cursor).copied();
-    let cell = if with_freq { 9 } else { 5 };
-
-    for (cls, members) in app.bands_by_class() {
-        let mut row = Line::from(Span::styled(
-            format!("{:<5}", cls.label()),
-            Style::default().fg(t.dim),
-        ));
-        let mut freq = Line::from(Span::styled(" ".repeat(5), Style::default().fg(t.dim)));
-        let mut any = false;
-        for band in members {
-            let b = band;
-            let b8 = b as u8;
-            let ticked = app.bands_selected.contains(&b8);
-            let advertised = supported.contains(&b8);
-            let serving = served == format!("B{b}");
-            let label = if ticked {
-                format!("[B{b}]")
-            } else {
-                format!("B{b}")
-            };
-            let mut text = label.clone();
-            if !advertised {
-                text.push('!');
-            }
-            let text = format!("{text:<width$}", width = cell);
-            let mut style = if !advertised {
-                Style::default().fg(t.warn)
-            } else if ticked {
-                Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.dim)
-            };
-            if serving {
-                style = style.add_modifier(Modifier::UNDERLINED);
-            }
-            if Some(b) == cursor_band {
-                style = Style::default()
-                    .fg(active_text_colour(t))
-                    .bg(t.accent)
-                    .add_modifier(Modifier::BOLD);
-            }
-            row.spans.push(Span::styled(text, style));
-            if with_freq {
-                let under = match band_radio(b8) {
-                    Some((mhz, mode)) => format!("{mhz} {mode}"),
-                    None => "-".into(),
-                };
-                freq.spans.push(Span::styled(
-                    format!("{:<width$}", under, width = cell),
-                    Style::default().fg(t.dim),
-                ));
-            }
-            any = true;
-        }
-        if any {
-            out.push(row);
-            if with_freq {
-                out.push(freq);
-            }
-        }
-    }
-
-    // 3. the mask itself.
-    out.extend(mask_lines(app, width));
-    out
 }
 
 /// The band mask as the router holds it: 64 cells, one per band number, filled
@@ -2774,168 +2549,7 @@ fn mask_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// Region 4: tick versus device, what the delta is, the keys, and the write's
-/// own progress. Every row is derived; nothing is stored twice.
-fn apply_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let t = &app.theme;
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let order = app.bands_in_draw_order();
-    let (added, dropped) = app.bands_diff();
-    let ticked_mask = app.band_mask_hex();
-    let device = app.bands_on_device();
-
-    out.push(Line::from(vec![
-        Span::styled("ticked ", Style::default().fg(t.dim)),
-        Span::styled(
-            format!("{} of {}", app.bands_selected.len(), order.len()),
-            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("  → 0x{ticked_mask}"), Style::default().fg(t.dim)),
-    ]));
-    out.push(Line::from(Span::styled(
-        truncate(&plus_list(&app.bands_selected), width),
-        Style::default().fg(t.fg),
-    )));
-    let device_hex = if device.is_empty() {
-        "-".to_string()
-    } else {
-        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&device))
-    };
-    out.push(Line::from(vec![
-        Span::styled("device now ", Style::default().fg(t.dim)),
-        Span::styled(
-            format!("{} · 0x{device_hex}", device.len()),
-            Style::default().fg(t.fg),
-        ),
-    ]));
-
-    // The outage warning sits above the delta and the keys: on a short panel it
-    // is the row that decides whether `a` is pressed at all.
-    let mut write_row = String::from("write costs 10-30 s offline");
-    if app.write.is_busy() {
-        write_row.push_str(&format!(" · {}", app.write.label()));
-    }
-    let write_style = match &app.write {
-        crate::write::WriteState::Failed { .. } => Style::default().fg(t.danger),
-        crate::write::WriteState::Success { .. } => Style::default().fg(t.ok),
-        crate::write::WriteState::Idle => Style::default().fg(t.warn),
-        _ => Style::default().fg(t.warn),
-    };
-    out.push(Line::from(Span::styled(
-        truncate(&write_row, width),
-        write_style,
-    )));
-
-    let (delta, style) = if added.is_empty() && dropped.is_empty() {
-        (
-            "= device · nothing to apply".to_string(),
-            Style::default().fg(t.dim),
-        )
-    } else {
-        let mut parts = Vec::new();
-        if !added.is_empty() {
-            parts.push(format!("+{}", plus_list(&added)));
-        }
-        for b in &dropped {
-            parts.push(format!("-B{b}"));
-        }
-        let n = added.len() + dropped.len();
-        let count = if n == 1 {
-            "1 change to apply".to_string()
-        } else {
-            format!("{n} changes to apply")
-        };
-        (
-            format!("{} · {count}", parts.join(" ")),
-            Style::default().fg(t.warn),
-        )
-    };
-    out.push(Line::from(vec![
-        Span::styled("Δ ", Style::default().fg(t.dim)),
-        Span::styled(truncate(&delta, width.saturating_sub(2)), style),
-    ]));
-
-    out.push(Line::from(Span::styled(
-        // One label for both states: the keys are the same, and the medium
-        // column is 38 cells wide, so a longer string would be cut.
-        truncate("[a] apply · [u] undo · [A] re-apply", width),
-        Style::default().fg(t.accent),
-    )));
-
-    let device_mask_known = app
-        .snap
-        .as_ref()
-        .map(|s| s.net_mode.lte_band.is_some())
-        .unwrap_or(false);
-    if device_mask_known && !app.bands_selected.is_empty() {
-        if let Some(band) = app
-            .snap
-            .as_ref()
-            .and_then(|s| s.signal.band.clone())
-            .and_then(|b| b.strip_prefix('B').and_then(|n| n.parse::<u8>().ok()))
-        {
-            if !app.bands_selected.contains(&band) {
-                out.push(Line::from(Span::styled(
-                    truncate(
-                        &format!("B{band} carries the link, not in the tick set"),
-                        width,
-                    ),
-                    Style::default().fg(t.warn),
-                )));
-            }
-        }
-    }
-    if let Some(warning) = empty_class_warning(app) {
-        out.push(Line::from(Span::styled(
-            truncate(&warning, width),
-            Style::default().fg(t.warn),
-        )));
-    }
-    if let Some(last) = &app.last_apply {
-        let applied =
-            crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&last.bands));
-        let head = format!(
-            "last {} ago · {} · 0x{applied} · {} bands",
-            dur(last.at.elapsed().as_secs()),
-            mode_label(&last.mode),
-            last.bands.len()
-        );
-        if width >= 60 {
-            out.push(Line::from(Span::styled(
-                truncate(&format!("{head} · {}", last.verdict), width),
-                Style::default().fg(t.dim),
-            )));
-        } else {
-            out.push(Line::from(Span::styled(
-                truncate(&head, width),
-                Style::default().fg(t.dim),
-            )));
-            out.push(Line::from(Span::styled(
-                truncate(&format!("  {}", last.verdict), width),
-                Style::default().fg(t.dim),
-            )));
-        }
-    }
-
-    if let Some(mask) = &app.undo_mask {
-        if !mask.is_empty() {
-            out.push(Line::from(Span::styled(
-                truncate(
-                    &format!(
-                        "back to 0x{} ({} bands) · u",
-                        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask)),
-                        mask.len()
-                    ),
-                    width,
-                ),
-                Style::default().fg(t.fg),
-            )));
-        }
-    }
-    out
-}
-
-/// Region 5: saved tick sets. Tall panels give each preset two rows (name, then
+/// Saved tick sets. Tall panels give each preset two rows (name, then
 /// its count and whether the device advertises all of it); short panels keep one
 /// row per preset.
 fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> {
@@ -2998,23 +2612,7 @@ fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> 
     out
 }
 
-/// The rows the body wide write log owns: two borders, its footer, and the
-/// verdict rows under them.
-const BANDS_LOG_ROWS: u16 = 6;
-/// The body wide log is only taken out of the left column when the serving and
-/// apply panels keep their own rows above it; below this the log stays in the
-/// column, narrower but never clipped.
-const BANDS_LOG_MIN_H: u16 = BANDS_SERVING_ROWS + BANDS_APPLY_ROWS + BANDS_LOG_ROWS;
-/// The rows the serving panel owns in the left column.
-const BANDS_SERVING_ROWS: u16 = 12;
-/// The rows the apply panel owns in the left column, whether the write log
-/// sits under it or has a band of its own.
-const BANDS_APPLY_ROWS: u16 = 11;
-/// The floor of the preset box in the wide right column: two borders and four
-/// preset rows. The matrix above it is never sized past this floor.
-const BANDS_PRESETS_MIN_H: u16 = 6;
-
-/// Region 6: settled writes of this session, newest first. Memory only: the
+/// Settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
 /// `rows` is the lines the caller can actually draw, footer included: the
 /// newest write may spend the rows its verdict needs, and only what is left
@@ -3070,53 +2668,64 @@ fn log_lines(app: &App, width: usize, rows: usize) -> Vec<Line<'static>> {
     out
 }
 
-fn draw_panel(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    mut lines: Vec<Line<'static>>,
-    theme: &Theme,
-) {
-    if area.width < 8 || area.height < 3 {
-        return;
-    }
-    // The last line is the panel's own footer ("session only"): it survives a
-    // short panel, because a log that cannot say what it is has no business
-    // showing rows.
-    let max = area.height as usize - 2;
-    if lines.len() > max && max > 0 {
-        let tail = lines.split_off(lines.len() - 1);
-        lines.truncate(max - 1);
-        lines.extend(tail);
-    }
-    f.render_widget(
-        Paragraph::new(lines).block(panel(title.to_string(), theme)),
-        area,
-    );
-}
+/// The width of the row names in the band matrix.
+pub(crate) const BANDS_LABEL_W: usize = 10;
+/// The narrowest band column: a band number and one cell of air.
+const BANDS_CELL_MIN: usize = 4;
+/// The widest band column, so a short band list stays one glance wide.
+const BANDS_CELL_MAX: usize = 9;
+/// The width of the band names in the band history.
+const BANDS_HISTORY_LABEL_W: usize = 5;
+/// The rows a band history needs to say anything: its borders, one band and
+/// the two rows of its time axis.
+const BANDS_HISTORY_MIN_H: u16 = 5;
+/// Reads a band needs before its median is shown in the history table.
+const BANDS_MEDIAN_MIN_READS: usize = 10;
 
-/// The stacked tier draws regions as plain blocks: at 80x24 a bordered panel
-/// spends two of its four rows on the frame.
-fn draw_region(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    mut lines: Vec<Line<'static>>,
-    theme: &Theme,
-) {
-    if area.height == 0 || area.width < 8 {
-        return;
-    }
-    let mut all = vec![Line::from(Span::styled(
-        title.to_string(),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ))];
-    all.append(&mut lines);
-    all.truncate(area.height as usize);
-    f.render_widget(Paragraph::new(all), area);
-}
+/// The Bands tab, top to bottom: the carrier the radio serves and what it
+/// reports about NR and carrier aggregation, what each source says per band,
+/// the bands this session saw serve, the CONTROL line, the configuration read
+/// back beside the draft, and the write safety. Everything above the line is
+/// read; only the zones under it lead to a write. The history only takes the
+/// rows the other zones leave once each has what it wants.
+const BANDS_ZONES: [RadioZone; 6] = [
+    RadioZone {
+        min: 5,
+        want: 6,
+        drop: 2,
+        grow: false,
+    },
+    RadioZone {
+        min: 5,
+        want: 10,
+        drop: 1,
+        grow: false,
+    },
+    RadioZone {
+        min: 0,
+        want: 0,
+        drop: 0,
+        grow: true,
+    },
+    RadioZone {
+        min: 1,
+        want: 1,
+        drop: 0,
+        grow: false,
+    },
+    RadioZone {
+        min: 4,
+        want: 6,
+        drop: 0,
+        grow: false,
+    },
+    RadioZone {
+        min: 4,
+        want: 7,
+        drop: 0,
+        grow: false,
+    },
+];
 
 pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
@@ -3124,169 +2733,1102 @@ pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
         collecting(f, area, "BANDS", t);
         return;
     }
-    // The breakpoints are terminal sizes; `area` is the body, so the two rows
-    // this tab does not own (header, tab bar) are added back before comparing.
-    let cols = area.width;
-    let rows = area.height + 2;
-    if cols >= 130 && rows >= 30 {
-        let wide = if cols >= 160 { 54 } else { 46 };
-        bands_wide(f, area, app, wide);
-    } else if cols >= 100 && rows >= 26 {
-        bands_wide(f, area, app, 40);
-    } else {
-        bands_stacked(f, area, app);
+    if area.height < 14 || area.width < 40 {
+        f.render_widget(
+            Paragraph::new(size_notice("bands", area.width as usize)),
+            area,
+        );
+        return;
+    }
+    // The configuration asks for its three rows and the warnings it carries,
+    // so a row it would leave blank goes to a zone that can fill it.
+    let mut zones = BANDS_ZONES;
+    zones[4].want = (5 + proposal_warnings(app).len() as u16).min(zones[4].want);
+    let mut heights = radio_zones(&zones, area.height);
+    // A history under its floor would draw an axis with no band on it, so
+    // those rows go to the write safety instead.
+    if heights[2] < BANDS_HISTORY_MIN_H {
+        heights[5] += heights[2];
+        heights[2] = 0;
+    }
+    let zones = zone_areas(area, &heights);
+    if let Some(r) = zones[0] {
+        bands_monitor(f, r, app);
+    }
+    if let Some(r) = zones[1] {
+        bands_matrix(f, r, app);
+    }
+    if let Some(r) = zones[2] {
+        bands_history(f, r, app);
+    }
+    if let Some(r) = zones[3] {
+        bands_control_line(f, r, app);
+    }
+    if let Some(r) = zones[4] {
+        bands_config(f, r, app);
+    }
+    if let Some(r) = zones[5] {
+        bands_safety(f, r, app);
     }
 }
 
-fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
-    let t = &app.theme;
-    // A refusal is the longest text this tab prints, so when the body has the
-    // rows for a band of its own the log drops under both columns.
-    let (columns, wide_log) = if area.height >= BANDS_LOG_MIN_H {
-        let [columns, log] = Layout::vertical([
-            Constraint::Min(BANDS_LOG_MIN_H - BANDS_LOG_ROWS),
-            Constraint::Length(BANDS_LOG_ROWS),
-        ])
-        .areas(area);
-        (columns, Some(log))
-    } else {
-        (area, None)
-    };
-    let [left, _, right] = Layout::horizontal([
-        Constraint::Length(left_width),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(columns);
-    let (serving, apply, log) = match wide_log {
-        Some(log) => {
-            // Both panels are fixed lists, so the rows the column has over them
-            // stay bare rather than stretch a box round nothing.
-            let [serving, apply, _] = Layout::vertical([
-                Constraint::Length(BANDS_SERVING_ROWS),
-                Constraint::Length(BANDS_APPLY_ROWS),
-                Constraint::Min(0),
-            ])
-            .areas(left);
-            (serving, apply, log)
-        }
-        None => {
-            let [serving, apply, log] = Layout::vertical([
-                Constraint::Length(BANDS_SERVING_ROWS),
-                Constraint::Length(BANDS_APPLY_ROWS),
-                Constraint::Min(3),
-            ])
-            .areas(left);
-            (serving, apply, log)
-        }
-    };
-    // The matrix is as tall as the bands it lists and the preset list takes the
-    // rest of the column: it is the one list here that grows with what the
-    // reader saved.
-    let matrix_rows = matrix_lines(app, right.width as usize - 2, area.width >= 130);
-    let matrix_h =
-        (matrix_rows.len() as u16 + 2).min(right.height.saturating_sub(BANDS_PRESETS_MIN_H));
-    let [matrix, presets] = Layout::vertical([
-        Constraint::Length(matrix_h),
-        Constraint::Min(BANDS_PRESETS_MIN_H),
-    ])
-    .areas(right);
+/// The rows a panel can hold: each row carries a rank, the lowest ranks are
+/// kept, and the kept rows are drawn in the order they were given.
+fn ranked_rows(rows: Vec<(u8, Line<'static>)>, room: usize) -> Vec<Line<'static>> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|i| (rows[*i].0, *i));
+    let mut keep = vec![false; rows.len()];
+    for i in order.into_iter().take(room) {
+        keep[i] = true;
+    }
+    rows.into_iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|((_, line), _)| line)
+        .collect()
+}
 
-    draw_panel(
-        f,
-        serving,
-        "1 SERVING CELL",
-        serving_lines(app, serving.width as usize - 2),
-        t,
-    );
-    draw_panel(
-        f,
-        apply,
-        "4 APPLY / VERIFY",
-        apply_lines(app, apply.width as usize - 2),
-        t,
-    );
-    draw_panel(
-        f,
-        log,
-        "6 WRITE LOG",
-        log_lines(
-            app,
-            log.width as usize - 2,
-            log.height.saturating_sub(2) as usize,
+fn draw_rows(f: &mut Frame, area: Rect, block: Block<'static>, rows: Vec<(u8, Line<'static>)>) {
+    let room = area.height.saturating_sub(2) as usize;
+    let lines: Vec<Line<'static>> = ranked_rows(rows, room)
+        .into_iter()
+        .map(|mut line| {
+            line.spans.insert(0, Span::raw(" "));
+            line
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The LTE band number the radio serves, from the signal block.
+fn serving_band(app: &App) -> Option<u32> {
+    app.snap
+        .as_ref()
+        .and_then(|s| s.signal.band.as_deref())
+        .and_then(|b| b.strip_prefix('B'))
+        .and_then(|n| n.parse().ok())
+}
+
+/// The LTE bands a radio read of this session or recording carried.
+fn bands_seen(app: &App) -> Vec<u32> {
+    let mut seen: Vec<u32> = app
+        .net
+        .radio
+        .samples()
+        .filter_map(|s| s.band.as_deref())
+        .filter_map(|b| b.strip_prefix('B').and_then(|n| n.parse().ok()))
+        .collect();
+    seen.sort_by_key(|b| (crate::router::bands::class_of(*b as u8), *b));
+    seen.dedup();
+    seen
+}
+
+/// The carrier the radio serves and what the router says about NR and a
+/// second carrier. A field the firmware did not send prints "-" and is never
+/// inferred, and an allowed band is never shown as a carrier.
+fn bands_monitor(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(s) = app.snap.as_ref() else {
+        return;
+    };
+    let dim = Style::default().fg(t.dim);
+    let fg = Style::default().fg(t.fg);
+    let cells = zone_row(area, &[3, 2]);
+    let (left, right) = (cells[0], cells[1]);
+    let lw = left.width.saturating_sub(3) as usize;
+    let rw = right.width.saturating_sub(3) as usize;
+
+    let lte = s.signal.band.clone().unwrap_or_else(|| "-".into());
+    let radio = lte
+        .strip_prefix('B')
+        .and_then(|n| n.parse::<u8>().ok())
+        .and_then(band_radio);
+    let device_mode = s
+        .net_mode
+        .network_mode
+        .clone()
+        .unwrap_or_else(|| "-".into());
+    let mut head = vec![
+        Span::styled(
+            format!(" {lte} LTE "),
+            Style::default()
+                .fg(active_text_colour(t))
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD),
         ),
-        t,
+        Span::styled("serving", dim),
+        Span::styled(format!(" · {}", mode_label(&device_mode)), dim),
+    ];
+    let nr_band = s.signal.nr.as_ref().and_then(|n| n.band.clone());
+    if let Some(nr) = &nr_band {
+        head.push(Span::styled(format!(" · {nr} NR"), fg));
+    }
+    let mhz = match s.signal.dl_mhz {
+        Some(m) => format!("{m} MHz"),
+        None => match radio {
+            Some((mhz, _)) => format!("{mhz} MHz"),
+            None => "-".into(),
+        },
+    };
+    let bw = dash(s.signal.dl_bw.clone());
+    let duplex = radio.map(|r| r.1.to_string()).unwrap_or_else(|| "-".into());
+    let tm = dash(s.signal.tm.clone());
+    let link = format!("link {mhz} · {bw} · {duplex} · {tm}");
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(pci) = s.signal.pci {
+        ids.push(format!("PCI {pci}"));
+    }
+    if let Some(mcs) = s.signal.dl_mcs {
+        ids.push(format!("MCS {mcs}"));
+    }
+    if let Some(tac) = s.signal.tac {
+        ids.push(format!("TAC {tac}"));
+    }
+    if ids.is_empty() {
+        ids.push("-".into());
+    }
+    let ids = ids.join(" · ");
+    let earfcn = format!("EARFCN {}", dash(s.signal.earfcn.clone()));
+    let with_earfcn = format!("{ids} · {earfcn}");
+    let mut carrier = vec![
+        (0, Line::from(head)),
+        (1, Line::from(Span::styled(truncate(&link, lw), fg))),
+    ];
+    if with_earfcn.chars().count() <= lw {
+        carrier.push((2, Line::from(Span::styled(with_earfcn, fg))));
+    } else {
+        carrier.push((2, Line::from(Span::styled(truncate(&ids, lw), fg))));
+        carrier.push((3, Line::from(Span::styled(truncate(&earfcn, lw), dim))));
+    }
+    let title = fit_form(
+        lw,
+        &[
+            "SERVING CELL · active LTE carrier".into(),
+            "SERVING CELL".into(),
+        ],
     );
-    draw_panel(f, matrix, "2 BAND MATRIX · 3 MASK BITS", matrix_rows, t);
-    draw_panel(
-        f,
-        presets,
-        "5 PRESETS · s saves · x deletes",
-        presets_lines(app, presets.width as usize - 2, true),
-        t,
+    draw_rows(f, left, panel(title, t), carrier);
+
+    let nr_row = match s
+        .signal
+        .nr
+        .as_ref()
+        .and_then(|n| n.band.clone().map(|b| (b, n)))
+    {
+        Some((band, nr)) => {
+            let mut row = format!("{band} serving");
+            if let Some(rank) = nr.rank {
+                row.push_str(&format!(" · rank {rank}"));
+            }
+            if let Some(bw) = nr.dl_bw.clone() {
+                row.push_str(&format!(" · {bw}"));
+            }
+            Span::styled(truncate(&row, rw), fg)
+        }
+        None => Span::styled(truncate("no NR band reported", rw), dim),
+    };
+    let ca_row = match s.signal.dl_mcs_secondary {
+        Some(mcs) => Span::styled(
+            truncate(&format!("CA · secondary DL carrier · MCS {mcs}"), rw),
+            fg,
+        ),
+        None => Span::styled(truncate("CA · no second carrier reported", rw), dim),
+    };
+    let endc = format!(
+        "ENDC {} · NR bars {}",
+        if s.connection.endc { "on" } else { "off" },
+        s.connection.nr_bars
+    );
+    let report = vec![
+        (0, Line::from(nr_row)),
+        (1, Line::from(ca_row)),
+        (2, Line::from(Span::styled(truncate(&endc, rw), dim))),
+        (
+            3,
+            Line::from(Span::styled(
+                truncate("an allowed band is not a carrier", rw),
+                dim,
+            )),
+        ),
+    ];
+    let title = fit_form(
+        rw,
+        &[
+            "NR · CARRIER AGGREGATION · as reported".into(),
+            "NR · CA · as reported".into(),
+            "NR · CA".into(),
+        ],
+    );
+    draw_rows(f, right, panel(title, t), report);
+}
+
+/// One column per band and one row per source: the class, the band (bracketed
+/// when ticked, `!` when the device never advertised it), what the device
+/// supports, what its mask allows, what the draft changes, what this session
+/// saw, and what serves now. A band list wider than the panel scrolls with
+/// the cursor and the title says how many are shown.
+fn bands_matrix(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let inner_w = area.width.saturating_sub(3) as usize;
+    let order = app.bands_in_draw_order();
+    let supported_n = app.bands_supported.len();
+    if order.is_empty() {
+        let title = fit_form(inner_w, &["BAND MATRIX".into()]);
+        draw_rows(
+            f,
+            area,
+            panel(title, t),
+            vec![(
+                0,
+                Line::from(Span::styled(
+                    truncate("the router has not listed its bands yet", inner_w),
+                    dim,
+                )),
+            )],
+        );
+        return;
+    }
+    let device_known = app
+        .snap
+        .as_ref()
+        .is_some_and(|s| s.net_mode.lte_band.is_some());
+    let on_device = app.bands_on_device();
+    let serving = serving_band(app);
+    let seen = bands_seen(app);
+    let ticked = |b: u32| app.bands_selected.contains(&(b as u8));
+    let advertised = |b: u32| app.bands_supported.contains(&b);
+    let token = |b: u32| {
+        let mut s = if ticked(b) {
+            format!("[B{b}]")
+        } else {
+            format!("B{b}")
+        };
+        if !advertised(b) {
+            s.push('!');
+        }
+        s
+    };
+    let longest = order
+        .iter()
+        .map(|b| token(*b).chars().count())
+        .max()
+        .unwrap_or(2);
+    let span = inner_w.saturating_sub(BANDS_LABEL_W + 1);
+    let floor = (longest + 1).max(BANDS_CELL_MIN);
+    let cell = (span / order.len()).clamp(floor, BANDS_CELL_MAX.max(floor));
+    // A matrix wider than the panel scrolls with the cursor, and its class
+    // row names every class the scroll hides on either side.
+    let cursor = app.band_cursor.min(order.len() - 1);
+    let classes = |bands: &[u32]| {
+        let mut names: Vec<&'static str> = Vec::new();
+        for b in bands {
+            let name = crate::router::bands::class_of(*b as u8).label();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" ")
+    };
+    let window = |visible: usize| {
+        let first = cursor
+            .saturating_sub(visible / 2)
+            .min(order.len() - visible);
+        let right = classes(&order[first + visible..]);
+        let hint = if right.is_empty() {
+            None
+        } else {
+            Some(format!(" ▸ {right}"))
+        };
+        (first, hint)
+    };
+    let mut visible = (span / cell).clamp(1, order.len());
+    let (mut first, mut right_hint) = window(visible);
+    while visible > 1 {
+        let hint_w = right_hint.as_ref().map_or(0, |h| h.chars().count());
+        if visible * cell + hint_w <= span {
+            break;
+        }
+        visible -= 1;
+        (first, right_hint) = window(visible);
+    }
+    let shown = &order[first..first + visible];
+    let left_hint =
+        (first > 0).then(|| truncate(&format!("◂ {}", classes(&order[..first])), BANDS_LABEL_W));
+
+    let label = |name: &str| Span::styled(format!("{name:<w$} ", w = BANDS_LABEL_W), dim);
+    let mark_row = |name: &str, mark: &dyn Fn(u32) -> (String, Style)| {
+        let mut spans = vec![label(name)];
+        for b in shown {
+            let (text, style) = mark(*b);
+            spans.push(Span::styled(format!("{text:<cell$}"), style));
+        }
+        Line::from(spans)
+    };
+
+    let mut class_row: Vec<char> = vec![' '; visible * cell];
+    let mut col = 0;
+    while col < visible {
+        let cls = crate::router::bands::class_of(shown[col] as u8);
+        let mut end = col;
+        while end < visible && crate::router::bands::class_of(shown[end] as u8) == cls {
+            end += 1;
+        }
+        let room = (end - col) * cell - 1;
+        for (k, ch) in cls.label().chars().take(room).enumerate() {
+            class_row[col * cell + k] = ch;
+        }
+        col = end;
+    }
+    let mut class_line = Line::from(vec![
+        label(left_hint.as_deref().unwrap_or("class")),
+        Span::styled(class_row.into_iter().collect::<String>(), dim),
+    ]);
+    if let Some(hint) = right_hint {
+        class_line
+            .spans
+            .push(Span::styled(hint, Style::default().fg(t.warn)));
+    }
+
+    let cursor_band = order[cursor];
+    let band_line = mark_row("band", &|b| {
+        let mut style = if !advertised(b) {
+            Style::default().fg(t.warn)
+        } else if ticked(b) {
+            Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(t.fg)
+        };
+        if Some(b) == serving {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        if b == cursor_band {
+            style = Style::default()
+                .fg(active_text_colour(t))
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD);
+        }
+        (token(b), style)
+    });
+    let supported_line = mark_row("supported", &|b| {
+        if advertised(b) {
+            ("✓".into(), Style::default().fg(t.ok))
+        } else {
+            ("!".into(), Style::default().fg(t.warn))
+        }
+    });
+    let allowed_line = mark_row("allowed", &|b| {
+        if !device_known {
+            ("?".into(), dim)
+        } else if on_device.contains(&(b as u8)) {
+            ("■".into(), Style::default().fg(t.fg))
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let draft_line = mark_row("draft", &|b| {
+        let on = on_device.contains(&(b as u8));
+        match (ticked(b), on || !device_known) {
+            (true, true) => ("■".into(), Style::default().fg(t.fg)),
+            (true, false) => ("+".into(), Style::default().fg(t.warn)),
+            (false, true) if device_known => ("−".into(), Style::default().fg(t.warn)),
+            _ => ("·".into(), dim),
+        }
+    });
+    let seen_line = mark_row("seen", &|b| {
+        if seen.contains(&b) {
+            ("●".into(), Style::default().fg(t.accent))
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let serving_line = mark_row("serving", &|b| {
+        if Some(b) == serving {
+            (
+                "PCC".into(),
+                Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let legend = fit_form(
+        inner_w,
+        &[
+            "[B] ticked  ✓ supported  ! not advertised  ■ allowed  + add  − remove  ● seen this session  PCC serving".into(),
+            "[B] ticked  ! not advertised  ■ allowed  + add  − remove  ● seen this session".into(),
+            "[B] ticked  ■ allowed  + add  − remove  ● seen".into(),
+        ],
+    );
+    let rows = vec![
+        (1, class_line),
+        (0, band_line),
+        (4, supported_line),
+        (2, allowed_line),
+        (3, draft_line),
+        (6, seen_line),
+        (5, serving_line),
+        (7, Line::from(Span::styled(legend, dim))),
+    ];
+    let more = if visible < order.len() {
+        format!(" · {visible} of {} shown", order.len())
+    } else {
+        String::new()
+    };
+    let title = fit_form(
+        inner_w,
+        &[
+            format!("BAND MATRIX · {supported_n} supported · cursor B{cursor_band}{more}"),
+            format!("BAND MATRIX · cursor B{cursor_band}{more}"),
+            "BAND MATRIX".into(),
+        ],
+    );
+    draw_rows(f, area, panel(title, t), rows);
+}
+
+/// Which LTE band served each stretch of this session or recording, one row
+/// per band a read carried, on one time axis from the oldest read kept to
+/// now. A column with no read holds the previous read while the gap is within
+/// the polling interval and shows silence after that. It names what served,
+/// never spectrum, load or speed.
+fn bands_history(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let ascii = app.graph.is_ascii();
+    let inner_w = area.width.saturating_sub(3) as usize;
+    let title = fit_form(
+        inner_w,
+        &[
+            "OBSERVED BAND HISTORY · this session · what served, not spectrum or speed".into(),
+            "BAND HISTORY · this session".into(),
+            "BAND HISTORY".into(),
+        ],
+    );
+    let block = panel(title, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let inner = Rect {
+        x: inner.x.saturating_add(1).min(inner.right()),
+        width: inner.width.saturating_sub(1),
+        ..inner
+    };
+    let samples: Vec<&crate::network::radio::RadioSample> = app.net.radio.samples().collect();
+    let cols = (inner.width as usize).saturating_sub(BANDS_HISTORY_LABEL_W + 1);
+    let (Some(oldest), Some(clock)) = (samples.first(), app.radio_clock()) else {
+        f.render_widget(
+            Paragraph::new(Span::styled("no radio read in this session yet", dim)),
+            inner,
+        );
+        return;
+    };
+    if cols < 8 || inner.height == 0 {
+        return;
+    }
+    let start = oldest.at_ms;
+    let span_ms = clock.saturating_sub(start).max(1);
+    let col_of = |at: u64| {
+        ((u128::from(at.saturating_sub(start)) * cols as u128) / u128::from(span_ms + 1)) as usize
+    };
+    let col_start = |c: usize| start + (u128::from(span_ms) * c as u128 / cols as u128) as u64;
+    let cadence = app.radio_cadence_ms();
+    let band_of = |s: &crate::network::radio::RadioSample| {
+        s.band
+            .as_deref()
+            .and_then(|b| b.strip_prefix('B'))
+            .and_then(|n| n.parse::<u32>().ok())
+    };
+    // Some(Some(band)) served, Some(None) a read without a band, None silence.
+    let mut columns: Vec<Option<Option<u32>>> = vec![None; cols];
+    let mut read = vec![false; cols];
+    for s in &samples {
+        let c = col_of(s.at_ms).min(cols - 1);
+        columns[c] = Some(band_of(s));
+        read[c] = true;
+    }
+    let mut last: Option<(u64, Option<u32>)> = None;
+    let mut next = samples.iter().peekable();
+    for c in 0..cols {
+        while let Some(s) = next.peek() {
+            if col_of(s.at_ms).min(cols - 1) <= c {
+                last = Some((s.at_ms, band_of(s)));
+                next.next();
+            } else {
+                break;
+            }
+        }
+        if !read[c] {
+            if let Some((at, band)) = last {
+                if !crate::network::radio::is_missed_read(col_start(c).saturating_sub(at), cadence)
+                {
+                    columns[c] = Some(band);
+                }
+            }
+        }
+    }
+    let seen = bands_seen(app);
+    let height = inner.height as usize;
+    let axis = if height >= 3 { 2 } else { 0 };
+    let legend = usize::from(height > seen.len() + axis && height >= 4);
+    let band_rows = height.saturating_sub(axis + legend).min(seen.len()).max(1);
+    let (served, other, silent) = if ascii {
+        ('#', '.', ' ')
+    } else {
+        ('█', '·', '░')
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if seen.is_empty() {
+        // Reads that never named a band draw no band row; saying so keeps an
+        // empty panel from reading as an empty history.
+        lines.push(Line::from(Span::styled(
+            truncate(
+                &format!(
+                    "no read named a band · {} read{}",
+                    samples.len(),
+                    if samples.len() == 1 { "" } else { "s" }
+                ),
+                inner.width as usize,
+            ),
+            Style::default().fg(t.warn),
+        )));
+    }
+    for band in seen.iter().take(band_rows) {
+        let mut spans = vec![Span::styled(
+            format!("{:<w$} ", format!("B{band}"), w = BANDS_HISTORY_LABEL_W),
+            dim,
+        )];
+        for c in &columns {
+            let (glyph, style) = match c {
+                Some(Some(b)) if b == band => (served, Style::default().fg(t.accent)),
+                Some(Some(_)) => (other, dim),
+                Some(None) => ('?', Style::default().fg(t.warn)),
+                None => (silent, dim),
+            };
+            push_run(&mut spans, glyph, style);
+        }
+        lines.push(Line::from(spans));
+    }
+    if axis == 2 {
+        let ticks = [0, cols / 4, cols / 2, cols * 3 / 4, cols - 1];
+        let (tick, rule) = if ascii { ('+', '-') } else { ('┴', '─') };
+        let mut row: Vec<char> = vec![rule; cols];
+        for x in ticks {
+            row[x] = tick;
+        }
+        let mut labels: Vec<char> = vec![' '; cols];
+        let mut free = 0;
+        for (k, x) in ticks.iter().enumerate() {
+            let text = if k + 1 == ticks.len() {
+                "now".to_string()
+            } else {
+                format!("-{}", dur(clock.saturating_sub(col_start(*x)) / 1000))
+            };
+            let n = text.chars().count();
+            let at = if k + 1 == ticks.len() {
+                cols.saturating_sub(n)
+            } else {
+                *x
+            };
+            if at < free || at + n > cols {
+                continue;
+            }
+            for (i, ch) in text.chars().enumerate() {
+                labels[at + i] = ch;
+            }
+            free = at + n + 1;
+        }
+        let pad = " ".repeat(BANDS_HISTORY_LABEL_W + 1);
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{}", row.into_iter().collect::<String>()),
+            dim,
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{}", labels.into_iter().collect::<String>()),
+            dim,
+        )));
+    }
+    // Per band figures once the axis is drawn: reads, not time on air and
+    // not throughput, and a median only over enough reads to mean something.
+    let table = 1 + seen.len();
+    if !seen.is_empty() && axis == 2 && height >= lines.len() + table + legend {
+        lines.push(Line::from(Span::styled(
+            truncate(
+                "band  reads   share   SINR median   RSRP median",
+                inner.width as usize,
+            ),
+            dim,
+        )));
+        for band in &seen {
+            let on: Vec<&crate::network::radio::RadioSample> = samples
+                .iter()
+                .copied()
+                .filter(|s| band_of(s) == Some(*band))
+                .collect();
+            let median = |m: crate::network::radio::RadioMetric| {
+                let mut v: Vec<f64> = on
+                    .iter()
+                    .filter_map(|s| m.of(s))
+                    .map(f64::from)
+                    .filter(|v| v.is_finite())
+                    .collect();
+                if v.len() < BANDS_MEDIAN_MIN_READS {
+                    return None;
+                }
+                v.sort_by(|a, b| a.total_cmp(b));
+                crate::network::stats::nearest_rank_sorted(&v, 50)
+            };
+            let share = (on.len() * 100).checked_div(samples.len()).unwrap_or(0);
+            let figures = match (
+                median(crate::network::radio::RadioMetric::Sinr),
+                median(crate::network::radio::RadioMetric::Rsrp),
+            ) {
+                (None, None) => format!("fewer than {BANDS_MEDIAN_MIN_READS} reads"),
+                (sinr, rsrp) => format!(
+                    "{:<13} {}",
+                    sinr.map_or("-".into(), |v| format!("{v:.1} dB")),
+                    rsrp.map_or("-".into(), |v| format!("{v:.0} dBm")),
+                ),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate(
+                    &format!(
+                        "{:<5} {:<7} {:<7} {figures}",
+                        format!("B{band}"),
+                        on.len(),
+                        format!("{share}%"),
+                    ),
+                    inner.width as usize,
+                ),
+                Style::default().fg(t.fg),
+            )));
+        }
+    }
+    // The rows the table leaves list what moved the link, newest first: the
+    // band and carrier changes of the same events Signal lists.
+    let room = height.saturating_sub(lines.len() + legend);
+    if axis == 2 && room >= 2 {
+        use crate::radio::RadioEventKind;
+        let changes: Vec<crate::radio::RadioEvent> = app
+            .radio_events()
+            .into_iter()
+            .rev()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RadioEventKind::BandChanged | RadioEventKind::CarrierChanged
+                )
+            })
+            .take(room - 1)
+            .collect();
+        lines.push(Line::from(Span::styled(
+            truncate(
+                "band and carrier changes · newest first",
+                inner.width as usize,
+            ),
+            dim,
+        )));
+        if changes.is_empty() {
+            lines.push(Line::from(Span::styled(
+                truncate(
+                    "no band or carrier change in these reads",
+                    inner.width as usize,
+                ),
+                dim,
+            )));
+        }
+        for e in &changes {
+            let age = format!("-{}", dur(clock.saturating_sub(e.at_ms) / 1000));
+            lines.push(Line::from(Span::styled(
+                truncate(&format!("{age:<7} {}", e.describe()), inner.width as usize),
+                Style::default().fg(t.fg),
+            )));
+        }
+    }
+    if legend == 1 {
+        let filler = height - lines.len() - 1;
+        lines.extend((0..filler).map(|_| Line::default()));
+        let text = if ascii {
+            "# served  . a read on another band  (blank) no read"
+        } else {
+            "█ served  · a read on another band  ░ no read"
+        };
+        lines.push(Line::from(Span::styled(
+            truncate(text, inner.width as usize),
+            dim,
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The line between what is read and what writes: everything under it can
+/// change the router, and only after the review the apply key opens.
+fn bands_control_line(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let w = area.width as usize;
+    let (edge, rule) = if app.graph.is_ascii() {
+        ("==", "=")
+    } else {
+        ("━━", "━")
+    };
+    let text = fit_form(
+        w.saturating_sub(4),
+        &[
+            "CONTROL · everything below writes to the router only after review".into(),
+            "CONTROL · writes only after review".into(),
+            "CONTROL".into(),
+        ],
+    );
+    let head = format!("{edge} {text} ");
+    let fill = w.saturating_sub(head.chars().count());
+    let style = Style::default().fg(t.warn);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(head, style.add_modifier(Modifier::BOLD)),
+            Span::styled(rule.repeat(fill), style),
+        ])),
+        area,
     );
 }
 
-fn bands_stacked(f: &mut Frame, area: Rect, app: &App) {
+/// The warnings the proposed configuration carries under its delta, each
+/// with its rank: a tick set that drops the serving band, then a band class
+/// left empty.
+fn proposal_warnings(app: &App) -> Vec<(u8, String)> {
+    let mut out = Vec::new();
+    let device_known = app
+        .snap
+        .as_ref()
+        .is_some_and(|s| s.net_mode.lte_band.is_some());
+    if device_known && !app.bands_selected.is_empty() {
+        if let Some(band) = serving_band(app) {
+            if !app.bands_selected.contains(&(band as u8)) {
+                out.push((2, format!("B{band} carries the link, not in the tick set")));
+            }
+        }
+    }
+    if let Some(warning) = empty_class_warning(app) {
+        out.push((3, warning));
+    }
+    out
+}
+
+/// The configuration the router reports beside the draft a write would send.
+fn bands_config(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
-    // The apply region carries the most decisions, so it takes the spare rows
-    // on a tall stacked panel and yields them to the log when the panel is
-    // short. The matrix needs the taller allocation to reach its mask bits.
-    let rows = area.height + 2;
-    let (matrix_rows, apply_rows) = if rows >= 26 {
-        (10, 9)
-    } else if area.height >= 21 {
-        (5, 8)
-    } else {
-        (5, 7)
+    let dim = Style::default().fg(t.dim);
+    let fg = Style::default().fg(t.fg);
+    let warn = Style::default().fg(t.warn);
+    let cells = zone_row(area, &[1, 1]);
+    let (left, right) = (cells[0], cells[1]);
+    let lw = left.width.saturating_sub(3) as usize;
+    let rw = right.width.saturating_sub(3) as usize;
+    let Some(s) = app.snap.as_ref() else {
+        return;
     };
-    let [serving, matrix, presets, apply, log] = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Length(matrix_rows),
-        Constraint::Length(3),
-        Constraint::Length(apply_rows),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    draw_region(
-        f,
-        serving,
-        "1 SERVING CELL",
-        serving_lines(app, area.width as usize),
-        t,
+    let device_known = s.net_mode.lte_band.is_some();
+    let device = app.bands_on_device();
+    let device_mode = s
+        .net_mode
+        .network_mode
+        .clone()
+        .unwrap_or_else(|| "-".into());
+    let mut current = Vec::new();
+    if device_known {
+        let hex = crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&device));
+        current.push((
+            0,
+            Line::from(Span::styled(
+                truncate(&format!("device now {} bands · 0x{hex}", device.len()), lw),
+                fg,
+            )),
+        ));
+        let list = device
+            .iter()
+            .map(|b| format!("B{b}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        current.push((1, Line::from(Span::styled(truncate(&list, lw), fg))));
+    } else {
+        current.push((
+            0,
+            Line::from(Span::styled(
+                truncate("device now: mask not read yet", lw),
+                dim,
+            )),
+        ));
+    }
+    current.push((
+        2,
+        Line::from(Span::styled(
+            truncate(&format!("mode {}", mode_label(&device_mode)), lw),
+            dim,
+        )),
+    ));
+    let title = fit_form(
+        lw,
+        &[
+            "CURRENT CONFIGURATION · read back from the router".into(),
+            "CURRENT CONFIGURATION".into(),
+            "CURRENT".into(),
+        ],
     );
-    draw_region(
-        f,
-        matrix,
-        "2 BAND MATRIX · 3 MASK BITS",
-        matrix_lines(app, area.width as usize, false),
-        t,
+    draw_rows(f, left, panel(title, t), current);
+
+    let order = app.bands_in_draw_order();
+    let (added, dropped) = app.bands_diff();
+    let mut proposed = vec![(
+        0,
+        Line::from(vec![
+            Span::styled("ticked ", dim),
+            Span::styled(
+                format!("{} of {}", app.bands_selected.len(), order.len()),
+                fg.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate(
+                    &format!("  → 0x{}", app.band_mask_hex()),
+                    rw.saturating_sub(12),
+                ),
+                dim,
+            ),
+        ]),
+    )];
+    let (delta, style) = if added.is_empty() && dropped.is_empty() {
+        ("= device · nothing to apply".to_string(), dim)
+    } else {
+        let mut parts = Vec::new();
+        if !added.is_empty() {
+            parts.push(format!("+{}", plus_list(&added)));
+        }
+        for b in &dropped {
+            parts.push(format!("-B{b}"));
+        }
+        let n = added.len() + dropped.len();
+        let count = if n == 1 {
+            "1 change to apply".to_string()
+        } else {
+            format!("{n} changes to apply")
+        };
+        (format!("{} · {count}", parts.join(" ")), warn)
+    };
+    proposed.push((
+        1,
+        Line::from(vec![
+            Span::styled("Δ ", dim),
+            Span::styled(truncate(&delta, rw.saturating_sub(2)), style),
+        ]),
+    ));
+    for (rank, warning) in proposal_warnings(app) {
+        proposed.push((rank, Line::from(Span::styled(truncate(&warning, rw), warn))));
+    }
+    let missing: Vec<String> = app
+        .bands_selected
+        .iter()
+        .filter(|b| !app.bands_supported.contains(&u32::from(**b)))
+        .map(|b| format!("B{b}"))
+        .collect();
+    let mode_same = app.band_mode == device_mode;
+    let mode = format!(
+        "mode {}{}",
+        mode_label(&app.band_mode),
+        if mode_same {
+            " unchanged"
+        } else {
+            " · changes"
+        }
     );
-    draw_region(
-        f,
-        presets,
-        "5 PRESETS · s saves · x deletes",
-        presets_lines(app, area.width as usize, false),
-        t,
+    let (check, check_style) = if missing.is_empty() {
+        ("✓ all advertised".to_string(), dim)
+    } else {
+        (format!("! {} not advertised", missing.join(" ")), warn)
+    };
+    let check_w = rw.saturating_sub(mode.chars().count() + 2);
+    proposed.push((
+        4,
+        Line::from(vec![
+            Span::styled(format!("{mode}  "), if mode_same { dim } else { warn }),
+            Span::styled(truncate(&check, check_w), check_style),
+        ]),
+    ));
+    let sending = app.write.is_busy();
+    let title = fit_form(
+        rw,
+        &[
+            format!(
+                "PROPOSED CONFIGURATION · draft · {}",
+                if sending {
+                    "being written"
+                } else {
+                    "nothing sent"
+                }
+            ),
+            "PROPOSED CONFIGURATION".into(),
+            "PROPOSED".into(),
+        ],
     );
-    draw_region(
-        f,
-        apply,
-        "4 APPLY / VERIFY",
-        apply_lines(app, area.width as usize),
-        t,
-    );
-    draw_region(
-        f,
-        log,
-        "6 WRITE LOG",
-        log_lines(
-            app,
-            area.width as usize,
-            log.height.saturating_sub(1) as usize,
+    draw_rows(f, right, panel(title, t), proposed);
+}
+
+/// Where a band write stands, what it costs, the keys that start one, the
+/// way back, and how the last one ended. The thick border marks the panel
+/// whose keys change the router.
+fn bands_safety(f: &mut Frame, area: Rect, app: &App) {
+    use crate::write::{WriteIntent, WriteState};
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let w = area.width.saturating_sub(3) as usize;
+    let bands_write = match app.write.intent() {
+        None => true,
+        Some(intent) => matches!(intent, WriteIntent::ApplyBands { .. }),
+    };
+    let step = match &app.write {
+        WriteState::Idle => 0,
+        WriteState::Confirming(_) => 1,
+        WriteState::Pending { .. } => 2,
+        WriteState::Verifying { .. } => 3,
+        WriteState::Success { .. } => 4,
+        WriteState::Failed { .. } => 5,
+    };
+    let chain = if bands_write {
+        let names = [
+            "DRAFT",
+            "REVIEW",
+            "PENDING",
+            "VERIFYING",
+            "VERIFIED",
+            "FAILED",
+        ];
+        let mut spans = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(if i == 5 { " | " } else { " ▸ " }, dim));
+            }
+            if i == step {
+                let colour = match step {
+                    4 => t.ok,
+                    5 => t.danger,
+                    0 => t.fg,
+                    _ => t.warn,
+                };
+                spans.push(Span::styled(
+                    format!("[{name}]"),
+                    Style::default().fg(colour).add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(name.to_string(), dim));
+            }
+        }
+        Line::from(spans)
+    } else {
+        Line::from(Span::styled(
+            truncate(&format!("another write is open: {}", app.write.label()), w),
+            Style::default().fg(t.warn),
+        ))
+    };
+    let mut cost = String::from("! write costs 10-30 s offline");
+    if app.write.is_busy() {
+        cost.push_str(&format!(" · {}", app.write.label()));
+    } else {
+        cost.push_str(" while the router applies it");
+    }
+    let cost_style = match &app.write {
+        WriteState::Failed { .. } => Style::default().fg(t.danger),
+        WriteState::Success { .. } => Style::default().fg(t.ok),
+        _ => Style::default().fg(t.warn),
+    };
+    // The keys row is the last one a short panel keeps, so it carries the
+    // undo target and the way to the write log at every size.
+    let undo = match app.undo_mask.as_ref().filter(|m| !m.is_empty()) {
+        Some(mask) => format!(
+            "[u] undo to 0x{}",
+            crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask))
         ),
-        t,
+        None => "[u] undo".to_string(),
+    };
+    let keys = fit_form(
+        w,
+        &[
+            format!("[a] apply · {undo} · [A] re-apply · each opens a review that asks y · [d] write log"),
+            format!("[a] apply · {undo} · [A] re-apply · [d] write log"),
+            format!("[a] apply · {undo} · [A] re-apply · [d] log"),
+            format!("[a] apply · {undo} · [A] re-apply"),
+        ],
     );
+    let mut rows = vec![
+        (0, chain),
+        (1, Line::from(Span::styled(truncate(&cost, w), cost_style))),
+        (
+            2,
+            Line::from(Span::styled(keys, Style::default().fg(t.accent))),
+        ),
+    ];
+    match app.undo_mask.as_ref().filter(|m| !m.is_empty()) {
+        Some(mask) => rows.push((
+            3,
+            Line::from(Span::styled(
+                truncate(
+                    &format!(
+                        "back to 0x{} ({} bands) · u",
+                        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask)),
+                        mask.len()
+                    ),
+                    w,
+                ),
+                Style::default().fg(t.fg),
+            )),
+        )),
+        None => rows.push((
+            5,
+            Line::from(Span::styled(
+                truncate(
+                    "recovery: no undo point yet · a verified write leaves one",
+                    w,
+                ),
+                dim,
+            )),
+        )),
+    }
+    match &app.last_apply {
+        Some(last) => {
+            let applied =
+                crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&last.bands));
+            rows.push((
+                4,
+                Line::from(Span::styled(
+                    truncate(
+                        &format!(
+                            "last {} ago · {} · 0x{applied} · {} bands · {}",
+                            dur(last.at.elapsed().as_secs()),
+                            mode_label(&last.mode),
+                            last.bands.len(),
+                            last.verdict
+                        ),
+                        w,
+                    ),
+                    dim,
+                )),
+            ));
+        }
+        None => {
+            let n = app.band_log.len();
+            let text = if n == 0 {
+                "log: no band write this session · d shows the write log".to_string()
+            } else {
+                format!(
+                    "log: {n} entr{} this session · d shows the write log",
+                    if n == 1 { "y" } else { "ies" }
+                )
+            };
+            rows.push((6, Line::from(Span::styled(truncate(&text, w), dim))));
+        }
+    }
+    let title = fit_form(
+        w,
+        &[
+            "WRITE SAFETY · control · changes the router".into(),
+            "WRITE SAFETY".into(),
+        ],
+    );
+    draw_rows(f, area, decision_panel(title, t), rows);
 }
 
 // ------------------------------------------------------------ radio details
@@ -10453,46 +10995,151 @@ mod tests {
         (top, bottom - top + 1, col)
     }
 
-    /// The wide Bands tab sizes the fixed panels to their lists and gives the
-    /// rows over them to the preset list, never below its floor.
+    /// The wide Bands tab keeps every other zone at the rows it wants and
+    /// gives the rows over them to the band history, which spends them on the
+    /// per band table and then on the band and carrier changes.
     #[test]
-    fn the_wide_bands_tab_gives_its_surplus_to_the_presets() {
+    fn the_wide_bands_tab_gives_its_surplus_to_the_history() {
         let mut app = fixture_app();
         app.tab = Tab::Bands;
-        // A 160x48 terminal: the body is two rows shorter.
-        let rows = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
-        let (_, apply_h, _) = box_named(&rows, "4 APPLY / VERIFY");
-        assert_eq!(
-            apply_h,
-            super::BANDS_APPLY_ROWS as usize,
+        app.demo_history(480);
+        let history = "OBSERVED BAND HISTORY";
+        let control = |rows: &[String]| {
+            rows.iter()
+                .position(|r| r.contains("CONTROL"))
+                .unwrap_or_else(|| panic!("no CONTROL line:\n{}", rows.join("\n")))
+        };
+        let short = panel_rows(160, 35, |f, a| super::bands_tab(f, a, &app));
+        let tall = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
+        let (s_top, s_h, _) = box_named(&short, history);
+        let (t_top, t_h, _) = box_named(&tall, history);
+        assert_eq!(s_top, t_top, "the zones above the history keep their rows");
+        assert_eq!(t_h - s_h, 11, "every added row goes to the history");
+        for rows in [&short, &tall] {
+            let (top, h, _) = box_named(rows, history);
+            assert_eq!(
+                top + h,
+                control(rows),
+                "the history ends on the CONTROL line"
+            );
+        }
+        let table = |rows: &[String]| rows.iter().any(|r| r.contains("SINR median"));
+        assert!(!table(&short), "{}", short.join("\n"));
+        assert!(table(&tall), "{}", tall.join("\n"));
+        assert!(
+            tall.iter().any(|r| r.contains("B1") && r.contains("100%")),
             "{}",
-            rows.join("\n")
+            tall.join("\n")
         );
-        let (m_top, m_h, m_col) = box_named(&rows, "2 BAND MATRIX");
-        let m_w = rows[m_top]
-            .chars()
-            .skip(m_col)
-            .take_while(|&c| c != '┐')
-            .count()
-            + 1;
-        let lines = super::matrix_lines(&app, m_w - 2, true).len();
-        assert_eq!(m_h, lines + 2, "the matrix is its lines plus borders");
-        let (p_top, p_h, _) = box_named(&rows, "5 PRESETS");
-        assert_eq!(p_top, m_top + m_h, "the presets sit under the matrix");
-        let (log_top, _, _) = box_named(&rows, "6 WRITE LOG");
-        assert_eq!(
-            p_top + p_h,
-            log_top,
-            "the presets run down to the write log"
+        let changes = |rows: &[String]| {
+            rows.iter()
+                .any(|r| r.contains("band and carrier changes · newest first"))
+        };
+        assert!(changes(&tall), "{}", tall.join("\n"));
+        assert!(
+            tall.iter()
+                .any(|r| r.contains("no band or carrier change in these reads")),
+            "a session without a change says so: {}",
+            tall.join("\n")
         );
 
-        // A 160x32 terminal keeps the preset floor however long the matrix is.
-        let short = panel_rows(160, 30, |f, a| super::bands_tab(f, a, &app));
-        let (_, p_h, _) = box_named(&short, "5 PRESETS");
+        // A read on another band is listed with both sides of the edge.
+        let last = app.net.radio.samples().last().cloned().expect("demo reads");
+        let mut moved = last.clone();
+        moved.at_ms = last.at_ms + app.radio_cadence_ms();
+        moved.band = Some("B3".into());
+        moved.earfcn_dl = Some(1300);
+        app.net.radio.push(moved);
+        let tall = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
         assert!(
-            p_h >= super::BANDS_PRESETS_MIN_H as usize,
-            "{p_h} rows:\n{}",
-            short.join("\n")
+            tall.iter().any(|r| r.contains("band B1 → B3")),
+            "{}",
+            tall.join("\n")
+        );
+    }
+
+    /// The monitor stays above the control at every size: what the radio
+    /// serves is read before anything that writes, and the write safety is
+    /// the last zone. The band history never claims a day it does not keep.
+    #[test]
+    fn the_bands_tab_keeps_monitor_above_control() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        app.demo_history(480);
+        for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let screen = crate::ui::render_to_string(&app, w, h);
+            let row = |needle: &str| {
+                screen
+                    .lines()
+                    .position(|l| l.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle:?} missing at {w}x{h}\n{screen}"))
+            };
+            let order = [
+                row("SERVING CELL"),
+                row("BAND MATRIX"),
+                row("CONTROL"),
+                row("CURRENT CONFIGURATION"),
+                row("WRITE SAFETY"),
+            ];
+            assert!(
+                order.windows(2).all(|p| p[0] < p[1]),
+                "monitor, matrix, control, configuration, safety at {w}x{h}: {order:?}\n{screen}"
+            );
+            assert!(!screen.contains("24 h"), "no day is claimed at {w}x{h}");
+        }
+    }
+
+    /// Each source row of the matrix says one thing about a band: what the
+    /// device advertises, what its mask allows, what the draft would change,
+    /// what a read carried and what serves now. None stands in for another.
+    #[test]
+    fn the_bands_tab_names_what_each_band_source_says() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        app.bands_supported = vec![1, 3, 5];
+        app.bands_selected = vec![1, 66];
+        let mut read = crate::network::radio::RadioSample::from_snapshot(
+            app.snap.as_ref().expect("fixture snapshot"),
+            1,
+        );
+        read.band = Some("B3".into());
+        app.net.radio.push(read);
+        let screen = crate::ui::render_to_string(&app, 120, 40);
+        let row = |label: &str| -> Vec<char> {
+            screen
+                .lines()
+                .find(|l| l.starts_with(&format!("│ {label} ")))
+                .unwrap_or_else(|| panic!("no {label} row\n{screen}"))
+                .chars()
+                .collect()
+        };
+        let band = row("band");
+        let col = |token: &str| -> usize {
+            let text: String = band.iter().collect();
+            let byte = text
+                .find(&format!(" {token}"))
+                .unwrap_or_else(|| panic!("{token} missing: {text}"))
+                + 1;
+            text[..byte].chars().count()
+        };
+        let at = |label: &str, token: &str| row(label)[col(token)];
+        assert_eq!(at("supported", "[B66]!"), '!', "B66 is not advertised");
+        assert_eq!(at("supported", "[B1]"), '✓');
+        assert_eq!(at("allowed", "[B1]"), '■', "the mask allows B1");
+        assert_eq!(at("allowed", "[B66]!"), '·', "the mask lacks B66");
+        assert_eq!(at("draft", "[B66]!"), '+', "the draft adds B66");
+        assert_eq!(at("draft", "B3"), '−', "the draft drops B3");
+        assert_eq!(at("draft", "[B1]"), '■', "the draft keeps B1");
+        assert_eq!(at("seen", "B3"), '●', "a read carried B3");
+        assert_eq!(at("seen", "[B66]!"), '·', "no read carried B66");
+        let serving: String = row("serving")[col("[B1]")..col("[B1]") + 3]
+            .iter()
+            .collect();
+        assert_eq!(serving, "PCC", "B1 serves\n{screen}");
+        assert_eq!(at("serving", "B3"), '·', "seen is not serving");
+        assert!(
+            screen.contains("an allowed band is not a carrier"),
+            "{screen}"
         );
     }
 }

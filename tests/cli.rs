@@ -181,9 +181,12 @@ fn preview_renders_a_fixture_without_a_router() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("SERVING CELL"), "{text}");
-    assert!(text.contains("PRESETS"), "merge presets vanished\n{text}");
     assert!(
-        text.contains("B1 + B3") || text.contains("B1+B3"),
+        text.contains("PROPOSED CONFIGURATION"),
+        "the draft beside the device vanished\n{text}"
+    );
+    assert!(
+        text.contains("= device · nothing to apply"),
         "the merge line vanished\n{text}"
     );
     assert!(text.contains("q quit"), "the status bar vanished\n{text}");
@@ -241,7 +244,7 @@ fn preview_needs_no_config_file_but_the_router_commands_still_do() {
         "a layout review must work on a fresh machine: {}",
         stderr(&out)
     );
-    assert!(stdout(&out).contains("PRESETS"));
+    assert!(stdout(&out).contains("BAND MATRIX"));
 
     // The strict loader is only relaxed for the offline commands: a router
     // command with no config still exits 3.

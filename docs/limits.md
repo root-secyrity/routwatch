@@ -731,13 +731,21 @@ why each one is stated instead of hidden.
   terminal instead of a side column of about a third of it. Under 13 rows the band keeps
   the side by side split, because a clients pane squeezed into 6 rows of a short terminal
   would lose the rows the events panel gained.
-- **The Bands write log takes the body width when the body can afford it**: at 29 body rows
-  or more the tab takes a 6 row band off the bottom for the log and leaves the columns above
-  it, so the router's own verdict reads on one row rather than wrapped in a left column of
-  40 to 54 cells. Under 29 rows the log keeps that column, narrower but never clipped, and a
-  short body is not asked to spend six of its rows on a panel that is empty until a write is
-  attempted. The stacked tier under 100 columns has no columns at all: there the log is the
-  last region and already as wide as the body.
+- **The Bands write log lives in the radio details, not on the page**: `d` opens it under the
+  presets and the mask, as wide as the screen, so the router's own verdict reads on one row.
+  A log longer than the screen is reached by scrolling the overlay, never cut, and its last row
+  is always the footer that says it is memory only. The keys row of the write safety names `d`
+  at every size, and a safety panel with room also counts the entries, so a write that happened
+  is never out of sight.
+- **The Bands page reads top down, monitor before control**: the serving carrier and what the
+  router says about NR and a second carrier, the band matrix, the band history when the body has
+  rows for it, then a rule that says everything below writes, the current and the proposed
+  configuration side by side, and the write safety last. The matrix gives each band one column
+  and one row per source (supported, allowed, draft, seen, serving), so an allowed band is never
+  drawn as a carrier and a band a read carried is never drawn as allowed. The history takes only
+  the rows the other zones leave and is gone below its floor; rows it has to spare list the
+  band and carrier changes of the session, newest first, and say so when there was none; a shorter terminal then drops the
+  monitor whole, then the matrix, and a squeezed matrix keeps its class, band and allowed rows.
 
 ![routwatch align](screenshots/more/10-align.png)
 
