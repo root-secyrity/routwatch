@@ -159,7 +159,8 @@ pub(crate) struct RadioZone {
 /// The height of each zone, 0 for a dropped one. Zones are dropped by their
 /// `drop` order until the minimums fit; the spare rows then raise the zones
 /// toward what they want, the least droppable first, and what is left goes
-/// to the growing zones (or the last zone, so the tab ends on its bottom row).
+/// to the growing zones (or the last zone, so the tab ends on its bottom row
+/// unless its caller clamps a zone afterwards).
 pub(crate) fn radio_zones(zones: &[RadioZone], avail: u16) -> Vec<u16> {
     let mut kept = vec![true; zones.len()];
     let need = |kept: &[bool]| -> u32 {
@@ -1847,7 +1848,7 @@ fn throughput_panel(f: &mut Frame, area: Rect, app: &App) {
     let rx: Vec<u64> = app.history_dl.iter().map(|v| v.max(0.0) as u64).collect();
     let tx: Vec<u64> = app.history_ul.iter().map(|v| v.max(0.0) as u64).collect();
     let samples = rx.len().max(tx.len());
-    let secs = (samples as u64 * app.refresh_ms.max(1) / 1000).max(1);
+    let secs = ((samples as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1);
 
     // No sample means no window: a "last 1s" title would be a claim about data
     // that does not exist yet.
@@ -1901,7 +1902,7 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     let tx: Vec<u64> = app.history_ul.iter().map(|v| v.max(0.0) as u64).collect();
     let samples = rx.len().max(tx.len());
     let window = plot_window(app);
-    let record_secs = (samples as u64 * app.refresh_ms.max(1) / 1000).max(1);
+    let record_secs = ((samples as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1);
     let secs_per_sample = (app.refresh_ms.max(1) / 1000).max(1);
     // One sample is not a trend: it keeps the single column it really is. A
     // reading resampled across the window draws a flat line with a gap after
@@ -2778,9 +2779,10 @@ pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
     zones[4].want = (5 + proposal_warnings(app).len() as u16).min(zones[4].want);
     let mut heights = radio_zones(&zones, area.height);
     // A history under its floor would draw an axis with no band on it, so
-    // those rows go to the write safety instead.
+    // those rows go to the write safety, up to the rows it fills; the rest
+    // stay under the last panel.
     if heights[2] < BANDS_HISTORY_MIN_H {
-        heights[5] += heights[2];
+        heights[5] = (heights[5] + heights[2]).min(zones[5].want.max(heights[5]));
         heights[2] = 0;
     }
     // A history taller than its content would draw blank rows inside its
@@ -2929,8 +2931,9 @@ fn bands_monitor(f: &mut Frame, area: Rect, app: &App) {
         (0, Line::from(head)),
         (1, Line::from(Span::styled(truncate(&link, lw), fg))),
     ];
-    // A panel with a fourth row gives the EARFCN its own line rather than
-    // leaving that row blank beside the NR panel.
+    // A panel short of a fourth row joins the ids and the EARFCN on one line;
+    // once a fourth row fits, the EARFCN takes it instead of leaving it blank
+    // beside the NR panel.
     if with_earfcn.chars().count() <= lw && left.height < 6 {
         carrier.push((2, Line::from(Span::styled(with_earfcn, fg))));
     } else {
@@ -3489,16 +3492,23 @@ fn bands_history(f: &mut Frame, area: Rect, app: &App) {
         // on the first row of each only.
         let drawn = seen.len().min(band_rows);
         let spare = height - lines.len() - 1;
+        // A remainder that does not divide evenly goes one row each to the
+        // first strips, so no row stays idle while a strip could take it.
         let extra = (spare.checked_div(drawn).unwrap_or(0)).min(BANDS_STRIP_MAX_H - 1);
-        if extra > 0 {
+        let rest = if extra < BANDS_STRIP_MAX_H - 1 {
+            spare - drawn * extra
+        } else {
+            0
+        };
+        if extra > 0 || rest > 0 {
             let blank = Span::styled(" ".repeat(BANDS_HISTORY_LABEL_W + 1), dim);
-            let mut thick = Vec::with_capacity(lines.len() + drawn * extra);
+            let mut thick = Vec::with_capacity(lines.len() + drawn * extra + rest);
             for (i, line) in lines.into_iter().enumerate() {
                 if i < drawn {
                     let mut copy = line.clone();
                     copy.spans[0] = blank.clone();
                     thick.push(line);
-                    thick.extend(std::iter::repeat_n(copy, extra));
+                    thick.extend(std::iter::repeat_n(copy, extra + usize::from(i < rest)));
                 } else {
                     thick.push(line);
                 }
@@ -7705,7 +7715,7 @@ fn speed_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
         1 => "SPEED · 1 sample, collecting".to_string(),
         n => format!(
             "SPEED · last {}s",
-            (n as u64 * app.refresh_ms.max(1) / 1000).max(1)
+            ((n as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1)
         ),
     };
     // A narrow panel clips the long title mid-word; the readings below already
@@ -7811,7 +7821,7 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                 .radio
                 .samples()
                 .find(|s| s.at_ms <= now && now - s.at_ms < window * 1000)
-                .map(|oldest| ((now - oldest.at_ms + cadence) / 1000).min(window))
+                .map(|oldest| ((now - oldest.at_ms).saturating_add(cadence) / 1000).min(window))
         })
         .unwrap_or(0);
     let block = panel(format!("SIGNAL GRAPHS · last {held}s"), t);
@@ -11259,23 +11269,47 @@ mod tests {
     }
 
     /// No Bands panel draws a row with nothing between its borders, at any
-    /// size and with or without NR in the read: rows the content cannot use
-    /// stay under the last panel.
+    /// size, with or without NR in the read, and with one band or two (strip
+    /// rows that do not divide evenly between the bands): rows the content
+    /// cannot use stay under the last panel.
     #[test]
     fn the_tall_bands_tab_leaves_no_idle_rows() {
         let fixtures = [
             include_str!("../../fixtures/sample-snapshot.json"),
             include_str!("../../fixtures/sample-snapshot-5g.json"),
         ];
+        let mut sessions = Vec::new();
         for json in fixtures {
             let mut app = fixture_app();
             let snap: crate::model::Snapshot = serde_json::from_str(json).expect("fixture");
             app.on_snapshot(snap, 432);
             app.tab = Tab::Bands;
             app.demo_history(480);
-            // The tab area of a full screen: two header rows and a status row.
-            for (w, h) in [(80u16, 21u16), (100, 27), (120, 37), (160, 42), (200, 52)] {
-                let rows = panel_rows(w, h, |f, a| super::bands_tab(f, a, &app));
+            sessions.push(app);
+        }
+        let mut two = fixture_app();
+        two.tab = Tab::Bands;
+        two.demo_history(480);
+        let last = two.net.radio.samples().last().cloned().expect("demo reads");
+        let mut moved = last.clone();
+        moved.at_ms = last.at_ms + two.radio_cadence_ms();
+        moved.band = Some("B3".into());
+        moved.earfcn_dl = Some(1300);
+        two.net.radio.push(moved);
+        assert_eq!(
+            super::bands_seen(&two).len(),
+            2,
+            "the second session has two bands"
+        );
+        sessions.push(two);
+        // The tab areas of the full screens (two header rows and a status
+        // row), then every height of a wide screen.
+        let sizes = [(80u16, 21u16), (100, 27), (120, 37), (160, 42), (200, 52)]
+            .into_iter()
+            .chain((21u16..=60).map(|h| (160, h)));
+        for (w, h) in sizes {
+            for app in &sessions {
+                let rows = panel_rows(w, h, |f, a| super::bands_tab(f, a, app));
                 let grid: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
                 for (y, row) in grid.iter().enumerate() {
                     for (x, c) in row.iter().enumerate() {

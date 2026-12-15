@@ -83,7 +83,9 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   and the missed reads. They are computed at most once per new read, never per frame. A replay
   counts reads and missed reads against the pace the recording was taken at (the median spacing
   of its frames), not against the refresh in the config that plays it; a pace longer than one day
-  is held to one day, so a frame with a wild stamp cannot overflow the read counts.
+  is held to one day, so a frame with a wild stamp cannot overflow the read counts, and a
+  refresh written by hand into the config cannot overflow the ages and windows a frame derives
+  from it.
 - **Radio events**: one list, held in memory for the session or the loaded recording, records each
   edge once: a cell, carrier or band change, a missed-read gap (stamped when the reads resume), a
   read with a value outside the accept range, and a confirmed Align direction. Replaying the same

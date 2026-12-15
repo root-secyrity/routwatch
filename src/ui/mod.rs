@@ -3957,6 +3957,26 @@ mod tests {
         }
     }
 
+    /// A refresh period the config holds by hand reaches every frame
+    /// unclamped, so the ages, windows and stale limits derived from it
+    /// saturate instead of overflowing (a panic in a debug build).
+    #[test]
+    fn a_wild_refresh_never_overflows_a_frame() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        app.refresh_ms = u64::MAX;
+        for tab in Tab::ALL {
+            app.select_tab(tab);
+            for view in [View::Full, View::Lite, View::Dense, View::Gauges] {
+                app.view = view;
+                assert!(
+                    !render_to_string(&app, 120, 40).is_empty(),
+                    "{tab:?} {view:?}"
+                );
+            }
+        }
+    }
+
     fn help_frame(w: u16, h: u16, allow_write: bool) -> String {
         let mut app = fixture_app();
         app.allow_write = allow_write;
