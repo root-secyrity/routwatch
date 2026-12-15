@@ -715,11 +715,31 @@ why each one is stated instead of hidden.
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is
-  `HOLD HERE`, drawn as a dash rather than a slope. A window with nothing to compare against
-  (no earlier 15 s of reads, or not one read in the current window) reads
-  `NOT COMPARABLE YET` with no arrow, and the tab says how many seconds of reads it still
-  needs instead of inventing a direction. The peak is the best rolling 15 s average of the
-  current serving cell, not a record, and a PCI change clears it and says so on screen.
+  `HOLD HERE`, drawn as a dash rather than a slope. Each of the two windows needs two reads
+  at least one second apart before it counts (`ALIGN_MIN_READS`, `ALIGN_MIN_COVER_MS`), an
+  operational floor and not a field calibration: one read is a value, not an average. A
+  window short of that reads `NOT COMPARABLE YET` with no arrow, and the tab says how many
+  seconds of reads it still needs instead of inventing a direction. A SINR that is not a
+  finite number is not a read. The peak is the best rolling 15 s average of the current
+  serving cell taken from a window that meets the same floor, not a record. The serving
+  cell is keyed the way the cell catalog keys it, carrier and PCI, with the band standing
+  in for a missing carrier, so the same PCI on another carrier is another cell; a change
+  clears the peak and says so on screen. A read without a SINR that names another cell
+  retires the old verdict at once: the title names the new cell and the verdict waits for
+  its first reads, so an old direction never stands under a new cell's name.
+- **A stretch of more than 5 s without a read breaks the hold time and the peak**: the
+  hold time counts only reads joined by stretches of at most `HELD_GAP_MAX_MS` (5000 ms,
+  three reads at the 1748 ms p95 radio interval measured on the H122-373 firmware on
+  2026-11-12), and a window holding a longer stretch is not a peak. A stretch of exactly
+  5000 ms still joins. The refresh can be set up to 10 s, and above 5 s every stretch
+  breaks: the tab can still show a direction but no hold time and no peak, and at 10 s a
+  15 s window often holds one read, so the direction is often `NOT COMPARABLE YET`. This
+  limit answers when evidence stops being continuous; how long the strip carries a read
+  before drawing a gap (three poll intervals, below) is a separate question, and neither
+  value is derived from the other.
+- **A replayed recording keeps its own time on the Align tab**: each read is stamped with
+  the recorded frame's time, so the windows measure the recording and not how fast it is
+  played back.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
   window and the higher read of the two. The strip's height follows the panel, up to four
@@ -778,7 +798,7 @@ why each one is stated instead of hidden.
   rows 21 to 26 and 45 to 50, and the peak to 12.0 dB before the change and 2.0 dB on the
   new cell after it. The still side is designed as well: `fixtures/stationary.csv` holds
   200 reads at 4 s spacing whose SINR swings 1.202 dB around 2.0 dB, and a test holds the
-  tab to `NOT COMPARABLE YET` on the first four rows and `HOLD HERE` on the other 196, with
+  tab to `NOT COMPARABLE YET` on the first five rows and `HOLD HERE` on the other 195, with
   no arrow turned anywhere in the file. Both files are synthetic, built for the engine and
   not captured from a device. That proves the arithmetic, the deadband crossing, the reset
   and the directionless window; the shape of a real sweep, with the firmware's own update

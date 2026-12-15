@@ -426,7 +426,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     }
     let sig = &s.signal;
     let view = app.align_view();
-    let sample_pci = app.align_samples.back().and_then(|s| s.pci);
+    let serving = serving_cell(sig, app);
     let inner_w = area.width.saturating_sub(2) as usize;
     let dim = Style::default().fg(t.dim);
     let colour = view
@@ -454,7 +454,7 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     // flat face draws one, and on the first zone's border when the zones are
     // boxed, because a frame around boxes repeats a border the boxes already
     // draw and charges the face two rows and two columns for it.
-    let ident = format!("ALIGN · {}", cell_line(sig, sample_pci));
+    let ident = format!("ALIGN · {}", cell_line(&serving));
     let block = panel(ident.clone(), t);
     // A tall panel draws each zone in a box of its own, the way the dashboard
     // separates its panels; the box's borders sit on the rows the gap tier
@@ -578,22 +578,43 @@ fn age_text(newest_ms: u64, at_ms: u64) -> String {
     }
 }
 
-/// The cell the readings belong to, named once in the panel title: its band,
-/// its downlink carrier and its PCI. The composite the firmware reports is
-/// handed to the one parser that already owns it, so this line cannot disagree
-/// with the signal log about a cell.
-fn cell_line(sig: &crate::model::Signal, sample_pci: Option<u32>) -> String {
+/// The cell the align readings belong to: band, downlink carrier and PCI, all
+/// from one source so a carrier is never paired with another cell's PCI.
+///
+/// The newest align read names each field it carries, because the readings
+/// on screen are its readings; the snapshot fills only a field that read
+/// lacks (a sweep row without its band and carrier columns) or stands alone
+/// when the ring is empty. When the serving cell moved and no read with a SINR
+/// has come from the new one (`App::align_cell_gap`), the snapshot names the
+/// whole cell, since the newest read belongs to the cell that was left.
+fn serving_cell(
+    sig: &crate::model::Signal,
+    app: &App,
+) -> (Option<String>, Option<u32>, Option<u32>) {
     let (dl, _) = sig
         .earfcn
         .as_deref()
         .map(crate::signal_history::parse_earfcn)
         .unwrap_or((None, None));
-    // The align reads carry their own PCI, and a cell change is the event this
-    // tab reports, so the sample's cell wins over the snapshot's older one.
-    let pci = sample_pci.or(sig.pci);
+    let snapshot = (sig.band.clone(), dl, sig.pci);
+    match app.align_samples.back() {
+        Some(read) if !app.align_cell_gap => (
+            read.band.map(|b| format!("B{b}")).or(snapshot.0),
+            read.earfcn_dl.or(snapshot.1),
+            read.pci.or(snapshot.2),
+        ),
+        _ => snapshot,
+    }
+}
+
+/// The cell the readings belong to, named once in the panel title. The
+/// composite carrier the firmware reports is handed to the one parser that
+/// already owns it, so this line cannot disagree with the signal log.
+fn cell_line(serving: &(Option<String>, Option<u32>, Option<u32>)) -> String {
+    let (band, dl, pci) = serving;
     format!(
         "{} · earfcn {} · pci {}",
-        sig.band.clone().unwrap_or_else(|| "-".into()),
+        band.clone().unwrap_or_else(|| "-".into()),
         dl.map_or("-".to_string(), |v| v.to_string()),
         pci.map_or("-".to_string(), |v| v.to_string()),
     )
@@ -904,7 +925,7 @@ fn align_face_of(
     for (i, text) in ledger_table_rows(
         app,
         sig,
-        app.align_samples.back().and_then(|s| s.pci),
+        serving_cell(sig, app).2,
         crate::app::unix_now(),
         ledger_rows,
         inner_w,
@@ -6327,6 +6348,50 @@ mod tests {
         app
     }
 
+    /// The ALIGN header names one cell. A snapshot that moves to another
+    /// carrier with no SINR pushes no align sample, so the sample ring keeps
+    /// the cell the reads came from while the header's band and ARFCN come
+    /// from the new snapshot: the title must not pair the two.
+    #[test]
+    fn the_align_header_never_pairs_a_new_carrier_with_an_old_pci() {
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        let mut snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../../fixtures/sample-snapshot.json"))
+                .expect("fixture snapshot");
+        snap.signal.sinr_db = Some(1.0);
+        snap.signal.band = Some("B1".into());
+        snap.signal.earfcn = Some("DL:100 UL:18100".into());
+        snap.signal.pci = Some(42);
+        app.on_snapshot(snap.clone(), 0);
+
+        // The next read moves cell and carries no SINR at all.
+        snap.signal.sinr_db = None;
+        snap.signal.band = Some("B3".into());
+        snap.signal.earfcn = Some("DL:1650 UL:19650".into());
+        snap.signal.pci = Some(11);
+        app.on_snapshot(snap, 0);
+
+        let screen = crate::ui::render_to_string(&app, 120, 40);
+        let ident = screen
+            .lines()
+            .find(|l| l.contains("earfcn"))
+            .unwrap_or_else(|| panic!("no ALIGN title: {screen}"))
+            .to_string();
+        assert!(
+            ident.contains("1650"),
+            "the carrier the snapshot reports: {ident}"
+        );
+        assert!(
+            !ident.contains("pci 42"),
+            "the PCI of the cell the reads came from must not ride the new carrier: {ident}"
+        );
+        assert!(
+            ident.contains("pci 11"),
+            "one snapshot, one cell identity: {ident}"
+        );
+    }
+
     // ------------------------------------------------------------- traffic
 
     /// The lines the panel prints between the budget row and the reset row.
@@ -7350,7 +7415,9 @@ mod tests {
             "the peak row keeps no cell of its own: {peak_row}"
         );
 
-        let changed = sweep_screen(100, 30, 55);
+        // Two rows into the new cell's comparison window: before that the
+        // window it is compared against holds a single read.
+        let changed = sweep_screen(100, 30, 56);
         assert!(changed.contains("peak this session 2.0 dB"), "{changed}");
         assert!(changed.contains("pci 200"), "{changed}");
         assert!(
