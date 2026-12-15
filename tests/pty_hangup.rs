@@ -16,7 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long the child is given to draw its first frame, and how long it is
@@ -60,6 +60,9 @@ struct PtyChild {
     master: Option<RawFd>,
     /// Bytes the drainer has taken off the master side so far.
     drawn: Arc<AtomicU64>,
+    /// Everything the child wrote to its terminal, for a test that reads the
+    /// screen.
+    screen: Arc<Mutex<Vec<u8>>>,
     /// Asks the drainer to let go of the master side.
     stop: Arc<AtomicBool>,
     drainer: Option<std::thread::JoinHandle<()>>,
@@ -103,6 +106,33 @@ impl PtyChild {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("the child drew no settled frame within {DRAW_WINDOW:?}: it never reached its wait");
+    }
+
+    /// The text the child has drawn so far, with the escape sequences and the
+    /// spaces taken out: a terminal library moves the cursor over blank cells
+    /// instead of printing them, so only the glyphs are comparable.
+    fn screen_text(&self) -> String {
+        let raw = self.screen.lock().expect("screen lock").clone();
+        let raw = String::from_utf8_lossy(&raw);
+        let mut out = String::new();
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() || c == '~' {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            } else if c != ' ' {
+                out.push(c);
+            }
+        }
+        out
     }
 
     /// Requires the child to be gone within the window. On a timeout it is
@@ -216,8 +246,10 @@ fn spawn_in_pty(args: &[&str], envs: &[(&str, &str)]) -> PtyChild {
     // frame, which would make this test measure the buffer instead of the
     // wait.
     let drawn = Arc::new(AtomicU64::new(0));
+    let screen = Arc::new(Mutex::new(Vec::new()));
     let stop = Arc::new(AtomicBool::new(false));
     let counter = Arc::clone(&drawn);
+    let copy = Arc::clone(&screen);
     let quit = Arc::clone(&stop);
     let drainer = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -240,6 +272,9 @@ fn spawn_in_pty(args: &[&str], envs: &[(&str, &str)]) -> PtyChild {
                     return;
                 }
                 counter.fetch_add(n as u64, Ordering::SeqCst);
+                copy.lock()
+                    .expect("screen lock")
+                    .extend_from_slice(&buf[..n as usize]);
                 // A terminal answers the cursor position query; a pipe that
                 // only swallows it leaves the child waiting for a reply that
                 // never comes, and the test would then measure the startup
@@ -259,6 +294,7 @@ fn spawn_in_pty(args: &[&str], envs: &[(&str, &str)]) -> PtyChild {
         child,
         master: Some(master),
         drawn,
+        screen,
         stop,
         drainer: Some(drainer),
     }
@@ -414,6 +450,140 @@ fn a_replay_starts_no_probe() {
     child.hang_up();
     child.expect_gone("the replay loop");
     assert!(!sentinel.exists(), "a replay must not start a probe");
+}
+
+/// A recording of the fixture snapshot at `1_700_000_000 + at` for each `at`.
+fn recording_at(dir: &Path, name: &str, ats: &[u64]) -> PathBuf {
+    let raw = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("read the fixture");
+    let snap: routwatch::model::Snapshot = serde_json::from_str(&raw).expect("parse the fixture");
+    let mut text = String::new();
+    for at in ats {
+        let frame = routwatch::record::RecordFrame::new(1_700_000_000 + at, snap.clone());
+        text.push_str(&serde_json::to_string(&frame).expect("frame json"));
+        text.push('\n');
+    }
+    let path = dir.join(format!("{name}.rwr"));
+    std::fs::write(&path, text).expect("write the recording");
+    path
+}
+
+/// The pace the Align evidence states for one replay of `rec` under `cfg`,
+/// read off the screen the real binary drew.
+fn replayed_pace(dir: &Path, cfg: &Path, rec: &Path) -> String {
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+    let mut child = spawn_in_pty(
+        &[
+            "--config",
+            cfg.to_str().expect("utf-8 path"),
+            "--tab",
+            "align",
+            "replay",
+            rec.to_str().expect("utf-8 path"),
+            "--speed",
+            "1",
+        ],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    let text = child.screen_text();
+    child.hang_up();
+    child.expect_gone("the replay loop");
+    let at = text
+        .find("every")
+        .expect("the Align evidence states a pace");
+    text[at..].chars().take_while(|c| *c != '│').collect()
+}
+
+/// The config polls every 2 s; each recording carries its own pace, and the
+/// replay judges its radio evidence by the recording. A recording too short
+/// to have a pace keeps the config's.
+#[test]
+fn a_replay_paces_by_the_recording_not_the_refresh() {
+    let dir = Scratch::new("pace");
+    let cfg = offline_config(dir.path());
+    let irregular = [0, 3, 6, 10, 13, 16, 19, 23, 26, 29, 32, 36, 39, 42];
+    let gap: Vec<u64> = (0..20).chain(300..320).collect();
+    let cases: [(&str, Vec<u64>, &str); 4] = [
+        ("regular", (0..40).collect(), "every1.0s"),
+        ("irregular", irregular.to_vec(), "every3.0s"),
+        ("gap", gap, "every1.0s"),
+        ("short", vec![0], "every2.0s"),
+    ];
+    for (name, ats, want) in cases {
+        let rec = recording_at(dir.path(), name, &ats);
+        let got = replayed_pace(dir.path(), &cfg, &rec);
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+/// A replay rebuilds CELLS SEEN from its own frames, in memory: the live
+/// catalog on disk is neither shown nor written.
+#[test]
+fn a_replay_never_writes_the_live_cell_catalog() {
+    let dir = Scratch::new("replay-cells");
+    let data = dir.path().join("data");
+    let catalog = data.join("routwatch").join("cells.json");
+    std::fs::create_dir_all(catalog.parent().expect("parent")).expect("create the data home");
+    let live = r#"[{"band":"B7","pci":999,"earfcn_dl":3100,"earfcn_ul":null,"tac":null,"first_seen":1600000000,"last_seen":1600000000,"rows":1,"best_sinr":null,"best_sinr_at":null,"earfcn_unknown":false}]"#;
+    std::fs::write(&catalog, live).expect("seed the live catalog");
+    let (seeded, warn) = routwatch::cells::read_records(&catalog);
+    assert_eq!(
+        (seeded.len(), warn),
+        (1, None),
+        "the seed is a valid catalog"
+    );
+
+    let rec = recording_at(dir.path(), "cells", &(0..40).collect::<Vec<_>>());
+    let mut child = spawn_in_pty(
+        &[
+            "--tab",
+            "align",
+            "replay",
+            rec.to_str().expect("utf-8 path"),
+            "--speed",
+            "1",
+        ],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    let text = child.screen_text();
+    child.hang_up();
+    child.expect_gone("the replay loop");
+
+    let at = text.rfind("CELLSSEEN").expect("the ledger is drawn");
+    let ledger = &text[at..];
+    assert!(ledger.contains("B1481100"), "the replayed cell: {ledger}");
+    assert!(
+        !ledger.contains("999"),
+        "the live catalog leaked in: {ledger}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&catalog).expect("read the catalog"),
+        live,
+        "a replay must not write the live catalog"
+    );
+    let files: Vec<_> = walk(&data);
+    assert_eq!(files, vec![catalog], "a replay adds no file");
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("read the dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 #[test]

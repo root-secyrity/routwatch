@@ -16,7 +16,9 @@ fn f32_of(n: &Node, key: &str) -> Option<f32> {
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '.')
         .collect();
-    cleaned.parse().ok()
+    // A run of digits too long for an f32 parses to infinity, and infinity is
+    // not a reading: it would poison every average after it.
+    cleaned.parse().ok().filter(|v: &f32| v.is_finite())
 }
 
 fn u32_of(n: &Node, key: &str) -> Option<u32> {
@@ -29,6 +31,16 @@ fn u64_of(n: &Node, key: &str) -> Option<u64> {
 
 fn s_of(n: &Node, key: &str) -> Option<String> {
     n.value(key).map(|v| v.trim().to_string())
+}
+
+/// "1812500kHz" -> 1812500 ; a value without the kHz unit is no kHz reading.
+fn freq_khz(n: &Node, key: &str) -> Option<u32> {
+    let raw = n.value(key)?;
+    if !raw.to_ascii_lowercase().contains("khz") {
+        return None;
+    }
+    let digits: String = raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
 }
 
 /// "2120000kHz" -> 2120 ; "19300" -> 19300 (as-is when no unit)
@@ -44,8 +56,8 @@ fn freq_mhz(n: &Node, key: &str) -> Option<u32> {
 }
 
 /// MCS values arrive packed, one number per carrier:
-/// "mcsDownCarrier1Code0:15 mcsDownCarrier1Code1:0" -> [15, 0]
-/// "mcsUpCarrier1:17"                             -> [17]
+/// "mcsDownCarrier1Code0:15 mcsDownCarrier1Code1:0" -> \[15, 0\]
+/// "mcsUpCarrier1:17"                             -> \[17\]
 /// Values are kept in carrier order: index 0 is the primary carrier, which is
 /// what the router's own page shows as "DL MCS".
 fn mcs_values(n: &Node, keys: &[&str]) -> Vec<u8> {
@@ -125,6 +137,8 @@ pub fn parse_signal(n: &Node) -> Signal {
     let nr_sinr = nr_value(n, &["nrsinr", "NRSINR", "nr_sinr"]);
     let nr_dl = freq_mhz(n, "nrdlfreq").or_else(|| freq_mhz(n, "NRDLFREQ"));
     let nr_ul = freq_mhz(n, "nrulfreq").or_else(|| freq_mhz(n, "NRULFREQ"));
+    let nr_dl_khz = freq_khz(n, "nrdlfreq").or_else(|| freq_khz(n, "NRDLFREQ"));
+    let nr_ul_khz = freq_khz(n, "nrulfreq").or_else(|| freq_khz(n, "NRULFREQ"));
     let nr_dl_mcs = mcs_primary(&mcs_values(n, &["nrdlmcs", "NR_DL_MCS", "nr_dl_mcs"]));
     let nr_ul_mcs = mcs_primary(&mcs_values(n, &["nrulmcs", "NR_UL_MCS", "nr_ul_mcs"]));
     let nr_earfcn = s_of(n, "nrearfcn").filter(|v| !v.is_empty());
@@ -153,14 +167,24 @@ pub fn parse_signal(n: &Node) -> Signal {
         other => format!("n?({other}MHz)"),
     });
 
+    // Any one NR field is a partial NR reading worth keeping. Empty tags are no
+    // reading: the H122-373 capture in `matches_reference_parser_on_real_capture`
+    // sends them all empty and still gets None.
     let nr = if nr_rsrp.is_some()
         || nr_rsrq.is_some()
         || nr_sinr.is_some()
         || nr_dl.is_some()
+        || nr_ul.is_some()
         || nr_band.is_some()
         || nr_earfcn.is_some()
         || nr_dl_bw.is_some()
+        || nr_ul_bw.is_some()
         || nr_rank.is_some()
+        || nr_dl_mcs.is_some()
+        || nr_ul_mcs.is_some()
+        || nr_bler.is_some()
+        || nr_cqi.is_some()
+        || nr_txpower.is_some()
     {
         Some(Nr {
             rsrp_dbm: nr_rsrp,
@@ -169,6 +193,8 @@ pub fn parse_signal(n: &Node) -> Signal {
             band: nr_band,
             dl_mhz: nr_dl,
             ul_mhz: nr_ul,
+            dl_khz: nr_dl_khz,
+            ul_khz: nr_ul_khz,
             dl_mcs: nr_dl_mcs,
             ul_mcs: nr_ul_mcs,
             earfcn: nr_earfcn,
@@ -201,6 +227,8 @@ pub fn parse_signal(n: &Node) -> Signal {
         band,
         dl_mhz: freq_mhz(n, "dlfrequency"),
         ul_mhz: freq_mhz(n, "ulfrequency"),
+        dl_khz: freq_khz(n, "dlfrequency"),
+        ul_khz: freq_khz(n, "ulfrequency"),
         dl_bw: s_of(n, "dlbandwidth"),
         ul_bw: s_of(n, "ulbandwidth"),
         earfcn: s_of(n, "earfcn"),
@@ -555,6 +583,34 @@ mod tests {
     /// The radio document of `mock_cpe::RADIOS`, with the second radio off.
     const RADIOS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>0</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios></response>";
 
+    /// A signal figure is a finite measurement. A digit run too long for an
+    /// f32 parses to infinity, and a spelled-out `nan` or `inf` is not a
+    /// figure at all: none may reach the rings. A lower bound such as `>=30dB`
+    /// is still a reading and keeps its value. Range checks on finite values
+    /// are a separate rule and are not made here.
+    #[test]
+    fn a_signal_figure_no_radio_reports_is_not_a_reading() {
+        let huge = "9".repeat(60);
+        let negative = format!("-{huge}");
+        for bad in [huge.as_str(), negative.as_str(), "nan", "inf", "-inf"] {
+            let n = parse(&format!("<response><sinr>{bad}</sinr></response>")).expect("xml");
+            assert_eq!(parse_signal(&n).sinr_db, None, "sinr {bad}");
+            let n = parse(&format!("<response><rsrp>{bad}</rsrp></response>")).expect("xml");
+            assert_eq!(parse_signal(&n).rsrp_dbm, None, "rsrp {bad}");
+        }
+        let floor = parse("<response><sinr>&gt;=30dB</sinr></response>").expect("xml");
+        assert_eq!(
+            parse_signal(&floor).sinr_db,
+            Some(30.0),
+            "a lower bound is a reading"
+        );
+        let real =
+            parse("<response><sinr>-10dB</sinr><rsrp>-95dBm</rsrp></response>").expect("xml");
+        let sig = parse_signal(&real);
+        assert_eq!(sig.sinr_db, Some(-10.0));
+        assert_eq!(sig.rsrp_dbm, Some(-95.0));
+    }
+
     #[test]
     fn parse_wifi_switch_reads_both_radios() {
         let radios = parse_wifi_switch(&parse(RADIOS_XML).expect("xml"));
@@ -783,6 +839,47 @@ mod tests {
         assert_eq!(nr.bler_pct, Some(0.0), "zero BLER is a real reading");
         assert_eq!(nr.cqi, Some(9), "127 is padding, the second carrier wins");
         assert_eq!(nr.txpower_dbm, Some(-25.0));
+    }
+
+    /// An NR uplink MCS or uplink frequency alone is a partial NR reading: it is
+    /// kept, and the fields the firmware did not send stay `None`.
+    #[test]
+    fn a_partial_nr_reading_keeps_the_nr_block() {
+        for xml in [
+            "<response><nrulmcs>NRmcsUpCarrier1:12</nrulmcs></response>",
+            "<response><nrulfreq>3500010kHz</nrulfreq></response>",
+        ] {
+            let s = parse_signal(&parse(xml).unwrap());
+            let nr = s.nr.expect("one NR field keeps the block");
+            assert_eq!(nr.rsrp_dbm, None);
+            assert_eq!(nr.sinr_db, None);
+            assert_eq!(nr.band, None, "no downlink frequency, no band");
+            assert!(!nr.has_figure(), "kept, but no NR line to print");
+        }
+        let s =
+            parse_signal(&parse("<response><nrulfreq>3500010kHz</nrulfreq></response>").unwrap());
+        assert_eq!(s.nr.as_ref().and_then(|n| n.ul_khz), Some(3_500_010));
+        let s = parse_signal(
+            &parse("<response><nrrsrp></nrrsrp><nrulmcs></nrulmcs></response>").unwrap(),
+        );
+        assert!(s.nr.is_none(), "empty NR tags are no reading");
+    }
+
+    /// A kHz frequency keeps its 100 kHz step in `dl_khz`; `dl_mhz` stays the
+    /// whole MHz it always was. A value without the unit is no kHz reading.
+    #[test]
+    fn a_khz_frequency_keeps_its_fraction() {
+        let doc = parse(
+            "<response><dlfrequency>1812500kHz</dlfrequency>\
+             <ulfrequency>1717500kHz</ulfrequency></response>",
+        )
+        .unwrap();
+        let s = parse_signal(&doc);
+        assert_eq!((s.dl_mhz, s.dl_khz), (Some(1812), Some(1_812_500)));
+        assert_eq!((s.ul_mhz, s.ul_khz), (Some(1717), Some(1_717_500)));
+        let s =
+            parse_signal(&parse("<response><dlfrequency>19300</dlfrequency></response>").unwrap());
+        assert_eq!((s.dl_mhz, s.dl_khz), (Some(19300), None));
     }
 
     /// Out-of-range values are rejected rather than shown: a rank of 0 or a

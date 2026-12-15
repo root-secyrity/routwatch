@@ -58,6 +58,24 @@ unattended.
 | A replay starts no probe | `a_replay_starts_no_probe` | `tests/pty_hangup.rs` |
 | The CLI speed test keeps its JSON fields and runs no ping | `speedtest_json_keeps_its_fields_against_a_local_server` | `tests/cli.rs` |
 | A target that starts with `-` is refused before `ping` runs | `ping_refuses_an_option_like_target` | `tests/cli.rs` |
+| A TUI write key sends nothing to the router without `--allow-write` | `no_write_key_reaches_the_worker_without_allow_write` | `src/main.rs` |
+| The router thread refuses a write the session was not allowed, and still reads | `the_worker_refuses_a_write_it_was_not_allowed` | `src/worker.rs` |
+| Every worker command is classified as a read or a write | `every_worker_command_has_a_write_policy` | `src/worker.rs` |
+| Bands `u` reviews the restored mask and writes only on `y` | `the_undo_key_asks_before_it_writes` | `src/main.rs` |
+| A cancelled undo review sends nothing and keeps the undo point | `a_cancelled_undo_review_sends_nothing` | `src/main.rs` |
+| An Align window needs two finite reads a second apart before it judges | `a_window_needs_both_reads_and_cover` | `src/align.rs` |
+| A stretch over 5000 ms without a read is neither held time nor a peak | `the_held_gap_limit_breaks_only_above_its_value` | `src/align.rs` |
+| The same PCI on another carrier is another Align cell | `the_same_pci_on_another_carrier_is_another_cell` | `src/align.rs` |
+| A replayed frame moves the Align view at the recording's time | `a_replayed_frame_moves_the_align_view_and_carries_the_frame_time` | `src/app.rs` |
+| A replay is paced by the median spacing of its frames, not by the config's refresh | `a_recording_sets_its_own_pace` | `src/record.rs` |
+| A recording in the 0.12 format loads every frame and drops an appendix it cannot read | `a_legacy_recording_still_replays_every_frame` | `tests/cli.rs` |
+| A recording in the 0.12 format draws Align, Signal and Bands, its gaps judged at its own pace | `a_legacy_recording_draws_every_radio_tab` | `src/ui/tabs.rs` |
+| The replay a user runs takes its pace from the recording, not from the config's refresh | `a_replay_paces_by_the_recording_not_the_refresh` | `tests/pty_hangup.rs` |
+| A frame with a wild stamp cannot set a pace that overflows the read counts | `a_wild_stamp_cannot_set_a_pace_that_overflows` | `src/record.rs` |
+| A replay never writes the live cell catalog | `a_replay_never_writes_the_live_cell_catalog` | `tests/pty_hangup.rs` |
+| A replay lists only the cells of the frames played so far | `a_replay_rebuilds_cells_seen_up_to_its_frame` | `src/app.rs` |
+| A read that lost a carrier or PCI moves no cell edge | `a_read_that_drops_the_arfcn_moves_no_identity_edge` | `src/radio.rs` |
+| The radio details overlay never opens over a confirmation | `the_radio_details_overlay_never_opens_over_a_confirmation` | `src/main.rs` |
 
 ## Adding a contract
 

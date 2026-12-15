@@ -12,11 +12,15 @@ underlined, and the panel says when your tick already equals the device.
 
 ![routwatch bands](screenshots/02-bands.png)
 
-A tall panel also names the link's own numbers (MHz, bandwidth, TM, PCI), the
-secondary DL carrier when one is up, the last apply with its verdict, and the NR
-band when the firmware reports one. When the tick set leaves out the band
-carrying the link, the panel says so before `a`, and `u` puts the previous mask
-back in the tick list without sending anything.
+The page reads top down: the serving carrier with the link's own numbers (MHz,
+bandwidth, TM, PCI), the secondary DL carrier when one is up and the NR band when
+the firmware reports one, then a matrix with one row per source (supported,
+allowed, draft, seen, serving), and below a rule that says everything under it
+writes, the current and the proposed configuration and the write safety. When the
+tick set leaves out the band carrying the link, the proposal says so before `a`.
+`u` puts the mask the last apply replaced back in the tick list and opens a
+review of the revert; only `y` writes it. `d` opens the presets, the mask and the
+write log of the session.
 
 Presets live in `~/.config/routwatch/config.toml` (`[[app.presets]]`). No
 `presets` key means the five built-ins; `presets = []` means you deleted them and
@@ -40,8 +44,7 @@ waited out.
 five seconds, and the TUI keeps the same offer in its status bar. The `u` it
 offers there is not the `u` of the tick grid: in a watched write it sends the
 four values the device carried before the apply back to the router, forced,
-while in the grid `u` only puts the previous mask back in the tick list and
-sends nothing.
+while in the grid `u` opens a review of the revert and sends nothing until `y`.
 
 A band write can answer with an undefined code even when it lands. How the tool
 reads the verdict in that case is the second bullet of [limits.md](limits.md).

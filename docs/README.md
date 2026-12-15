@@ -26,7 +26,7 @@ lives here, one file per question, so you can read only the part you need.
 |---|---|
 | [`contracts.md`](contracts.md) | Behaviours the tool promises, each with the test that fails when one breaks. Machine-checked by `src/contracts.rs`. |
 | [`diagrams/`](diagrams) | Architecture and sequence maps in English and Arabic, as interactive HTML plus PNG stills, generated from the source at a named commit. [`diagrams/README.md`](diagrams/README.md) says which map is which and which commit its evidence lines were taken from. |
-| [`screenshots/`](screenshots) | One frame per tab rendered from `fixtures/sample-snapshot*.json` with `preview --ansi`, plus the Network pages captured in Kitty from a synthetic recording, so every name, MAC, IMEI, target and WAN address in them is a placeholder. [`screenshots/README.md`](screenshots/README.md) says which frame is which and how it was made. |
+| [`screenshots/`](screenshots) | One frame per tab and per Network page, captured in Kitty from synthetic inputs (the fixtures, a synthetic recording, a local mock router), so every name, MAC, IMEI, target and WAN address in them is a placeholder. [`screenshots/README.md`](screenshots/README.md) says which frame is which and how it was made. |
 | [`../NOTICE`](../NOTICE) | Third-party attribution and the reproduced MIT text, including HManagerPy, the Electron application routwatch replaces. |
 
 ## Conventions in this folder
@@ -34,6 +34,7 @@ lives here, one file per question, so you can read only the part you need.
 Each file starts by naming the question it answers, states what was measured
 versus what is assumed, and links back to the README. No real device data
 appears anywhere here: the fixtures are synthetic on purpose, and the
-screenshots come from those fixtures.
+screenshots come from those fixtures, a synthetic recording and a local mock
+router.
 
 Back: [README](../README.md)

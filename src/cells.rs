@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Snapshot;
+use crate::network::radio::RadioSample;
 use crate::signal_history::{self, Row};
 
 /// Distinct cells kept on file. A modem roams between a handful; 64 leaves room
@@ -55,10 +56,50 @@ pub enum CellKey {
 /// One function, so the catalog that stores a cell and the watcher that reports a
 /// TM change cannot disagree about which cell they are looking at.
 pub fn key_from_row(row: &Row) -> Option<CellKey> {
-    let pci = row.pci.and_then(|p| u16::try_from(p).ok())?;
-    match row.earfcn_dl {
+    key_of_parts(row.pci, row.earfcn_dl, row.band.as_deref())
+}
+
+/// The same key for a radio sample, so the Radio views name a cell exactly as
+/// the catalog stores it.
+pub fn key_from_sample(s: &RadioSample) -> Option<CellKey> {
+    key_of_parts(s.pci, s.earfcn_dl, s.band.as_deref())
+}
+
+/// The one keying rule behind both, and behind the serving mark of the cell
+/// ledger. A band the firmware left blank is no band.
+pub fn key_of_parts(
+    pci: Option<u32>,
+    earfcn_dl: Option<u32>,
+    band: Option<&str>,
+) -> Option<CellKey> {
+    let pci = pci.and_then(|p| u16::try_from(p).ok())?;
+    match earfcn_dl {
         Some(earfcn_dl) => Some(CellKey::Carrier { earfcn_dl, pci }),
-        None => row.band.clone().map(|band| CellKey::Unkeyed { band, pci }),
+        None => band
+            .filter(|b| !b.is_empty() && *b != "-")
+            .map(|band| CellKey::Unkeyed {
+                band: band.to_string(),
+                pci,
+            }),
+    }
+}
+
+/// The carrier a read is served on, whatever the cell: a band change or an
+/// ARFCN change inside one band changes it. A field the read did not carry
+/// stays `None`; a read that carries neither has no carrier key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CarrierKey {
+    pub band: Option<String>,
+    pub earfcn_dl: Option<u32>,
+}
+
+impl CarrierKey {
+    pub fn of(s: &RadioSample) -> Option<CarrierKey> {
+        let band = s.band.clone().filter(|b| !b.is_empty() && b != "-");
+        (band.is_some() || s.earfcn_dl.is_some()).then_some(CarrierKey {
+            band,
+            earfcn_dl: s.earfcn_dl,
+        })
     }
 }
 
@@ -170,7 +211,10 @@ fn fold_read(entries: &mut BTreeMap<CellKey, CellRecord>, s: &Snapshot, at: u64)
         CellKey::Carrier { pci, .. } | CellKey::Unkeyed { pci, .. } => *pci,
     };
     let tac = s.signal.tac.and_then(|t| u16::try_from(t).ok());
-    let sinr = row.sinr_db.map(|v| v.round() as i32);
+    let sinr = row
+        .sinr_db
+        .filter(|v| crate::network::radio::RADIO_ACCEPT_RANGE.sinr_db.holds(*v))
+        .map(|v| v.round() as i32);
     let fresh = !entries.contains_key(&key);
     let rec = entries.entry(key).or_insert_with(|| CellRecord {
         band: row.band.clone().unwrap_or_else(|| "unknown".into()),
@@ -230,6 +274,9 @@ pub(crate) fn with_read(seen: &[CellRecord], s: &Snapshot, at: u64) -> Vec<CellR
     newest_first(entries.into_values().collect())
 }
 
+/// A stored record keeps its key even with a blank band: a new read never
+/// keys to a blank band, so the record merges with nothing, and dropping it
+/// would delete what the catalog already holds.
 fn key_of(r: &CellRecord) -> CellKey {
     match r.earfcn_dl {
         Some(earfcn_dl) => CellKey::Carrier {
@@ -565,6 +612,49 @@ mod tests {
         sample("B1", pci, Some("DL:100 UL:18100"), Some(9.0), Some(516))
     }
 
+    /// The same PCI on two carriers of one band is two cells for the catalog,
+    /// the event watcher, the Radio views and Align; a read with no PCI is no
+    /// cell for any of them.
+    #[test]
+    fn the_carrier_key_never_merges_two_carriers() {
+        let a = sample("B3", Some(481), Some("DL:1650 UL:19650"), Some(9.0), None);
+        let b = sample("B3", Some(481), Some("DL:1300 UL:19300"), Some(9.0), None);
+        let row = |s: &Snapshot| Row::from_snapshot(s, 1).as_ref().and_then(key_from_row);
+        let radio = |s: &Snapshot| key_from_sample(&RadioSample::from_snapshot(s, 1));
+        for s in [&a, &b] {
+            assert!(row(s).is_some());
+            assert_eq!(row(s), radio(s), "one rule for rows and samples");
+            assert_eq!(row(s), crate::events::cell_key(s));
+        }
+        assert_ne!(row(&a), row(&b));
+        assert_ne!(radio(&a), radio(&b));
+        assert_ne!(crate::events::cell_key(&a), crate::events::cell_key(&b));
+        let align = |s: &Snapshot| crate::app::align_sample(&s.signal, 1, 9.0);
+        assert!(!crate::align::same_cell(&align(&a), &align(&b)));
+        let carrier = |s: &Snapshot| CarrierKey::of(&RadioSample::from_snapshot(s, 1));
+        assert_ne!(carrier(&a), carrier(&b));
+
+        let no_pci = sample("B3", None, Some("DL:1650 UL:19650"), Some(9.0), None);
+        assert_eq!(row(&no_pci), None);
+        assert_eq!(radio(&no_pci), None);
+        assert_eq!(crate::events::cell_key(&no_pci), None);
+        assert!(crate::align::same_cell(&align(&a), &align(&no_pci)));
+        let p = scratch("carrier");
+        let mut c = CellCatalog::default();
+        for s in [&a, &b, &no_pci] {
+            c.observe(s, 1_000, &p);
+        }
+        assert_eq!(c.sorted().len(), 2);
+
+        let blank = sample("-", Some(481), None, Some(9.0), None);
+        assert_eq!(radio(&blank), None, "a blank band is no key");
+        assert_eq!(row(&blank), None, "a blank band is no key");
+        for band in ["", "-"] {
+            assert_eq!(key_of_parts(Some(481), None, Some(band)), None, "{band:?}");
+        }
+        assert!(key_of_parts(Some(481), None, Some("B3")).is_some());
+    }
+
     #[test]
     fn a_new_cell_starts_at_one_row_and_the_read_time() {
         let p = scratch("new");
@@ -618,10 +708,15 @@ mod tests {
             1_120,
             &p,
         );
+        c.observe(
+            &sample("B1", Some(481), Some("DL:100"), Some(55.0), None),
+            1_180,
+            &p,
+        );
         let r = &c.sorted()[0];
-        assert_eq!(r.best_sinr, Some(12));
+        assert_eq!(r.best_sinr, Some(12), "55 dB is outside the accept range");
         assert_eq!(r.best_sinr_at, Some(1_060));
-        assert_eq!(r.rows, 3);
+        assert_eq!(r.rows, 4, "the read still counts as a sighting");
     }
 
     #[test]

@@ -181,9 +181,12 @@ fn preview_renders_a_fixture_without_a_router() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("SERVING CELL"), "{text}");
-    assert!(text.contains("PRESETS"), "merge presets vanished\n{text}");
     assert!(
-        text.contains("B1 + B3") || text.contains("B1+B3"),
+        text.contains("PROPOSED CONFIGURATION"),
+        "the draft beside the device vanished\n{text}"
+    );
+    assert!(
+        text.contains("= device · nothing to apply"),
         "the merge line vanished\n{text}"
     );
     assert!(text.contains("q quit"), "the status bar vanished\n{text}");
@@ -241,7 +244,7 @@ fn preview_needs_no_config_file_but_the_router_commands_still_do() {
         "a layout review must work on a fresh machine: {}",
         stderr(&out)
     );
-    assert!(stdout(&out).contains("PRESETS"));
+    assert!(stdout(&out).contains("BAND MATRIX"));
 
     // The strict loader is only relaxed for the offline commands: a router
     // command with no config still exits 3.
@@ -1988,6 +1991,31 @@ fn a_json_replay_honours_redact() {
     assert!(text.contains(routwatch::scrub::HIDDEN), "{text}");
 }
 
+/// A recording a v0.12 build wrote still loads whole: every frame, both serving
+/// bands, and the one network appendix in a format this build cannot read is
+/// dropped while its frame stays. The radio tabs over the same file are held by
+/// `ui::tabs::tests::a_legacy_recording_draws_every_radio_tab`.
+#[test]
+fn a_legacy_recording_still_replays_every_frame() {
+    let out = run(
+        &["replay", "--json", "fixtures/legacy-recording-v0.12.jsonl"],
+        &[("XDG_CONFIG_HOME", NO_CONFIG)],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let frames: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout(&out)).expect("the frames as JSON");
+    assert_eq!(frames.len(), 56);
+    let bands: std::collections::BTreeSet<&str> = frames
+        .iter()
+        .filter_map(|f| f["snapshot"]["signal"]["band"].as_str())
+        .collect();
+    assert_eq!(bands.into_iter().collect::<Vec<_>>(), ["B1", "B3"]);
+    assert!(
+        frames.iter().all(|f| f.get("network").is_none()),
+        "an unreadable appendix is dropped, never replayed"
+    );
+}
+
 /// A config that points at a port nothing listens on. A test that must reach
 /// the connect step uses this rather than the shared `config()`, so it can never
 /// talk to whatever answers at the default address.
@@ -2013,6 +2041,48 @@ budget_gb = 100
     .expect("write config");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     TempConfig(path)
+}
+
+/// Every CLI write answers the flag before it connects: without
+/// `--allow-write` each one exits 3 naming the flag, and with it the same
+/// command passes that gate and fails on the dead address instead. The second
+/// half is what makes the first one mean something: a refusal the flag cannot
+/// lift would pass the first half too.
+#[test]
+fn every_cli_write_refuses_without_the_flag() {
+    let cfg = dead_config("write-gates");
+    let path = cfg.to_str().expect("utf-8 path");
+    let writes: [&[&str]; 6] = [
+        &["scan", "--set", "1,3", "--allow-data"],
+        &["ip", "renew"],
+        &["wifi", "--radio", "0", "--on"],
+        &["restart"],
+        &["sms", "delete", "--all", "--yes"],
+        &["dns", "--set", "1.1.1.1,8.8.8.8"],
+    ];
+    for write in writes {
+        let mut args = vec!["--config", path];
+        args.extend_from_slice(write);
+        let out = run(&args, &[]);
+        let text = stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{write:?}: {text}");
+        assert!(
+            text.contains("--allow-write"),
+            "{write:?} must name the flag: {text}"
+        );
+
+        args.push("--allow-write");
+        let out = run(&args, &[]);
+        let text = stderr(&out);
+        assert!(
+            !out.status.success(),
+            "{write:?} reached a dead address: {text}"
+        );
+        assert!(
+            !text.contains("pass --allow-write"),
+            "{write:?} still refused with the flag: {text}"
+        );
+    }
 }
 
 /// A delete with no index and no --all is refused before the device is touched:

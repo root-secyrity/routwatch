@@ -52,9 +52,12 @@ pub const GLOBAL_FLAGS: &[&str] = &[
     "--version",
 ];
 
-const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34"];
+/// The sizes the radio tabs are laid out for, plus 120x34, the size of the
+/// Network overview frame in `docs/screenshots`. `--size` takes any `WxH`,
+/// so this list is a suggestion, not a limit.
+const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34", "120x40", "160x45", "200x55"];
 
-/// The same eight names `--theme` validates against, so a typo is completed
+/// The names `--theme` validates against, so a typo is completed
 /// away instead of ending in `Invalid theme. Use: …`.
 const THEMES: &[&str] = crate::theme::THEME_NAMES;
 
@@ -72,17 +75,19 @@ pub fn fish() -> String {
         let name = flag.trim_start_matches("--");
         out.push_str(&format!("complete -c routwatch -l {name}\n"));
     }
-    out.push_str("complete -c routwatch -n '__fish_seen_subcommand_from preview' -l size -a '");
+    // `-x` marks a flag that takes a value, so fish offers the values after
+    // `--size ` as well as after `--size=`.
+    out.push_str("complete -c routwatch -n '__fish_seen_subcommand_from preview' -l size -x -a '");
     out.push_str(&PREVIEW_SIZES.join(" "));
     out.push_str("'\n");
     out.push_str(
-        "complete -c routwatch -n '__fish_seen_subcommand_from bands' -l mode -a 'auto 4g 5g'\n",
+        "complete -c routwatch -n '__fish_seen_subcommand_from bands' -l mode -x -a 'auto 4g 5g'\n",
     );
     out.push_str(
         "complete -c routwatch -n '__fish_seen_subcommand_from --completion' -a 'bash zsh fish'\n",
     );
     out.push_str(&format!(
-        "complete -c routwatch -l theme -a '{}'\n",
+        "complete -c routwatch -l theme -x -a '{}'\n",
         THEMES.join(" ")
     ));
     out.push_str(&format!(
@@ -140,6 +145,10 @@ pub fn zsh() -> String {
         "    '--theme[color theme]:theme:({})' \\\n",
         THEMES.join(" ")
     ));
+    out.push_str(&format!(
+        "    '--size[preview size WxH]:size:({})' \\\n",
+        PREVIEW_SIZES.join(" ")
+    ));
     out.push_str("    '*: :->args'\n");
     out.push_str("  case $state in\n");
     out.push_str("    cmd) _describe 'command' subcommands ;;\n");
@@ -195,6 +204,39 @@ mod tests {
         let fish = fish();
         for flag in PREVIEW_FLAGS {
             assert!(fish.contains(flag), "fish cannot complete {flag}");
+        }
+    }
+
+    #[test]
+    fn every_shell_completes_the_preview_sizes() {
+        // The radio tabs are laid out for these sizes, so the list may grow
+        // but never lose one of them.
+        for approved in ["80x24", "100x30", "120x40", "160x45", "200x55"] {
+            assert!(
+                PREVIEW_SIZES.contains(&approved),
+                "{approved} left the list"
+            );
+        }
+        for (name, script) in [("fish", fish()), ("bash", bash()), ("zsh", zsh())] {
+            for size in PREVIEW_SIZES {
+                assert!(script.contains(size), "{name} cannot complete {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn fish_offers_a_flag_value_after_a_space() {
+        let script = fish();
+        let valued: Vec<&str> = script
+            .lines()
+            .filter(|l| l.contains(" -l ") && l.contains(" -a "))
+            .collect();
+        assert!(!valued.is_empty(), "no fish flag offers values");
+        for line in valued {
+            assert!(
+                line.contains(" -x "),
+                "without -x fish offers these values only after `=`: {line}"
+            );
         }
     }
 

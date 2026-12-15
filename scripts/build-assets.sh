@@ -35,7 +35,7 @@ bin="$out/routwatch"
 "$bin" --version
 # renders with no config file at all (load_or_default)
 "$bin" preview --tab bands --fixture fixtures/sample-snapshot.json \
-	--config /nonexistent/config.toml --size 100x20 | grep -qi presets
+	--config /nonexistent/config.toml --size 100x20 | grep -qi "band matrix"
 
 # The packages install completions printed by the binary itself, so they cannot
 # drift from the flags it accepts. Both packagers map target/release/ in the

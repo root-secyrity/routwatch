@@ -280,19 +280,19 @@ impl Theme {
 
     /// Quality of one reading on its own fixed scale: 2 good, 1 fair, 0 poor.
     ///
-    /// The three signal scales below are the only place their thresholds live.
-    /// Colour, the quality word and the heatmap glyph all read this step, so a
-    /// reading cannot be painted fair in one panel and labelled poor in another.
+    /// The scale is `crate::radio`'s; the theme only paints it. Colour, the
+    /// quality word and the heatmap glyph all read this step, so a reading
+    /// cannot be painted fair in one panel and labelled poor in another.
     pub fn rsrp_step(&self, v: f32) -> u8 {
-        step_of(v, RSRP_GOOD, RSRP_FAIR)
+        crate::radio::classify_rsrp(v).step()
     }
 
     pub fn rsrq_step(&self, v: f32) -> u8 {
-        step_of(v, RSRQ_GOOD, RSRQ_FAIR)
+        crate::radio::classify_rsrq(v).step()
     }
 
     pub fn sinr_step(&self, v: f32) -> u8 {
-        step_of(v, SINR_GOOD, SINR_FAIR)
+        crate::radio::classify_sinr(v).step()
     }
 
     /// The colour of a step: good, fair, poor, in the theme's own palette.
@@ -309,16 +309,9 @@ impl Theme {
         self.step_color(self.rsrp_step(v))
     }
 
-    /// RSSI has its own scale (-113..-51), roughly 20 dB above RSRP. Using the
-    /// RSRP thresholds painted a -78 dBm RSSI green while its label said fair.
+    /// RSSI has its own scale (`crate::radio::classify_rssi`).
     pub fn rssi_color(&self, v: f32) -> Color {
-        if v >= -75.0 {
-            self.ok
-        } else if v >= -95.0 {
-            self.warn
-        } else {
-            self.danger
-        }
+        self.step_color(crate::radio::classify_rssi(v).step())
     }
 
     pub fn sinr_color(&self, v: f32) -> Color {
@@ -340,41 +333,20 @@ pub const RSRQ_DOMAIN: (f32, f32) = (-20.0, -3.0);
 pub const SINR_DOMAIN: (f32, f32) = (-10.0, 30.0);
 
 /// The worst of the three steps, over whatever readings exist: `Some(0)` means
-/// at least one of them is poor. The thresholds stay in this module, so a panel
+/// at least one of them is poor. The scales live in `crate::radio`, so a panel
 /// and the observation log cannot disagree about what poor means.
 pub fn worst_step(rsrp: Option<f32>, rsrq: Option<f32>, sinr: Option<f32>) -> Option<u8> {
-    let steps = [
-        rsrp.map(|v| step_of(v, RSRP_GOOD, RSRP_FAIR)),
-        rsrq.map(|v| step_of(v, RSRQ_GOOD, RSRQ_FAIR)),
-        sinr.map(|v| step_of(v, SINR_GOOD, SINR_FAIR)),
-    ];
-    steps.into_iter().flatten().min()
-}
-
-const RSRP_GOOD: f32 = -80.0;
-const RSRP_FAIR: f32 = -100.0;
-const RSRQ_GOOD: f32 = -10.0;
-const RSRQ_FAIR: f32 = -15.0;
-const SINR_GOOD: f32 = 20.0;
-const SINR_FAIR: f32 = 10.0;
-
-fn step_of(v: f32, good: f32, fair: f32) -> u8 {
-    if v >= good {
-        2
-    } else if v >= fair {
-        1
-    } else {
-        0
-    }
+    crate::radio::quality_of(rsrp, rsrq, sinr).map(crate::radio::QualityClass::step)
 }
 
 /// The word for a step, for a column that has to name the quality in text.
 pub fn step_word(step: u8) -> &'static str {
     match step {
-        2 => "good",
-        1 => "fair",
-        _ => "poor",
+        2 => crate::radio::QualityClass::Good,
+        1 => crate::radio::QualityClass::Fair,
+        _ => crate::radio::QualityClass::Poor,
     }
+    .word()
 }
 
 /// The glyph for a step: three densities, so the reading survives a terminal
@@ -732,6 +704,75 @@ fn parse_hex(text: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every palette must paint each reading on the sweep exactly as the cuts
+    /// written out here do, and a value that is not a number as poor.
+    #[test]
+    fn the_quality_class_paints_what_the_steps_painted() {
+        fn step(v: f32, good: f32, fair: f32) -> u8 {
+            if v >= good {
+                2
+            } else if v >= fair {
+                1
+            } else {
+                0
+            }
+        }
+        let sweep =
+            |lo: f32, hi: f32| (0..=((hi - lo) * 2.0) as i32).map(move |k| lo + k as f32 * 0.5);
+        for name in names() {
+            let t = Theme::get(name);
+            for paint in [
+                Theme::rsrp_color,
+                Theme::rssi_color,
+                Theme::rsrq_color,
+                Theme::sinr_color,
+            ] {
+                for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let want = if v == f32::INFINITY { 2 } else { 0 };
+                    assert_eq!(paint(&t, v), t.step_color(want), "{name} {v}");
+                }
+            }
+            for v in sweep(-140.0, -40.0) {
+                assert_eq!(
+                    t.rsrp_color(v),
+                    t.step_color(step(v, -80.0, -100.0)),
+                    "{name} rsrp {v}"
+                );
+                assert_eq!(
+                    t.rssi_color(v),
+                    t.step_color(step(v, -75.0, -95.0)),
+                    "{name} rssi {v}"
+                );
+            }
+            for v in sweep(-20.0, 0.0) {
+                assert_eq!(
+                    t.rsrq_color(v),
+                    t.step_color(step(v, -10.0, -15.0)),
+                    "{name} rsrq {v}"
+                );
+            }
+            for v in sweep(-20.0, 40.0) {
+                assert_eq!(
+                    t.sinr_color(v),
+                    t.step_color(step(v, 20.0, 10.0)),
+                    "{name} sinr {v}"
+                );
+            }
+        }
+        for (rsrp, rsrq, sinr) in [
+            (-70.0, -5.0, 25.0),
+            (-90.0, -5.0, 25.0),
+            (-70.0, -16.0, 25.0),
+            (-70.0, -5.0, 9.5),
+        ] {
+            let want = step(rsrp, -80.0, -100.0)
+                .min(step(rsrq, -10.0, -15.0))
+                .min(step(sinr, 20.0, 10.0));
+            assert_eq!(worst_step(Some(rsrp), Some(rsrq), Some(sinr)), Some(want));
+        }
+        assert_eq!(worst_step(None, None, None), None);
+    }
 
     /// The eight palettes this build ships. `auto` is a resolver, not a
     /// palette: it has no fixed colours, so it is not in any palette loop.

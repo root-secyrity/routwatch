@@ -13,6 +13,93 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::speed::PhaseSpan;
 use super::{NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId, ProbeTarget, TargetKind};
 
+/// The closed range one metric may take, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MetricRange {
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl MetricRange {
+    const fn union(&self, o: &MetricRange) -> MetricRange {
+        MetricRange {
+            lo: self.lo.min(o.lo),
+            hi: self.hi.max(o.hi),
+        }
+    }
+
+    pub fn holds(&self, v: f32) -> bool {
+        v.is_finite() && v >= self.lo && v <= self.hi
+    }
+}
+
+/// One range for each metric a radio sample averages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadioRange {
+    pub rsrp_dbm: MetricRange,
+    pub rsrq_db: MetricRange,
+    pub sinr_db: MetricRange,
+}
+
+impl RadioRange {
+    const fn union(&self, o: &RadioRange) -> RadioRange {
+        RadioRange {
+            rsrp_dbm: self.rsrp_dbm.union(&o.rsrp_dbm),
+            rsrq_db: self.rsrq_db.union(&o.rsrq_db),
+            sinr_db: self.sinr_db.union(&o.sinr_db),
+        }
+    }
+}
+
+/// The reporting ranges of the standards, LTE first, then NR, each the widest
+/// range a UE may report (ETSI texts V19.6.0, 2026-10):
+/// TS 36.133 9.1.4 RSRP, 9.1.7 RSRQ (extended range) and 9.1.17.1 RS-SINR;
+/// TS 38.133 10.1.6 SS-RSRP (L3), 10.1.11.1 SS-RSRQ and 10.1.16.1 SS-SINR.
+/// A reporting range is a signalling range, not a physical limit. RSSI has no
+/// reporting range for a licensed carrier, so no range is applied to it.
+pub const RADIO_REPORT_RANGE: [RadioRange; 2] = [
+    RadioRange {
+        rsrp_dbm: MetricRange {
+            lo: -156.0,
+            hi: -44.0,
+        },
+        rsrq_db: MetricRange { lo: -34.0, hi: 2.5 },
+        sinr_db: MetricRange {
+            lo: -23.0,
+            hi: 40.0,
+        },
+    },
+    RadioRange {
+        rsrp_dbm: MetricRange {
+            lo: -156.0,
+            hi: -31.0,
+        },
+        rsrq_db: MetricRange {
+            lo: -43.0,
+            hi: 20.0,
+        },
+        sinr_db: MetricRange {
+            lo: -23.0,
+            hi: 40.0,
+        },
+    },
+];
+
+/// What routwatch accepts as a reading: the union of both reporting ranges,
+/// so no value a UE may report is refused. A value outside is counted in the
+/// sample and kept out of every average, peak and percentile; the snapshot
+/// still shows what the firmware sent.
+pub const RADIO_ACCEPT_RANGE: RadioRange = RADIO_REPORT_RANGE[0].union(&RADIO_REPORT_RANGE[1]);
+
+/// Whether a SINR reading may enter a computation.
+pub fn plausible_sinr(v: f64) -> bool {
+    RADIO_ACCEPT_RANGE.sinr_db.holds(v as f32)
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
 /// The radio state at one instant, from one snapshot. A field the snapshot
 /// did not carry stays `None`; nothing is defaulted to zero.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -24,6 +111,9 @@ pub struct RadioSample {
     pub nr_band: Option<String>,
     pub cell_id: Option<String>,
     pub pci: Option<u32>,
+    /// The LTE downlink carrier. A PCI is unique only inside its carrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earfcn_dl: Option<u32>,
     pub rsrp_dbm: Option<f32>,
     pub rsrq_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +124,9 @@ pub struct RadioSample {
     /// Unverified: the legacy status bool cannot distinguish an omitted
     /// field from false and does not establish an active NR link.
     pub endc: Option<bool>,
+    /// Metrics the read carried outside `RADIO_ACCEPT_RANGE`, left `None` above.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub out_of_range: u8,
 }
 
 impl RadioSample {
@@ -42,6 +135,26 @@ impl RadioSample {
         let net_type = Some(s.connection.net_type.clone())
             .filter(|t| !matches!(t.as_str(), "" | "none" | "other"));
         let nr = s.signal.nr.as_ref();
+        let mut out_of_range = 0u8;
+        let mut accept = |v: Option<f32>, range: MetricRange| match v {
+            Some(x) if !range.holds(x) => {
+                out_of_range += 1;
+                None
+            }
+            v => v,
+        };
+        let r = RADIO_ACCEPT_RANGE;
+        let rsrp_dbm = accept(s.signal.rsrp_dbm, r.rsrp_dbm);
+        let rsrq_db = accept(s.signal.rsrq_db, r.rsrq_db);
+        let sinr_db = accept(s.signal.sinr_db, r.sinr_db);
+        let nr_rsrp_dbm = accept(nr.and_then(|n| n.rsrp_dbm), r.rsrp_dbm);
+        let nr_sinr_db = accept(nr.and_then(|n| n.sinr_db), r.sinr_db);
+        let (earfcn_dl, _) = s
+            .signal
+            .earfcn
+            .as_deref()
+            .map(crate::signal_history::parse_earfcn)
+            .unwrap_or((None, None));
         RadioSample {
             at_ms,
             endc: None,
@@ -50,12 +163,14 @@ impl RadioSample {
             nr_band: nr.and_then(|n| text(&n.band)),
             cell_id: text(&s.signal.cell_id),
             pci: s.signal.pci,
-            rsrp_dbm: s.signal.rsrp_dbm,
-            rsrq_db: s.signal.rsrq_db,
+            earfcn_dl,
+            rsrp_dbm,
+            rsrq_db,
             rssi_dbm: s.signal.rssi_dbm,
-            sinr_db: s.signal.sinr_db,
-            nr_rsrp_dbm: nr.and_then(|n| n.rsrp_dbm),
-            nr_sinr_db: nr.and_then(|n| n.sinr_db),
+            sinr_db,
+            nr_rsrp_dbm,
+            nr_sinr_db,
+            out_of_range,
         }
     }
 }
@@ -63,12 +178,28 @@ impl RadioSample {
 /// The recent radio samples, oldest first, at most `cap`. A sample that
 /// arrives out of order is put in its place; a second sample at the same
 /// instant replaces the first.
+///
+/// The cached statistics are shared through `Rc`, so a ring belongs to the
+/// thread that draws: the worker sends samples, it never holds a ring.
 #[derive(Debug, Clone)]
 pub struct RadioRing {
     cap: usize,
     samples: VecDeque<RadioSample>,
     pub generation: u64,
+    stats: std::cell::RefCell<Option<(StatsStamp, std::rc::Rc<RadioStats>)>>,
+    /// How many times the statistics were computed: a frame without a new
+    /// sample must not add one.
+    #[cfg(test)]
+    pub stats_builds: std::cell::Cell<u64>,
+    /// How many times the events and counts were computed, held by the same
+    /// rule as `stats_builds`.
+    #[cfg(test)]
+    pub diagnostics_builds: std::cell::Cell<u64>,
+    diagnostics:
+        std::cell::RefCell<Option<(StatsStamp, std::rc::Rc<crate::radio::RadioDiagnostics>)>>,
 }
+
+type StatsStamp = (u64, u64, usize, Option<u64>);
 
 impl RadioRing {
     pub fn new(cap: usize) -> RadioRing {
@@ -76,6 +207,12 @@ impl RadioRing {
             cap: cap.max(1),
             samples: VecDeque::new(),
             generation: 0,
+            stats: std::cell::RefCell::new(None),
+            #[cfg(test)]
+            stats_builds: std::cell::Cell::new(0),
+            #[cfg(test)]
+            diagnostics_builds: std::cell::Cell::new(0),
+            diagnostics: std::cell::RefCell::new(None),
         }
     }
 
@@ -100,6 +237,250 @@ impl RadioRing {
 
     pub fn samples(&self) -> impl DoubleEndedIterator<Item = &RadioSample> {
         self.samples.iter()
+    }
+
+    /// The statistics of the ring for a radio tier reading every
+    /// `cadence_ms`, computed once per new sample and shared by every caller
+    /// until the next one. Ages are not part of them: a caller derives the
+    /// age of `RadioStats::anchor_ms` from its own clock at draw time.
+    pub fn stats(&self, cadence_ms: u64) -> std::rc::Rc<RadioStats> {
+        let stamp = (
+            self.generation,
+            cadence_ms,
+            self.samples.len(),
+            self.samples.back().map(|s| s.at_ms),
+        );
+        if let Some((have, stats)) = self.stats.borrow().as_ref() {
+            if *have == stamp {
+                return stats.clone();
+            }
+        }
+        let stats = std::rc::Rc::new(RadioStats::build(&self.samples, cadence_ms));
+        #[cfg(test)]
+        self.stats_builds.set(self.stats_builds.get() + 1);
+        *self.stats.borrow_mut() = Some((stamp, stats.clone()));
+        stats
+    }
+
+    /// The events and counts of the ring, cached on the same stamp as the
+    /// statistics: a frame without a new sample reuses them.
+    pub fn diagnostics(&self, cadence_ms: u64) -> std::rc::Rc<crate::radio::RadioDiagnostics> {
+        let stamp = (
+            self.generation,
+            cadence_ms,
+            self.samples.len(),
+            self.samples.back().map(|s| s.at_ms),
+        );
+        if let Some((have, d)) = self.diagnostics.borrow().as_ref() {
+            if *have == stamp {
+                return d.clone();
+            }
+        }
+        let d = std::rc::Rc::new(crate::radio::RadioDiagnostics::build(
+            self.samples.iter(),
+            cadence_ms,
+        ));
+        #[cfg(test)]
+        self.diagnostics_builds
+            .set(self.diagnostics_builds.get() + 1);
+        *self.diagnostics.borrow_mut() = Some((stamp, d.clone()));
+        d
+    }
+}
+
+/// Whether the silence between two radio reads is a missed read: longer than
+/// one and a half cadences. A shorter one is the poll's own jitter.
+pub fn is_missed_read(gap_ms: u64, cadence_ms: u64) -> bool {
+    gap_ms.saturating_mul(2) > cadence_ms.max(1).saturating_mul(3)
+}
+
+/// The windows the radio statistics are kept for, in seconds. The longest is
+/// reported only once the history reaches back over all of it.
+pub const RADIO_STATS_WINDOWS: [u64; 5] = [30, 120, 300, 900, 3600];
+
+/// A radio figure the statistics are kept for. LTE and NR stay apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadioMetric {
+    Rsrp,
+    Rsrq,
+    Sinr,
+    Rssi,
+    NrRsrp,
+    NrSinr,
+}
+
+impl RadioMetric {
+    pub const ALL: [RadioMetric; 6] = [
+        RadioMetric::Rsrp,
+        RadioMetric::Rsrq,
+        RadioMetric::Sinr,
+        RadioMetric::Rssi,
+        RadioMetric::NrRsrp,
+        RadioMetric::NrSinr,
+    ];
+
+    pub fn of(self, s: &RadioSample) -> Option<f32> {
+        match self {
+            RadioMetric::Rsrp => s.rsrp_dbm,
+            RadioMetric::Rsrq => s.rsrq_db,
+            RadioMetric::Sinr => s.sinr_db,
+            RadioMetric::Rssi => s.rssi_dbm,
+            RadioMetric::NrRsrp => s.nr_rsrp_dbm,
+            RadioMetric::NrSinr => s.nr_sinr_db,
+        }
+    }
+
+    /// The name a column prints and the unit of the figure.
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            RadioMetric::Rsrp => ("RSRP", "dBm"),
+            RadioMetric::Rsrq => ("RSRQ", "dB"),
+            RadioMetric::Sinr => ("SINR", "dB"),
+            RadioMetric::Rssi => ("RSSI", "dBm"),
+            RadioMetric::NrRsrp => ("NR RSRP", "dBm"),
+            RadioMetric::NrSinr => ("NR SINR", "dB"),
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// One figure over one window. Percentiles follow the nearest-rank rule of
+/// `stats::nearest_rank`, so `p50` is the lower middle of an even count.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetricStats {
+    /// The newest value in the window.
+    pub current: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub p10: Option<f64>,
+    pub p50: Option<f64>,
+    pub p90: Option<f64>,
+    /// Reads in the window that carried this figure.
+    pub count: usize,
+}
+
+/// Every figure over one window that ends at the newest read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowStats {
+    pub secs: u64,
+    /// The history reaches back over the whole window.
+    pub full: bool,
+    /// Radio reads in the window.
+    pub reads: usize,
+    /// The reads the cadence promises over the part of the window the
+    /// history covers.
+    pub expected: usize,
+    /// Silences between two reads in the window that are missed reads.
+    pub gaps: usize,
+    pub longest_gap_ms: u64,
+    /// The read that ended the longest silence.
+    pub longest_gap_at: Option<u64>,
+    /// Values the accept range refused in the window's reads.
+    pub out_of_range: usize,
+    metrics: [MetricStats; 6],
+}
+
+impl WindowStats {
+    pub fn metric(&self, m: RadioMetric) -> &MetricStats {
+        &self.metrics[m.index()]
+    }
+}
+
+/// The statistics of a radio ring, anchored at its newest read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RadioStats {
+    /// The newest read, the end of every window.
+    pub anchor_ms: Option<u64>,
+    pub cadence_ms: u64,
+    pub windows: Vec<WindowStats>,
+}
+
+impl RadioStats {
+    fn build(samples: &VecDeque<RadioSample>, cadence_ms: u64) -> RadioStats {
+        let cadence_ms = cadence_ms.max(1);
+        let (Some(oldest), Some(anchor)) = (samples.front(), samples.back()) else {
+            return RadioStats {
+                anchor_ms: None,
+                cadence_ms,
+                windows: Vec::new(),
+            };
+        };
+        let (oldest, anchor) = (oldest.at_ms, anchor.at_ms);
+        let held_ms = (anchor - oldest).saturating_add(cadence_ms);
+        let mut windows = Vec::new();
+        for secs in RADIO_STATS_WINDOWS {
+            let window_ms = secs * 1000;
+            let full = held_ms >= window_ms;
+            if secs == RADIO_STATS_WINDOWS[RADIO_STATS_WINDOWS.len() - 1] && !full {
+                continue;
+            }
+            let start = anchor.saturating_sub(window_ms);
+            let from = samples.partition_point(|s| s.at_ms <= start && anchor >= window_ms);
+            let reads: Vec<&RadioSample> = samples.range(from..).collect();
+            let mut w = WindowStats {
+                secs,
+                full,
+                reads: reads.len(),
+                // Reads at the cadence that fit in the span: a window of 30 s
+                // at 8 s holds four, not three.
+                expected: held_ms.min(window_ms).div_ceil(cadence_ms) as usize,
+                ..WindowStats::default()
+            };
+            for pair in reads.windows(2) {
+                let gap = pair[1].at_ms - pair[0].at_ms;
+                if is_missed_read(gap, cadence_ms) {
+                    w.gaps += 1;
+                    if gap > w.longest_gap_ms {
+                        w.longest_gap_ms = gap;
+                        w.longest_gap_at = Some(pair[1].at_ms);
+                    }
+                }
+            }
+            w.out_of_range = reads.iter().map(|s| usize::from(s.out_of_range)).sum();
+            for m in RadioMetric::ALL {
+                let mut values: Vec<f64> = reads
+                    .iter()
+                    .filter_map(|s| m.of(s))
+                    .map(f64::from)
+                    .filter(|v| v.is_finite())
+                    .collect();
+                let current = reads
+                    .iter()
+                    .rev()
+                    .find_map(|s| m.of(s).filter(|v| v.is_finite()))
+                    .map(f64::from);
+                values.sort_by(|a, b| a.total_cmp(b));
+                let rank = |p| crate::network::stats::nearest_rank_sorted(&values, p);
+                w.metrics[m.index()] = MetricStats {
+                    current,
+                    min: values.first().copied(),
+                    max: values.last().copied(),
+                    p10: rank(10),
+                    p50: rank(50),
+                    p90: rank(90),
+                    count: values.len(),
+                };
+            }
+            windows.push(w);
+        }
+        RadioStats {
+            anchor_ms: Some(anchor),
+            cadence_ms,
+            windows,
+        }
+    }
+
+    pub fn window(&self, secs: u64) -> Option<&WindowStats> {
+        self.windows.iter().find(|w| w.secs == secs)
+    }
+
+    /// How old the newest read is at `now_ms`: the one figure that moves
+    /// with the clock, so it is derived here at draw time and never stored.
+    pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
+        self.anchor_ms.map(|at| now_ms.saturating_sub(at))
     }
 }
 
@@ -239,6 +620,12 @@ pub const RUN_GAP_MS: u64 = 5_000;
 /// span with the unix milliseconds of its run's start, because a span counts
 /// from that start. A radio change is emitted only when both sides carry the
 /// field. The result is ordered by time.
+///
+/// A cell change here is a change of the reported cell identity (the cell id
+/// string), the marker the Network correlation lines up with its own samples.
+/// The radio tabs key a cell by its carrier and PCI (`crate::radio::radio_events`
+/// over `crate::cells::key_from_sample`), so a handover that keeps the cell id
+/// and a PCI change on one carrier can show on one timeline and not the other.
 pub fn correlation_events(
     samples: &[NetworkSample],
     radio: &RadioRing,
@@ -590,6 +977,158 @@ mod tests {
     use super::super::{MeasurePhase, MeasureSource};
     use super::*;
 
+    fn timed(at_ms: u64, sinr: Option<f32>, rsrp: Option<f32>) -> RadioSample {
+        RadioSample {
+            at_ms,
+            sinr_db: sinr,
+            rsrp_dbm: rsrp,
+            ..Default::default()
+        }
+    }
+
+    /// An independent reference: sort, then index by the nearest-rank rule
+    /// written out longhand.
+    /// Returns min, max, P10, P50 and P90.
+    fn reference(values: &[f64]) -> [Option<f64>; 5] {
+        let mut v = values.to_vec();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let at = |p: f64| {
+            if v.is_empty() {
+                return None;
+            }
+            let rank = ((p / 100.0) * v.len() as f64).ceil().max(1.0) as usize;
+            Some(v[rank - 1])
+        };
+        [
+            v.first().copied(),
+            v.last().copied(),
+            at(10.0),
+            at(50.0),
+            at(90.0),
+        ]
+    }
+
+    #[test]
+    fn the_radio_stats_follow_the_ring_generation() {
+        let cadence = 1000;
+        for values in [
+            vec![],
+            vec![4.0],
+            vec![3.0, -2.0, 7.5, 1.0],
+            vec![3.0, -2.0, 7.5, 1.0, 9.0],
+            vec![5.0, 5.0, 5.0, -1.0, 5.0, -1.0],
+        ] {
+            let mut ring = RadioRing::new(4320);
+            for (i, v) in values.iter().enumerate() {
+                ring.push(timed(i as u64 * cadence, Some(*v as f32), None));
+            }
+            let stats = ring.stats(cadence);
+            let builds = ring.stats_builds.get();
+            assert!(
+                std::rc::Rc::ptr_eq(&stats, &ring.stats(cadence)),
+                "{values:?}"
+            );
+            assert_eq!(
+                ring.stats_builds.get(),
+                builds,
+                "a second call reuses the build"
+            );
+            if values.is_empty() {
+                assert_eq!(stats.anchor_ms, None);
+                assert!(stats.windows.is_empty());
+                continue;
+            }
+            let w = stats.window(30).expect("the 30 s window");
+            let m = w.metric(RadioMetric::Sinr);
+            let [min, max, p10, p50, p90] = reference(&values);
+            assert_eq!(
+                (m.min, m.max, m.p10, m.p50, m.p90),
+                (min, max, p10, p50, p90),
+                "{values:?}"
+            );
+            assert_eq!(m.count, values.len());
+            assert_eq!(m.current, values.last().copied());
+            assert_eq!(w.metric(RadioMetric::Rsrp).count, 0, "no RSRP, no figure");
+            assert_eq!(w.metric(RadioMetric::Rsrp).p50, None);
+            // A new sample is a new generation and a new build.
+            ring.push(timed(values.len() as u64 * cadence, Some(20.0), None));
+            let next = ring.stats(cadence);
+            assert_eq!(ring.stats_builds.get(), builds + 1);
+            assert_eq!(
+                next.window(30).unwrap().metric(RadioMetric::Sinr).max,
+                Some(20.0)
+            );
+        }
+
+        // A window holds only its own reads, the hour waits until it is
+        // covered, and a silence `is_missed_read` calls missed is a gap.
+        let mut ring = RadioRing::new(4320);
+        for i in 0..100u64 {
+            let at = if i < 50 {
+                i * cadence
+            } else {
+                i * cadence + 10_000
+            };
+            ring.push(timed(at, Some(i as f32 / 10.0), Some(-90.0)));
+        }
+        let stats = ring.stats(cadence);
+        let w = stats.window(30).unwrap();
+        assert_eq!(w.reads, 30);
+        assert_eq!(w.expected, 30);
+        assert!(w.full);
+        assert_eq!(w.gaps, 0);
+        let w = stats.window(120).unwrap();
+        assert_eq!(w.reads, 100);
+        assert!(!w.full, "109 s of history do not cover two minutes");
+        assert_eq!(w.expected, 110);
+        assert_eq!(
+            (w.gaps, w.longest_gap_ms, w.longest_gap_at),
+            (1, 11_000, Some(60_000))
+        );
+        assert!(
+            stats.window(3600).is_none(),
+            "an hour is reported once it is held"
+        );
+        assert!(
+            stats.window(900).is_some(),
+            "shorter windows say they are partial"
+        );
+        // Different cadence, different statistics.
+        let slow = ring.stats(2000);
+        assert_eq!(slow.window(120).unwrap().gaps, 1);
+        // 111 s held at 2 s is 55 and a half reads; the part-read counts.
+        assert_eq!(slow.window(120).unwrap().expected, 56);
+        assert_eq!(stats.window(120).unwrap().expected, 110);
+        assert_eq!(slow.cadence_ms, 2000);
+    }
+
+    /// A frame with no new sample reads the statistics it already has; only
+    /// the age of the newest read follows the clock.
+    #[test]
+    fn the_radio_stats_skip_a_frame_without_a_sample() {
+        let mut ring = RadioRing::new(4320);
+        for i in 0..10u64 {
+            ring.push(timed(i * 1000, Some(5.0), None));
+        }
+        let frame = |ring: &RadioRing, now: u64| {
+            let stats = ring.stats(1000);
+            (
+                stats.window(30).unwrap().metric(RadioMetric::Sinr).p50,
+                stats.age_ms(now),
+            )
+        };
+        let first = frame(&ring, 9_400);
+        let builds = ring.stats_builds.get();
+        let second = frame(&ring, 12_400);
+        assert_eq!(ring.stats_builds.get(), builds, "no sample, no rebuild");
+        assert_eq!(first.0, second.0);
+        assert_eq!(
+            (first.1, second.1),
+            (Some(400), Some(3_400)),
+            "the age follows the clock"
+        );
+    }
+
     fn target(host: &str) -> ProbeTarget {
         ProbeTarget {
             kind: TargetKind::User,
@@ -744,6 +1283,47 @@ mod tests {
         assert_eq!(r.samples[0].target.host, "192.168.8.1");
         assert_eq!(r.samples[0].detail, "(hidden)");
         assert_eq!(r.samples[0].addr.as_deref(), Some("(hidden)"));
+    }
+
+    /// A sample names its downlink carrier, and a value outside the accept
+    /// range is counted, not kept.
+    #[test]
+    fn radio_sample_keys_the_carrier() {
+        let mut s = crate::model::Snapshot::default();
+        s.connection.net_type = "LTE".into();
+        s.signal.earfcn = Some("DL:1650 UL:19650".into());
+        s.signal.pci = Some(7);
+        s.signal.rsrp_dbm = Some(-101.0);
+        s.signal.rsrq_db = Some(-11.5);
+        s.signal.sinr_db = Some(55.0);
+        let r = RadioSample::from_snapshot(&s, 1);
+        assert_eq!((r.earfcn_dl, r.pci), (Some(1650), Some(7)));
+        assert_eq!((r.rsrp_dbm, r.rsrq_db), (Some(-101.0), Some(-11.5)));
+        assert_eq!(r.sinr_db, None, "55 dB is outside every reporting range");
+        assert_eq!(r.out_of_range, 1);
+        assert!(!plausible_sinr(55.0) && !plausible_sinr(f64::NAN));
+        assert!(plausible_sinr(-23.0) && plausible_sinr(40.0));
+
+        // The accept range holds both reporting ranges end to end.
+        let a = RADIO_ACCEPT_RANGE;
+        for r in RADIO_REPORT_RANGE {
+            for (m, acc) in [
+                (r.rsrp_dbm, a.rsrp_dbm),
+                (r.rsrq_db, a.rsrq_db),
+                (r.sinr_db, a.sinr_db),
+            ] {
+                assert!(acc.holds(m.lo) && acc.holds(m.hi), "{m:?} inside {acc:?}");
+            }
+        }
+
+        // A sample written before the carrier field existed still reads.
+        let old: RadioSample = serde_json::from_str(
+            r#"{"at_ms":1,"net_type":"LTE","band":null,"nr_band":null,"cell_id":null,"pci":7,"rsrp_dbm":null,"rsrq_db":null,"sinr_db":null,"nr_rsrp_dbm":null,"nr_sinr_db":null,"endc":null}"#,
+        )
+        .unwrap();
+        assert_eq!((old.earfcn_dl, old.out_of_range), (None, 0));
+        let line = serde_json::to_string(&old).unwrap();
+        assert!(!line.contains("earfcn_dl") && !line.contains("out_of_range"));
     }
 
     #[test]

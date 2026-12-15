@@ -4,6 +4,164 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## 0.13.0
+
+**Radio Intelligence Foundation: one radio history and one cell identity behind Align, Signal
+and Bands, every TUI write needs `--allow-write`, `u` asks before it writes back, and the Align
+verdict waits for evidence**
+
+No 0.12.1 was published: its write gate and Align fixes ship here, in the sections below.
+
+### Security
+
+- **The TUI write gate now holds for every write**: in 0.12.0 the Bands `a` and `u` keys, the
+  DNS apply, preset and reset keys and the Device restart prompt reached the router without
+  `--allow-write`, although the help and `docs/keys.md` promised otherwise. The TUI now refuses
+  them with `writes are off: start with --allow-write`, and the router thread refuses any write
+  command on its own when the session was started without the flag. Every worker command is
+  classified as read or write, and a new command cannot compile without that classification.
+  Reads stay available without the flag. **Behaviour change**: a session that wrote without
+  `--allow-write` in 0.12.0 must now be started with it.
+- **`u` reviews before it writes back**: in 0.12.0 `u` on the Bands tab sent the saved mask to
+  the router at once, forced, with no confirmation. It now restores the draft, opens a
+  `restore bands?` review with the current mask, the mask it restores and the band difference,
+  and writes only on `y`. `n` or `Esc` sends nothing and keeps the undo point.
+- **`routwatch dns --set` and `--reset` refuse before they connect**: without `--allow-write`
+  (and without `--dry-run`) the command now stops before it logs in, like every other CLI write.
+
+### Fixed
+
+- **The Align verdict waits for evidence**: each 15 s window needs two finite reads at least
+  1 s apart before it sets a direction or a peak; until then the tab reads `NOT COMPARABLE YET`.
+  The 3.6 dB deadband is unchanged. These floors are operational, not a field calibration.
+- **Gaps are not held time**: a stretch longer than 5000 ms without a read breaks the hold time
+  and disqualifies a peak window; exactly 5000 ms still joins. Above a 5 s refresh the tab shows
+  no hold time and no peak.
+- **The same PCI on another carrier is another cell**: Align keys the serving cell by carrier
+  and PCI, with the band standing in for a missing carrier, the way the cell catalog does. A
+  read without SINR that names another cell withdraws the old verdict and peak, and the title
+  names the new cell with its own PCI instead of the previous one. Until the new cell sends a
+  SINR read, the tab shows no average, window or read count carried over from the old cell.
+- **Replay moves the Align tab**: replayed reads carry the recording's frame time, and the view
+  is rebuilt on each new read instead of staying on the first frame.
+- **Non-finite readings are not readings**: a signal figure that parses to infinity or NaN is
+  dropped, and a sweep CSV (`preview --align-fixture`) refuses such a row with its line number.
+- **A value no UE can report enters no computation**: RSRP, RSRQ and SINR outside the union of
+  the LTE and NR reporting ranges (ETSI TS 136 133 and TS 138 133, V19.6.0) are counted in the
+  radio sample and kept out of the Align engine, the signal graphs, the cell catalog's best SINR,
+  the band advice medians, the `compare` verdict and the speed-test context, and a sweep CSV
+  refuses such a row with its line number. The snapshot and the signal log still show what the
+  firmware sent. `docs/limits.md` lists the reporting, observed, accepted and classification ranges.
+- **A partial NR reading is kept**: any one NR field with a value now keeps the NR block, so a
+  firmware that sends only an NR uplink MCS or frequency no longer loses it. Empty NR tags still
+  mean no NR block. A block with no NR RSRP, RSRQ, SINR or band reads `no NR figure in this
+  read` on the dashboard, the Signal tab and `routwatch status`.
+- **The Signal graphs draw on real time**: the RSRP, RSRQ and SINR graphs read the timestamped
+  radio history instead of a list of values spaced by the refresh, so
+  a silence draws as a blank of its own length and the title states the time the graphs actually
+  hold. The dashboard tiles are unchanged.
+- **`--view` names every view**: the help and the usage error list `full, gauges, lite, dense`;
+  `gauges` was accepted but missing from both.
+- **Shell completion offers the values it knows**: zsh completes `preview --size`, and fish
+  offers the `--size`, `--theme` and `bands --mode` values after a space as well as after `=`.
+- **The key reference matches the key handlers**: on Bands `s` and `Shift+S` both save the ticked
+  merge, so `,` is the way into settings there; the settings row names the report identity
+  toggle `i` and no longer offers a graph control; Bands `a` and the DNS keys refuse on `y`
+  rather than at the key when writes are off; replay answers `d`; the help names `m` on the
+  Network Correlation page.
+
+### Performance
+
+- **The Align engine no longer rescans its ring for every read**: the peak and the hold time
+  locate each 15 s window by bisection, and a test checks on random segments (stalls, jitter,
+  repeated instants) that the bisected window holds exactly the reads a full scan admits. On the
+  bundled benchmark a 480-read ring takes a median 82 us instead of 430 us, with 5 allocations
+  instead of 12.
+- **The radio tabs cost more to draw on a large terminal, and this release accepts it**: the
+  structured pages draw more panels, so the bundled benchmark (`examples/radio_bench.rs`, release
+  build, one desktop host) puts the median frame at 683 us for Align, 901 us for Signal and 516 us
+  for Bands at 200x55, against 354, 697 and 310 us before the round. The round's budget of 10%
+  over the previous draw holds only for Align at 120x40 and Signal at 120x40 and 160x45. Every
+  frame stays under 1 ms, and a frame is drawn on a read, a key press or the one second pulse,
+  while the shortest refresh period is 500 ms.
+
+### Added
+
+- **Exact frequencies**: when the firmware reports a frequency in kHz, `snapshot --json` also
+  carries `dl_khz` and `ul_khz`, so a 100 kHz raster step such as 1812.5 MHz is not cut to
+  1812. `dl_mhz` and `ul_mhz` are unchanged.
+- **One cell and carrier identity for every radio view**: the radio samples carry the downlink
+  ARFCN, and the catalog, the event watcher and the radio views key a cell by one rule
+  (carrier and PCI, the band standing in for a missing carrier). A blank band is no longer a key.
+- **Shared radio statistics**: the radio history keeps, per figure (LTE and NR apart) and per
+  window of 30 s, 2, 5 and 15 minutes and one hour once the history covers it, the current value,
+  minimum, maximum, P10, median and P90, the read count against the reads the refresh promises,
+  and the missed reads. They are computed at most once per new read, never per frame. A replay
+  counts reads and missed reads against the pace the recording was taken at (the median spacing
+  of its frames), not against the refresh in the config that plays it; a pace longer than one day
+  is held to one day, so a frame with a wild stamp cannot overflow the read counts, and a
+  refresh written by hand into the config cannot overflow the ages and windows a frame derives
+  from it.
+- **Radio events**: one list, held in memory for the session or the loaded recording, records each
+  edge once: a cell, carrier or band change, a missed-read gap (stamped when the reads resume), a
+  read with a value outside the accept range, and a confirmed Align direction. Replaying the same
+  recording gives the same list. An ENDC flag that flips on its own is not an event. A cell
+  change here is a new carrier or PCI; the Network correlation keeps marking a change of the
+  reported cell id, so a handover can show on one timeline and not the other. A read that lacks a
+  field the previous one had (a carrier, a PCI) is no change: only a field known on both sides
+  that moved makes an edge.
+- **A read-only radio details overlay on `d`**: on Align, Signal and Bands, `d` opens the rest
+  of what the tab leaves out (the cells seen, the presets, the band mask and the write log, the
+  speed panel, the statistics of every window, the radio events, the reads per quality class and
+  the router fields each figure comes from). While it is open it owns every key but `q`, so
+  nothing typed there reaches the router. It opens in the full view only, never over a prompt, a
+  write review or a staged SMS plan, and the status bar offers `d details` only where it opens.
+  Traffic, DNS and SMS keep their own `d`.
+- **A replay lists the cells it has played**: the CELLS SEEN panel of a replay is built in memory
+  from the frames played so far. It neither reads nor writes the live cell catalog.
+- **One quality scale**: the good, fair and poor cuts of RSRP, RSRQ, SINR and RSSI live in one
+  module that the theme paints and the advisor and antenna class read; no colour changes.
+
+### Changed
+
+- **The Align tab is laid out as one structured page at every size**: the verdict sits in a thick
+  box beside the evidence it rests on (reads and cover against the rule, same cell, gaps, the age
+  of the newest read), then one card each for SINR, RSRP and RSRQ, the SINR history of the two
+  windows, the signal's spread over the last 30 s beside the serving cell, and the cells seen.
+  A short terminal drops whole zones in a fixed order, the cells first; the page no longer splits
+  into two columns on a wide terminal.
+- **The Signal tab is laid out as one structured page at every size**: one card each for SINR,
+  RSRP, RSRQ and RSSI with the 5-minute median, then the four figures on one five-minute time
+  axis (the lowest read in each column, a coverage row that marks missed-read silences, and the
+  radio events above it), then the serving carrier as the router reports it, the data integrity
+  of the window and the radio events. The Gauges view keeps the dials and graphs, and the speed
+  panel moves to the radio details overlay.
+- **The Bands tab is laid out monitor first, control last**: the serving carrier and the NR and
+  carrier aggregation report, a band matrix with one row per source (supported, allowed, draft,
+  seen this session, serving), the band history, then the current and proposed configuration and
+  the write safety under a rule that says everything below writes. The presets, the mask and the
+  write log move to the radio details overlay on `d`; every key keeps its meaning. On a tall
+  terminal the band history takes only the rows it fills, thickening each band strip up to three
+  rows, and the serving carrier gives its EARFCN its own line.
+- **Every screenshot is a capture of this release in a real Kitty window**, from synthetic
+  inputs only; `docs/screenshots/README.md` lists how each frame was taken and at what size.
+
+### Compatibility
+
+- MSRV stays 1.88: the release build and the full test suite pass on the official Rust 1.88.0
+  toolchain.
+- The Radio Intelligence work adds no dependency. The lockfile carries the updates already on
+  `main` from #133: `serde`, `serde_core` and `serde_derive` 1.0.229 to 1.0.230, `ureq` 3.5.2 to
+  3.6.0 and `ureq-proto` 0.7.1 to 0.7.2. The dependency list in `Cargo.toml` is unchanged since
+  0.12.0.
+- Config files, speed history, recordings and sweep CSV
+  files from 0.12.0 load unchanged; the sweep CSV may now carry `band` and `earfcn` in columns 5
+  and 6 and reads them when present. A synthetic recording in the 0.12 format
+  (`fixtures/legacy-recording-v0.12.jsonl`) replays through all three radio tabs in the tests.
+- The redesigned Align, Signal and Bands tabs were manually tested by the maintainer on a real
+  Huawei router. Automated regression testing relies on synthetic fixtures and recordings.
+  Broader validation across router models and firmware versions remains limited.
+
 ## 0.12.0
 
 **Network Intelligence: a host-side measurement engine and a six-page Network workspace**

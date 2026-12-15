@@ -83,6 +83,39 @@ why each one is stated instead of hidden.
   not), the LTE anchor's gauges stay in view instead of the NR view hiding them:
   beside the NR gauges or the list of NR fields in even halves, and with the bars
   alone the bars sit on the LTE heading, which gives the LTE gauges the full width.
+- **A partial NR reading is kept**: any one NR tag with a value (an uplink MCS or
+  an uplink frequency is enough) keeps the `nr` block, and every tag the firmware
+  left empty stays empty. A read whose NR tags are all empty, as in the H122-373
+  capture the parser tests pin, still has no NR block.
+- **The radio history keeps NR RSRP and NR SINR, not NR RSRQ**: the snapshot and the NR gauges
+  show an NR RSRQ the firmware sends, but the timestamped radio history the
+  shared statistics, the events and the charts read holds the LTE RSRP, RSRQ, SINR and RSSI and
+  the NR RSRP and SINR only, so no window statistic or chart exists for NR RSRQ.
+- **A frequency keeps its 100 kHz step**: `dl_mhz` and `ul_mhz` stay whole MHz, and
+  when the firmware sends kHz (`1812500kHz`) the snapshot also carries `dl_khz` and
+  `ul_khz` with the exact value. A frequency sent without a unit has no kHz field.
+- **Four ranges, four jobs**: a SINR, RSRP or RSRQ value is judged against these,
+  and they are not interchangeable.
+  1. *Reporting range of the standard*, the widest value a UE can signal:
+     LTE RSRP -156 to -44 dBm, RSRQ -34 to 2.5 dB (extended range), RS-SINR -23 to
+     40 dB (ETSI TS 136 133 V19.6.0, clauses 9.1.4, 9.1.7, 9.1.17.1); NR SS-RSRP
+     -156 to -31 dBm (L3), SS-RSRQ -43 to 20 dB, SS-SINR -23 to 40 dB (ETSI TS 138 133
+     V19.6.0, clauses 10.1.6, 10.1.11.1, 10.1.16.1). RSSI has no reporting range on a
+     licensed carrier, so routwatch applies none to it.
+  2. *What the reference router sent*: on the H122-373 (11.0.2.21), 4320 minute rows
+     from 2026-11-21 to 2026-12-15 spanned RSRP -113 to -95 dBm, RSRQ -14 to -3 dB and
+     SINR -5 to 10 dB, all LTE.
+  3. *What routwatch accepts* (`RADIO_ACCEPT_RANGE`): the union of both reporting
+     ranges, RSRP -156 to -31 dBm, RSRQ -43 to 20 dB, SINR -23 to 40 dB, so no value a
+     UE may report is refused. A value outside is counted in the radio sample
+     (`out_of_range`) and enters no average, peak, median, chart, `compare` verdict or
+     speed-test context, and a sweep CSV refuses it with its line number; the snapshot
+     and the signal log still show what the firmware sent.
+  4. *Classification bounds*, the good, fair and poor cuts of the gauges: RSRP -80 and
+     -100 dBm, RSRQ -10 and -15 dB, SINR 20 and 10 dB, RSSI -75 and -95 dBm. These are
+     display bands, not limits, and say nothing about whether a value is valid. They
+     live in one place (`src/radio.rs`), which the theme paints and the advisor and
+     the antenna class read.
 - **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their
@@ -636,52 +669,27 @@ why each one is stated instead of hidden.
   measurement: 8 reads at a 2000 ms refresh and 25 at 600 ms. The right edge of the strip
   is the newest read, never the wall clock, and the tab prints no "instant" or "real-time"
   figure because no reading is one.
-- **The Align face is zones against a height budget, in a fixed order**: the verdict
-  block comes first, then the strip's ink row, the context readings, the hold band,
-  the row of recent values, the cells ledger, the strip's extra rows, the strip's time
-  axis and the rest of the ledger. That is the order zones are LOST in, not the order they
-  are drawn: on screen the hold band sits under the verdict number it plots, and the raw
-  reads under the strip they are drawn from. A panel that cannot hold a zone drops that
-  zone whole: the tab never draws half a gauge or a cut table, and the ledger is the one
-  zone granted in part, because a table that prints some of its rows and names the
-  remainder is still a table. The cells ledger is memory read once at start-up, never
-  while a frame is drawn, so the rows can be older than the session and no keystroke
-  costs a file read.
-- **Each Align zone wears a title that says what it is for**, from 12 inner rows up: the
-  verdict, the hold band, the window, the readings and the cells on file each name their
-  own block and what a reader aiming an antenna does with it. A title is part of what its
-  zone asks for, so a zone that does not fit loses its title with its body and no heading
-  is left naming rows that were never drawn, and under 12 rows every title is dropped and
-  the rows go to the readings instead.
-- **The Align body is two columns from 130 terminal columns up**: the aim and the window
-  it is judged by on the left in 68 cells, the readings and the cells on file on the
-  right. 68 cells is the widest left row the tab writes, the hold time beside the note
-  that the peak was cleared at a cell change, so the split cannot clip a sentence. The
-  hold band axis is sized to its zone instead: its `dB` label ends on the zone's last
-  cell, or one cell short where that cell would make the span even. Under
-  130 columns the body is one column and every row keeps the full width, which is the
-  width every panel test below that threshold is written against.
-- **A tall Align body separates its zones, and boxes them when it is wide enough**: from 28
-  inner rows every titled zone is charged one more row, the height at which that row costs
-  no zone in the panel the tests measure. Under 80 cells of panel width that row is a blank
-  line above each title after the first; from 80 cells each zone is drawn in its own box
-  with the title on the top border, the row of the first zone in each column becoming the
-  box's bottom border, so a box costs the rows the blank lines would have. The boxed left
-  column is 70 cells, the 68 cell rows plus the two borders. A boxed body draws no frame
-  around its boxes: the first box of the left column carries the panel's title and the
-  cell (`ALIGN · <cell> · VERDICT ...`), and the rows and columns a frame would take go to
-  the zones. In each boxed column the last box runs down to the body's bottom row, and in
-  two columns a box is raised to the
-  height of the box facing it, so the seams run straight across the panel; a box is never
-  cut to line up, so when the raise would leave the last box less than its own rows the
-  boxes keep their own heights. A shorter body keeps the flat
-  face it had, and a short two column body rules its columns apart with a line in the gap.
-- **The CELL LEDGER lives only in the split's left column, under the strip**: one row per
-  cell on file with when it was first seen, how many reads the store holds and how long
-  ago its best SINR was read. It is paid from the rows the strip leaves, so it never makes
-  the strip shorter; an empty store draws no ledger, and the single column lists the same
-  cells under CELLS SEEN instead. When the cells do not fit, the last row says how many
-  more are on file.
+- **The Align page is one column of boxed zones, read top down**: the verdict beside the
+  measurement evidence it rests on, the SINR, RSRP and RSRQ cards, the SINR history of the
+  two windows, the signal stability beside the serving cell, and the cells on file. Each
+  zone is its own box with its title on the top border, and the verdict alone wears a
+  thick border, because it is the one box whose content is a decision. The layout is the
+  same at every width: a wider terminal widens the boxes and never adds a second column.
+- **A short Align page drops whole zones, cells first**: when the body cannot hold every
+  zone at its least, the cells on file go first, then the stability row, then the cards.
+  The verdict and the history are never dropped, and the history takes every row the other
+  zones leave, so a taller terminal buys a taller chart rather than blank rows. A zone that
+  does not fit is not drawn at all: the tab never draws half a gauge or a box with no
+  rows. A body under 60 columns or 12 rows says the terminal is too small instead.
+- **CELLS SEEN lists the cells on file, not a ranking**: one row per cell, newest first,
+  with its band, PCI, EARFCN, best SINR and when it was last seen; from 84 inner columns
+  it also says when the cell was first seen and how many reads the store holds. The row of
+  the serving cell is marked. When the cells do not fit, the last row says how many more
+  are on file, and an empty store says the catalog fills as reads arrive. The store is
+  memory read once at start-up, never while a frame is drawn, so the rows can be older
+  than the session and no keystroke costs a file read. A replay lists only the cells of the
+  frames played so far, built in memory from the recording: it neither reads nor writes the
+  live catalog, and `preview` shows an empty list.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
@@ -702,33 +710,87 @@ why each one is stated instead of hidden.
   terminal instead of a side column of about a third of it. Under 13 rows the band keeps
   the side by side split, because a clients pane squeezed into 6 rows of a short terminal
   would lose the rows the events panel gained.
-- **The Bands write log takes the body width when the body can afford it**: at 29 body rows
-  or more the tab takes a 6 row band off the bottom for the log and leaves the columns above
-  it, so the router's own verdict reads on one row rather than wrapped in a left column of
-  40 to 54 cells. Under 29 rows the log keeps that column, narrower but never clipped, and a
-  short body is not asked to spend six of its rows on a panel that is empty until a write is
-  attempted. The stacked tier under 100 columns has no columns at all: there the log is the
-  last region and already as wide as the body.
+- **The Bands write log lives in the radio details, not on the page**: `d` opens it under the
+  presets and the mask, as wide as the screen, so the router's own verdict reads on one row.
+  A log longer than the screen is reached by scrolling the overlay, never cut, and its last row
+  is always the footer that says it is memory only. The keys row of the write safety names `d`
+  at every size, and a safety panel with room also counts the entries, so a write that happened
+  is never out of sight.
+- **The Bands page reads top down, monitor before control**: the serving carrier and what the
+  router says about NR and a second carrier, the band matrix, the band history when the body has
+  rows for it, then a rule that says everything below writes, the current and the proposed
+  configuration side by side, and the write safety last. The matrix gives each band one column
+  and one row per source (supported, allowed, draft, seen, serving), so an allowed band is never
+  drawn as a carrier and a band a read carried is never drawn as allowed. The history takes only
+  the rows the other zones leave and is gone below its floor; rows it has to spare list the
+  band and carrier changes of the session, newest first, and say so when there was none, then
+  thicken each band strip up to three rows. It takes no row past what it fills: on a tall
+  terminal with few bands and changes, the rest stays blank under the write safety rather than
+  inside a box. The serving cell gives its EARFCN its own line when the panel has a fourth
+  row. A shorter terminal then drops the
+  monitor whole, then the matrix, and a squeezed matrix keeps its class, band and allowed rows.
 
 ![routwatch align](screenshots/more/10-align.png)
 
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
   reads `DEGRADING`, the same three-sigma bar `compare` uses. Inside that band the word is
-  `HOLD HERE`, drawn as a dash rather than a slope. A window with nothing to compare against
-  (no earlier 15 s of reads, or not one read in the current window) reads
-  `NOT COMPARABLE YET` with no arrow, and the tab says how many seconds of reads it still
-  needs instead of inventing a direction. The peak is the best rolling 15 s average of the
-  current serving cell, not a record, and a PCI change clears it and says so on screen.
+  `HOLD HERE`, drawn as a dash rather than a slope. Each of the two windows needs two reads
+  at least one second apart before it counts (`ALIGN_MIN_READS`, `ALIGN_MIN_COVER_MS`), an
+  operational floor and not a field calibration: one read is a value, not an average. A
+  window short of that reads `NOT COMPARABLE YET` with no arrow, and the tab says how many
+  seconds of reads it still needs instead of inventing a direction. A SINR that is not a
+  finite number is not a read. The peak is the best rolling 15 s average of the current
+  serving cell taken from a window that meets the same floor, not a record. The serving
+  cell is keyed the way the cell catalog keys it, carrier and PCI, with the band standing
+  in for a missing carrier, so the same PCI on another carrier is another cell; a change
+  clears the peak and says so on screen. A read without a SINR that names another cell
+  retires the old verdict at once: the title names the new cell and the verdict waits for
+  its first reads, so an old direction never stands under a new cell's name.
+- **A stretch of more than 5 s without a read breaks the hold time and the peak**: the
+  hold time counts only reads joined by stretches of at most `HELD_GAP_MAX_MS` (5000 ms,
+  three reads at the 1748 ms p95 radio interval measured on the H122-373 firmware on
+  2026-11-12), and a window holding a longer stretch is not a peak. A stretch of exactly
+  5000 ms still joins. The refresh can be set up to 10 s, and above 5 s every stretch
+  breaks: the tab can still show a direction but no hold time and no peak, and at 10 s a
+  15 s window often holds one read, so the direction is often `NOT COMPARABLE YET`. This
+  limit answers when evidence stops being continuous; how long the strip carries a read
+  before drawing a gap (three poll intervals, below) is a separate question, and neither
+  value is derived from the other.
+- **A replayed recording keeps its own time on the Align tab**: each read is stamped with
+  the recorded frame's time, so the windows measure the recording and not how fast it is
+  played back.
+- **A replay is judged at the recording's own pace**: `routwatch record` writes a frame every
+  `--interval` seconds (2 by default) plus the time the read took, stamped in whole seconds.
+  A replay takes the median spacing of its frames as the poll period, so the read counts,
+  missed-read gaps and data integrity of Align and Signal measure the recording and not the
+  refresh of the config that plays it. One long pause does not set the pace, a recording
+  whose frames never advance the clock keeps the config's refresh, and a pace longer than one
+  day is held to one day, so a frame with a wild stamp cannot set a period no arithmetic holds.
+- **A refresh change re-judges the gaps already in the history**: whether a stretch between two
+  reads is a missed read is decided against the refresh in force when the view is drawn, not
+  the one in force when the reads arrived. Changing the refresh in the settings during a session
+  can therefore add or remove a gap in minutes already shown, and the read counts against the
+  expected reads change with it.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
-  window and the higher read of the two. The strip's height follows the panel, up to four
-  rows, and from 28 inner rows the rows a column has left after every zone is granted give
-  the strip up to four more; the rows are one bar chart that tall: eight levels per row on the same slots
+  window and the higher read of the two. The strip's height is the SINR HISTORY box less
+  its time axis and its row of raw reads, and that box takes the rows the other zones
+  leave; the rows are one bar chart that tall: eight levels per row on the same slots
   and the same window, so a taller panel buys vertical resolution and never a second slice
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
   because the plots above it are scaled to a value and this one is not.
+- **The Signal history is blocks on one five-minute time axis, drawn outside `ui::chart`**:
+  each column holds the lowest read whose time falls in it, so a dip shorter than a column
+  survives and a peak can hide inside one. A column with no read inside covered history
+  holds the read before it; a column inside a missed-read silence stays empty and the
+  coverage row under the bands marks it. Each band is scaled to the range its reads cover,
+  widened to a minimum span per reading, and prints that
+  range at its two ends, so equal heights in two bands are not equal values. Under the
+  `ascii` graph style the bands, the coverage row and the event markers use single-width
+  glyphs. The coverage counter reads `N of M reads`, where M never falls below N: a run of
+  reads faster than the cadence is not reported as more than whole coverage.
 - **The strip samples its window into 30 data columns at most, one per second**: finer
   columns would be columns no poll can fill: the fastest refresh the session runs at is
   600 ms and the default soak above uses 2 s, so at 150 columns a column would stand for
@@ -778,7 +840,7 @@ why each one is stated instead of hidden.
   rows 21 to 26 and 45 to 50, and the peak to 12.0 dB before the change and 2.0 dB on the
   new cell after it. The still side is designed as well: `fixtures/stationary.csv` holds
   200 reads at 4 s spacing whose SINR swings 1.202 dB around 2.0 dB, and a test holds the
-  tab to `NOT COMPARABLE YET` on the first four rows and `HOLD HERE` on the other 196, with
+  tab to `NOT COMPARABLE YET` on the first five rows and `HOLD HERE` on the other 195, with
   no arrow turned anywhere in the file. Both files are synthetic, built for the engine and
   not captured from a device. That proves the arithmetic, the deadband crossing, the reset
   and the directionless window; the shape of a real sweep, with the firmware's own update

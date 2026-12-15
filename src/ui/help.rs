@@ -108,7 +108,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "S / ,",
             short: "settings overlay",
-            full: "settings: theme, view, refresh, budget; w saves",
+            full: "settings: theme, view, refresh, budget, identity; w saves",
         }),
         Key(KeyRow {
             keys: "[ / ]",
@@ -129,6 +129,11 @@ pub fn rows() -> Vec<HelpRow> {
             keys: "i",
             short: "event feed",
             full: "event feed: j/k reads back, space pauses, Esc closes",
+        }),
+        Key(KeyRow {
+            keys: "d",
+            short: "radio details, read only",
+            full: "radio details on Align, Signal, Bands, full view, read only",
         }),
         Key(KeyRow {
             keys: "r",
@@ -184,9 +189,9 @@ pub fn rows() -> Vec<HelpRow> {
             full: "apply the ticked merge; y confirms, n or Esc cancels",
         }),
         Key(KeyRow {
-            keys: "u",
-            short: "undo the apply",
-            full: "put the mask the last apply replaced back in the tick list",
+            keys: "u / y",
+            short: "undo, then y",
+            full: "restore the mask the last apply replaced; y writes it back, n or Esc keeps it unsent",
         }),
         Key(KeyRow {
             keys: "n / s / x",
@@ -213,7 +218,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "L/R / c",
             short: "pages / Classic",
-            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window",
+            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window, m metric",
         }),
         Heading("CLIENTS (Tab 5)"),
         Key(KeyRow {

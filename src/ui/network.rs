@@ -484,7 +484,7 @@ fn radio_state(a: &App) -> String {
         "Recorded"
     } else if n.preview {
         "Preview"
-    } else if age > a.refresh_ms.max(2000) * 3 {
+    } else if age > a.refresh_ms.max(2000).saturating_mul(3) {
         "Stale"
     } else {
         "Live"

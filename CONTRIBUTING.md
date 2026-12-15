@@ -78,7 +78,7 @@ release binary stays under 10 MiB and builds the same source in five containers
 (debian 12, ubuntu 22.04, ubuntu 24.04, fedora 41, alpine 3.20) to catch a libc
 or toolchain surprise early.
 
-`make test` currently runs 939 unit + 45 binary + 142 CLI tests (the CLI files are
+`make test` currently runs 993 unit + 53 binary + 146 CLI tests (the CLI files are
 published; the unit tests read `fixtures/`). That number is a promise:
 change it here, in the same PR that changes the count. It counts what passed:
 the library target lists one more than it runs because `src/speedtest.rs` carries
@@ -97,9 +97,10 @@ its top. Run them in sequence when you gate a round.
 - **No real device data in any tracked file** - no SSID, MAC, IMEI, serial or WAN
   IP, not in code, not in a comment, not in a commit message. The snapshots in
   `fixtures/` are synthetic on purpose; use them instead of your own router.
-- **`DOCK/` and `tests/` are local-only** and not tracked. If your change needs a
-  capture from your own router, keep it there and describe in the PR what it
-  showed.
+- **`DOCK/` is local-only, and so is everything in `tests/` that `.gitignore`
+  does not name**: the CLI and live test files and their synthetic fixture are
+  tracked, captures are not. If your change needs a capture from your own
+  router, keep it there untracked and describe in the PR what it showed.
 - **The test count in `CONTRIBUTING.md` is a promise** - if you add or remove a
   test, update the number in the same PR.
 - **`docs/contracts.md` is machine-checked.** Adding a contract means adding the

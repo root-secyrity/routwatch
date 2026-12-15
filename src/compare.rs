@@ -161,8 +161,18 @@ fn side(rows: &[&Row], speed: &[&Entry], window_secs: u64) -> Side {
     } else {
         watched_secs as f64 / window_secs as f64
     };
-    let sinrs: Vec<f32> = rows.iter().filter_map(|r| r.sinr_db).collect();
-    let rsrps: Vec<f32> = rows.iter().filter_map(|r| r.rsrp_dbm).collect();
+    // A recorded value outside the accept range is no reading for a verdict.
+    let accept = crate::network::radio::RADIO_ACCEPT_RANGE;
+    let sinrs: Vec<f32> = rows
+        .iter()
+        .filter_map(|r| r.sinr_db)
+        .filter(|v| accept.sinr_db.holds(*v))
+        .collect();
+    let rsrps: Vec<f32> = rows
+        .iter()
+        .filter_map(|r| r.rsrp_dbm)
+        .filter(|v| accept.rsrp_dbm.holds(*v))
+        .collect();
     let downloads: Vec<f64> = speed.iter().map(|e| e.download_bps / 1_000_000.0).collect();
     Side {
         rows: rows.len(),

@@ -14,7 +14,7 @@ use crate::ui::widgets::{
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -134,6 +134,128 @@ pub(crate) fn panel(title: String, theme: &Theme) -> Block<'static> {
         .border_style(Style::default().fg(theme.border))
 }
 
+/// A panel whose content is a decision: the Align verdict and the Bands write
+/// safety. The thick border is the only thing that sets it apart, so it keeps
+/// no background of its own and a transparent terminal shows through it.
+pub(crate) fn decision_panel(title: String, theme: &Theme) -> Block<'static> {
+    panel(title, theme).border_type(BorderType::Thick)
+}
+
+/// One band of rows in a radio tab: a panel, or panels side by side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RadioZone {
+    /// The rows the zone needs to be drawn at all, borders included.
+    pub min: u16,
+    /// The rows it is drawn with when the height allows.
+    pub want: u16,
+    /// The order a short screen drops zones in: 0 is never dropped, and a
+    /// higher number goes first. A dropped zone goes whole, never clipped;
+    /// only a screen below the never-dropped minimums shortens a zone.
+    pub drop: u8,
+    /// Whether it takes the rows left once every zone has what it wants.
+    pub grow: bool,
+}
+
+/// The height of each zone, 0 for a dropped one. Zones are dropped by their
+/// `drop` order until the minimums fit; the spare rows then raise the zones
+/// toward what they want, the least droppable first, and what is left goes
+/// to the growing zones (or the last zone, so the tab ends on its bottom row
+/// unless its caller clamps a zone afterwards).
+pub(crate) fn radio_zones(zones: &[RadioZone], avail: u16) -> Vec<u16> {
+    let mut kept = vec![true; zones.len()];
+    let need = |kept: &[bool]| -> u32 {
+        zones
+            .iter()
+            .zip(kept)
+            .filter(|(_, k)| **k)
+            .map(|(z, _)| u32::from(z.min))
+            .sum()
+    };
+    while need(&kept) > u32::from(avail) {
+        let victim = zones
+            .iter()
+            .enumerate()
+            .filter(|(i, z)| kept[*i] && z.drop > 0)
+            .max_by_key(|(i, z)| (z.drop, *i))
+            .map(|(i, _)| i);
+        match victim {
+            Some(i) => kept[i] = false,
+            None => break,
+        }
+    }
+    let mut h: Vec<u16> = zones
+        .iter()
+        .zip(&kept)
+        .map(|(z, k)| if *k { z.min } else { 0 })
+        .collect();
+    // Below the minimums of the zones that are never dropped, the growing
+    // zones give up rows first, so the column still ends on the last row
+    // instead of running past it.
+    let mut over = h.iter().sum::<u16>().saturating_sub(avail);
+    let shrink_order: Vec<usize> = (0..zones.len())
+        .filter(|i| kept[*i] && zones[*i].grow)
+        .chain(
+            (0..zones.len())
+                .rev()
+                .filter(|i| kept[*i] && !zones[*i].grow),
+        )
+        .collect();
+    for i in shrink_order {
+        let cut = h[i].min(over);
+        h[i] -= cut;
+        over -= cut;
+    }
+    let mut spare = avail.saturating_sub(h.iter().sum());
+    let mut order: Vec<usize> = (0..zones.len()).filter(|i| kept[*i]).collect();
+    order.sort_by_key(|i| (zones[*i].drop, *i));
+    for i in order {
+        let add = zones[i].want.saturating_sub(h[i]).min(spare);
+        h[i] += add;
+        spare -= add;
+    }
+    let growing: Vec<usize> = (0..zones.len())
+        .filter(|i| kept[*i] && zones[*i].grow)
+        .collect();
+    let takers = if growing.is_empty() {
+        (0..zones.len()).rfind(|i| kept[*i]).into_iter().collect()
+    } else {
+        growing
+    };
+    if let Some(n) = u16::try_from(takers.len()).ok().filter(|n| *n > 0) {
+        let (each, rest) = (spare / n, spare % n);
+        for (k, i) in takers.into_iter().enumerate() {
+            h[i] += each + u16::from((k as u16) < rest);
+        }
+    }
+    h
+}
+
+/// The areas of a column of zones, top to bottom; a dropped zone gets none.
+pub(crate) fn zone_areas(area: Rect, heights: &[u16]) -> Vec<Option<Rect>> {
+    let mut y = area.y;
+    heights
+        .iter()
+        .map(|h| {
+            if *h == 0 || y >= area.bottom() {
+                return None;
+            }
+            let h = (*h).min(area.bottom() - y);
+            let r = Rect::new(area.x, y, area.width, h);
+            y += h;
+            Some(r)
+        })
+        .collect()
+}
+
+/// Panels side by side in one zone, one cell apart, sharing the width by
+/// weight.
+pub(crate) fn zone_row(area: Rect, weights: &[u16]) -> Vec<Rect> {
+    Layout::horizontal(weights.iter().map(|w| Constraint::Fill(*w)))
+        .spacing(1)
+        .split(area)
+        .to_vec()
+}
+
 /// The boot frame: no sample has arrived yet, so the panel says what it is
 /// doing. Every field stays `-` until one lands; a zero here would be a value
 /// the router never sent.
@@ -155,14 +277,13 @@ pub(crate) fn collecting(f: &mut Frame, area: Rect, title: &str, theme: &Theme) 
 }
 
 pub fn body(f: &mut Frame, area: Rect, app: &App) {
-    // Every view owns the body, including on tab 9: the Signal tab's Full layout
-    // IS the gauge dashboard, but Lite/Dense must still be able to take over  -
-    // otherwise `v` looked dead there.
+    // Every view owns the body on every tab, the Signal tab included: its Full
+    // layout is its own body, and Lite, Dense and Gauges still take over so
+    // `v` does something there.
     match app.view {
         View::Lite => lite(f, area, app),
         View::Dense => dense(f, area, app),
         View::Gauges => gauges(f, area, app),
-        View::Full if app.tab == crate::app::Tab::Signal => gauges(f, area, app),
         View::Full => match app.tab {
             crate::app::Tab::Dashboard => dashboard(f, area, app),
             crate::app::Tab::Bands => bands_tab(f, area, app),
@@ -172,7 +293,7 @@ pub fn body(f: &mut Frame, area: Rect, app: &App) {
             crate::app::Tab::Sms => sms_tab(f, area, app),
             crate::app::Tab::Device => device_tab(f, area, app),
             crate::app::Tab::Dns => dns_tab(f, area, app),
-            crate::app::Tab::Signal => gauges(f, area, app),
+            crate::app::Tab::Signal => signal_body(f, area, app),
             crate::app::Tab::Align => align_body(f, area, app),
         },
     }
@@ -190,219 +311,65 @@ const ALIGN_STRIP_SECS: u64 = 30;
 const ALIGN_MIN_W: u16 = 60;
 const ALIGN_MIN_H: u16 = 12;
 
-/// The one context row (RSRP, RSRQ, TM, CQI) needs this much width to fit on a
-/// single line; under it the row is dropped rather than wrapped into the strip.
-const ALIGN_CONTEXT_MIN_W: u16 = 100;
-
 /// What a row of the face is, so the theme follows the meaning of a row and
 /// never its position in the vector.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AlignRow {
-    Blank,
     State,
-    Rule,
     Fact,
-    Strip,
-    Context,
     Gauge,
-    Title,
 }
-
-/// The zones of the face, in the order they earn the panel's free rows: the
-/// verdict block is what the tab exists for, the strip earns its first row
-/// before any fact, the context readings come next, the gauge draws the same
-/// move the delta row names, and the strip spends what is left on vertical
-/// resolution. A zone that does not fit is dropped whole rather than clipped,
-/// so the order is the contract a short panel is read against.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum AlignZone {
-    Verdict,
-    Strip,
-    Context,
-    Gauge,
-    Reads,
-    Ledger,
-    StripExtra,
-    /// The row the strip's time axis takes. It is a zone of its own so a short
-    /// panel spends its rows on ink first and falls back to naming the window
-    /// on the ink row itself.
-    StripAxis,
-    LedgerRest,
-    /// The CELL LEDGER (`cell_history_rows`) in the split's left column. It
-    /// is granted after the strip's surplus, from the rows the column has left.
-    History,
-}
-
-// The order a short panel loses zones in, from the bottom: it is NOT the order
-// the rows are drawn in. The readings are kept before the gauge because
-// docs/contracts.md:41 claims they survive at every width, and the gauge is two
-// rows plus a title that a 16-row terminal cannot pay for.
-const ALIGN_ZONE_ORDER: [AlignZone; 9] = [
-    AlignZone::Verdict,
-    AlignZone::Strip,
-    AlignZone::Context,
-    AlignZone::Gauge,
-    AlignZone::Reads,
-    AlignZone::Ledger,
-    AlignZone::StripExtra,
-    AlignZone::StripAxis,
-    AlignZone::LedgerRest,
-];
 
 /// The fewest cells the hold band axis draws; it grows to fill its zone (see
 /// `hold_band_span`). An odd span puts zero on the middle cell exactly, so a
 /// move of nothing cannot read as a move to one side.
 const GAUGE_SPAN: usize = 21;
 
-/// What each zone's title says. A title carries the instruction, not only the
-/// name: a reader aiming an antenna is told what the block under it is for.
-const ALIGN_ZONE_TITLES: [(AlignZone, &str); 5] = [
-    (AlignZone::Verdict, "VERDICT · what to do now"),
-    (AlignZone::Gauge, "HOLD BAND · distance from steady"),
-    (AlignZone::Strip, "LAST 30 s · SINR"),
-    (
-        AlignZone::Context,
-        "RADIO NOW · the readings that constrain the aim",
-    ),
-    (
-        AlignZone::Ledger,
-        "CELLS SEEN · every cell this machine has read",
-    ),
+/// The Align body's zones, top to bottom: the verdict beside the evidence it
+/// rests on, the three readings, the SINR history, stability beside the
+/// serving cell, and the cells on file. A short terminal drops the cells
+/// first, as the 80x24 frame does, then the stability row, then the cards;
+/// the verdict and the history are never dropped, and the history takes the
+/// spare rows.
+const ALIGN_ZONES: [RadioZone; 5] = [
+    RadioZone {
+        min: 5,
+        want: 7,
+        drop: 0,
+        grow: false,
+    },
+    RadioZone {
+        min: 3,
+        want: 4,
+        drop: 1,
+        grow: false,
+    },
+    RadioZone {
+        min: 8,
+        want: 8,
+        drop: 0,
+        grow: true,
+    },
+    RadioZone {
+        min: 4,
+        want: 7,
+        drop: 2,
+        grow: false,
+    },
+    RadioZone {
+        min: 5,
+        want: 8,
+        drop: 3,
+        grow: false,
+    },
 ];
 
-/// The terminal width at which the body is drawn as two columns. It is the
-/// width the Bands tab already uses for its own widest tier, so a reader who
-/// has one tab in columns has them all.
-const ALIGN_SPLIT_MIN_W: u16 = 130;
-
-/// The cells the left column takes when the body splits. The widest row it has
-/// to hold is the hold time beside the note that the peak was cleared at a cell
-/// change, so a narrower column would clip the end of a sentence, which is the
-/// cut text this layout exists to remove.
-const ALIGN_COL_LEFT_W: u16 = 68;
-
-/// What each column spends its own height on when the body splits. The aim and
-/// the window it is judged by stay together on the left; the readings and the
-/// cells on file read as a reference on the right.
-const ALIGN_LEFT_ZONES: [AlignZone; 7] = [
-    AlignZone::Verdict,
-    AlignZone::Strip,
-    AlignZone::Gauge,
-    AlignZone::Reads,
-    AlignZone::StripExtra,
-    AlignZone::StripAxis,
-    AlignZone::History,
-];
-
-/// The CELL LEDGER's title. It lives outside `ALIGN_ZONE_TITLES` because only
-/// the split's left column draws the zone, and the single column already
-/// lists the same cells under CELLS SEEN.
-const ALIGN_HISTORY_TITLE: &str = "CELL LEDGER · first seen, reads, best SINR time";
-
-/// The least the CELL LEDGER is drawn with: its header, one cell and the line
-/// that says how many more are on file.
-const ALIGN_HISTORY_MIN_ROWS: usize = 3;
-const ALIGN_RIGHT_ZONES: [AlignZone; 3] =
-    [AlignZone::Context, AlignZone::Ledger, AlignZone::LedgerRest];
-
-/// The inner height a titled face needs. Under it every title is dropped and
-/// the rows go to the readings instead, because a panel that can show only the
-/// verdict is read by someone who already knows what it is.
-const ALIGN_TITLE_MIN_H: usize = 12;
-
-/// The title of a zone at this height, or none where the panel is too short to
-/// spend a row on naming a block. A title is counted inside its own zone's
-/// request, so a dropped zone takes its title with it and no title is ever
-/// drawn over nothing.
-fn zone_title(zone: AlignZone, inner_h: usize) -> Option<String> {
-    if inner_h < ALIGN_TITLE_MIN_H {
-        return None;
-    }
-    if zone == AlignZone::History {
-        return Some(format!("  {ALIGN_HISTORY_TITLE}"));
-    }
-    ALIGN_ZONE_TITLES
-        .iter()
-        .find(|(z, _)| *z == zone)
-        .map(|(_, text)| format!("  {text}"))
-}
-
-/// The tallest the strip grows by height alone. Past it the extra
-/// resolution says less than the room it takes from the facts under it, so
-/// only rows no zone asked for can raise it (`ALIGN_STRIP_SURPLUS_MAX`).
-const ALIGN_STRIP_ROWS_MAX: usize = 4;
-
-/// The inner height from which every titled zone pays one more row, drawn as
-/// a blank line above its title or, in a box, as the box's bottom border. It is
-/// the smallest height at which the extra rows cost no zone the sweep fixture
-/// would otherwise draw, so a short panel keeps every zone it draws flat and
-/// only a tall one spends rows on seams.
-const ALIGN_ZONE_GAP_MIN_H: usize = 28;
-
-/// The most rows a tall column hands the strip once every zone has been paid
-/// for. It is the cap the dashboard puts on SIGNAL MAP growth (`map_h` in
-/// src/ui/dash.rs), so the two charts grow by the same rule.
-const ALIGN_STRIP_SURPLUS_MAX: usize = 4;
-
-/// The panel width from which a tall face draws each zone in its own box: the
-/// verdict's two text columns (`ALIGN_TWO_COL_MIN`) plus four cells, the two
-/// borders of a box and the two the flat face spends on its frame, so either
-/// form keeps the verdict's two columns at this width.
-const ALIGN_BOX_MIN_W: u16 = ALIGN_TWO_COL_MIN as u16 + 4;
-
-/// Whether this height pays for a seam between zones.
-fn zone_gap(zone: AlignZone, inner_h: usize) -> usize {
-    (inner_h >= ALIGN_ZONE_GAP_MIN_H && zone_title(zone, inner_h).is_some()) as usize
-}
-
-/// The face cut at its titles: one section per titled zone, with the title
-/// text and the rows under it. The blank that separates a zone from the one
-/// above it is dropped here, because a box draws that seam as its border.
-fn align_sections(face: Vec<(AlignRow, String)>) -> Vec<(String, Vec<(AlignRow, String)>)> {
-    let mut out: Vec<(String, Vec<(AlignRow, String)>)> = Vec::new();
-    let mut rows = face.into_iter().peekable();
-    while let Some((kind, text)) = rows.next() {
-        let next_is_title = rows.peek().is_some_and(|(k, _)| *k == AlignRow::Title);
-        match kind {
-            AlignRow::Title => out.push((text.trim().to_string(), Vec::new())),
-            AlignRow::Blank if next_is_title => {}
-            _ => match out.last_mut() {
-                Some((_, body)) => body.push((kind, text)),
-                None => out.push((String::new(), vec![(kind, text)])),
-            },
-        }
-    }
-    out
-}
-
-/// The heights of a column's boxes: each box at least its own height (`own`),
-/// raised to the facing column's box at the same place (`beside`, that
-/// column's own heights without its last box) so the seams run straight
-/// across, and the last box given what is left of `avail` so the column ends
-/// on the panel's bottom border. When the raised boxes leave the last one less
-/// than its own rows, the own heights are kept: a box never loses a row to
-/// line up with its neighbour.
-fn box_heights(own: &[u16], beside: &[u16], avail: u16) -> Vec<u16> {
-    let Some((last, rest)) = own.split_last() else {
-        return Vec::new();
-    };
-    let mut out: Vec<u16> = rest
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (*h).max(beside.get(i).copied().unwrap_or(0)))
-        .collect();
-    let above: u32 = out.iter().map(|h| u32::from(*h)).sum();
-    if above + u32::from(*last) > u32::from(avail) {
-        return own.to_vec();
-    }
-    out.push(avail - above as u16);
-    out
-}
-
-/// The alignment tab: one state, its number, the session peak, the last half
-/// minute as a strip, and the readings that constrain it. Everything here is
-/// read from the same snapshot the other tabs print, and the average comes from
-/// the cache (one build per radio read), never from the frame clock.
+/// The alignment tab, laid out as Design A: the verdict and the evidence it
+/// rests on side by side, the three readings, the SINR history of the two
+/// windows, how steady the signal is beside the cell that serves it, and the
+/// cells on file. Everything is read from the same snapshot the other tabs
+/// print; the verdict comes from the cache (one build per radio read) and the
+/// statistics from the radio ring's own cache, never from the frame clock.
 pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let Some(s) = &app.snap else {
@@ -426,145 +393,666 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
     }
     let sig = &s.signal;
     let view = app.align_view();
-    let sample_pci = app.align_samples.back().and_then(|s| s.pci);
-    let inner_w = area.width.saturating_sub(2) as usize;
+    let serving = serving_cell(sig, app);
     let dim = Style::default().fg(t.dim);
-    let colour = view
-        .average
-        .map(|v| t.sinr_color(v as f32))
-        .unwrap_or(t.dim);
+    let heights = radio_zones(&ALIGN_ZONES, area.height);
+    let zones = zone_areas(area, &heights);
+    let inner_w = |r: Rect| r.width.saturating_sub(2) as usize;
+    let inner_h = |r: Rect| r.height.saturating_sub(2) as usize;
+    let plain =
+        |rows: Vec<String>| -> Vec<Line<'static>> { rows.into_iter().map(Line::from).collect() };
 
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let styled = |face: Vec<(AlignRow, String)>| -> Vec<Line<'static>> {
-        face.into_iter()
-            .map(|(kind, text)| {
-                let style = match kind {
-                    AlignRow::State => Style::default().fg(colour),
-                    AlignRow::Rule => dim,
-                    AlignRow::Title => Style::default().fg(t.title).add_modifier(Modifier::BOLD),
-                    AlignRow::Strip => Style::default().fg(t.accent),
-                    AlignRow::Gauge => dim,
-                    AlignRow::Blank | AlignRow::Fact | AlignRow::Context => Style::default(),
-                };
-                Line::from(Span::styled(text, style))
-            })
-            .collect()
-    };
-    // The cell the readings belong to, named once: on the panel border when a
-    // flat face draws one, and on the first zone's border when the zones are
-    // boxed, because a frame around boxes repeats a border the boxes already
-    // draw and charges the face two rows and two columns for it.
-    let ident = format!("ALIGN · {}", cell_line(sig, sample_pci));
-    let block = panel(ident.clone(), t);
-    // A tall panel draws each zone in a box of its own, the way the dashboard
-    // separates its panels; the box's borders sit on the rows the gap tier
-    // already charged, so boxing never costs a zone.
-    let boxed = inner_h >= ALIGN_ZONE_GAP_MIN_H && area.width >= ALIGN_BOX_MIN_W;
-    // A boxed face owns the whole area: the rows and columns an outer frame
-    // would have spent are the zones' to use.
-    let face_h = if boxed { area.height as usize } else { inner_h };
-    // A box is as tall as its rows plus its two borders.
-    let own_heights = |face: &[(AlignRow, String)]| -> Vec<u16> {
-        align_sections(face.to_vec())
-            .iter()
-            .map(|(_, body)| body.len() as u16 + 2)
-            .collect()
-    };
-    let draw_column =
-        |f: &mut Frame, face: Vec<(AlignRow, String)>, beside: &[u16], at: Rect, lead: bool| {
-            if !boxed {
-                f.render_widget(Paragraph::new(styled(face)), at);
-                return;
-            }
-            let own = own_heights(&face);
-            let sections = align_sections(face);
-            let heights: Vec<Constraint> = box_heights(&own, beside, at.height)
-                .into_iter()
-                .map(Constraint::Length)
-                .chain(std::iter::once(Constraint::Min(0)))
-                .collect();
-            let slots = Layout::vertical(heights).split(at);
-            for (i, ((title, body), slot)) in sections.into_iter().zip(slots.iter()).enumerate() {
-                // The first box of the leading column carries the panel's identity,
-                // so the face names its cell without an outer frame.
-                let title = match (lead && i == 0, title.is_empty()) {
-                    (true, true) => ident.clone(),
-                    (true, false) => format!("{ident} · {title}"),
-                    (false, _) => title,
-                };
-                f.render_widget(Paragraph::new(styled(body)).block(panel(title, t)), *slot);
-            }
+    if let Some(top) = zones[0] {
+        let [left, right] = zone_row(top, &[1, 1])[..] else {
+            return;
         };
-    // A box spends one cell on each side, so its face is built that much
-    // narrower and every row keeps the width it was measured against.
-    let pad: u16 = if boxed { 2 } else { 0 };
-
-    // A terminal this wide leaves the lower half of a single column empty, so
-    // the readings and the cells on file move beside the aim instead of under
-    // it. A flat face draws one frame around both columns; boxed zones are
-    // their own frames, and the first one carries the panel's title.
-    if area.width >= ALIGN_SPLIT_MIN_W {
-        // Boxed zones close the panel themselves, so the columns are cut from
-        // the whole area; a flat face still needs its frame.
-        let seat = if boxed {
-            area
-        } else {
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-            inner
-        };
-        let cols = Layout::horizontal([
-            Constraint::Length(ALIGN_COL_LEFT_W + pad),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .split(seat);
-        let left = align_face_of(
-            &view,
-            app,
-            sig,
-            cols[0].width.saturating_sub(pad) as usize,
-            face_h,
-            &ALIGN_LEFT_ZONES,
-        );
-        let right = align_face_of(
-            &view,
-            app,
-            sig,
-            cols[2].width.saturating_sub(pad) as usize,
-            face_h,
-            &ALIGN_RIGHT_ZONES,
-        );
-        // Each column lines its boxes up with the other's, so a seam runs
-        // across the panel; the facing column's last box is left out because
-        // it only takes what is left.
-        let (left_own, right_own) = (own_heights(&left), own_heights(&right));
-        let facing = |own: &[u16]| own.split_last().map_or(&[][..], |(_, rest)| rest).to_vec();
-        let (left_beside, right_beside) = (facing(&right_own), facing(&left_own));
-        draw_column(f, left, &left_beside, cols[0], true);
-        draw_column(f, right, &right_beside, cols[2], false);
-        // Two boxes side by side already draw the seam; flat columns get a
-        // rule in the gap so the eye can tell where one ends.
-        if !boxed {
-            let rule: Vec<Line<'static>> = (0..cols[1].height)
-                .map(|_| Line::from(Span::styled("│", Style::default().fg(t.border))))
-                .collect();
-            f.render_widget(Paragraph::new(rule), cols[1]);
+        let colour = view
+            .average
+            .map(|v| t.sinr_color(v as f32))
+            .unwrap_or(t.dim);
+        let mut rows: Vec<Line<'static>> = Vec::new();
+        for (kind, text) in align_verdict_rows(&view, inner_w(left), inner_h(left)) {
+            let style = match kind {
+                AlignRow::State => Style::default().fg(colour).add_modifier(Modifier::BOLD),
+                AlignRow::Gauge => dim,
+                _ => Style::default(),
+            };
+            rows.push(Line::from(Span::styled(text, style)));
         }
-        return;
+        f.render_widget(
+            Paragraph::new(rows).block(decision_panel(
+                format!("ALIGN VERDICT · two {ALIGN_WINDOW_SECS} s windows"),
+                t,
+            )),
+            left,
+        );
+        let title = if right.width >= 50 {
+            "MEASUREMENT EVIDENCE · is the comparison valid"
+        } else {
+            "MEASUREMENT EVIDENCE"
+        };
+        f.render_widget(
+            Paragraph::new(plain(align_evidence_rows(
+                app,
+                &view,
+                &serving,
+                inner_w(right),
+                inner_h(right),
+            )))
+            .block(panel(title.into(), t)),
+            right,
+        );
     }
+    if let Some(cards) = zones[1] {
+        let stats = app.net.radio.stats(app.radio_cadence_ms());
+        let window = stats.window(crate::network::radio::RADIO_STATS_WINDOWS[0]);
+        for (slot, (title, rows)) in zone_row(cards, &[1, 1, 1]).into_iter().zip(align_cards(
+            sig,
+            &view,
+            window,
+            (cards.width / 3).saturating_sub(3) as usize,
+            inner_h(cards),
+        )) {
+            f.render_widget(Paragraph::new(plain(rows)).block(panel(title, t)), slot);
+        }
+    }
+    if let Some(history) = zones[2] {
+        let w = inner_w(history);
+        let rows = inner_h(history);
+        let reads = usize::from(rows >= 3);
+        let strip_rows = rows - reads;
+        let axis = strip_rows >= 3;
+        // The axis row is part of the block, so the ink takes the rest.
+        let ink_rows = strip_rows - usize::from(axis);
+        let mut lines: Vec<Line<'static>> = strip_lines(app, w, ink_rows, axis)
+            .into_iter()
+            .map(|text| Line::from(Span::styled(text, Style::default().fg(t.accent))))
+            .collect();
+        if reads == 1 {
+            let slots = align_strip(app, strip_width(w));
+            let flat = matches!(
+                strip_scale(app, &slots),
+                Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS
+            );
+            let head = if axis {
+                Some(ALIGN_STRIP_LABEL_W)
+            } else if flat {
+                None
+            } else {
+                Some(ALIGN_STRIP_HEAD_W)
+            };
+            lines.extend(
+                reads_row(app, w, head.map(|h| (h, strip_ink_w(w, h))))
+                    .into_iter()
+                    .take(1)
+                    .map(Line::from),
+            );
+        }
+        f.render_widget(
+            Paragraph::new(lines).block(panel(align_history_title(app, w), t)),
+            history,
+        );
+    }
+    if let Some(lower) = zones[3] {
+        let [left, right] = zone_row(lower, &[1, 1])[..] else {
+            return;
+        };
+        let stats = app.net.radio.stats(app.radio_cadence_ms());
+        let window = stats.window(crate::network::radio::RADIO_STATS_WINDOWS[0]);
+        f.render_widget(
+            Paragraph::new(plain(align_stability_rows(
+                window,
+                inner_w(left),
+                inner_h(left),
+            )))
+            .block(panel(
+                format!(
+                    "SIGNAL STABILITY · last {} s",
+                    crate::network::radio::RADIO_STATS_WINDOWS[0]
+                ),
+                t,
+            )),
+            left,
+        );
+        let endc = s.connection.endc;
+        // Said where an aim is read, because a locked cell is what an aimer
+        // would ask for next; nothing is drawn while the firmware has not
+        // answered.
+        let lock = (app.extras.as_ref().and_then(|x| x.cell_lock) == Some(false))
+            .then_some(" cell lock: not offered by this firmware");
+        let context = align_context_rows(sig, endc, lock, inner_w(right), inner_h(right));
+        f.render_widget(
+            Paragraph::new(plain(context)).block(panel("SERVING CELL · RADIO CONTEXT".into(), t)),
+            right,
+        );
+    }
+    if let Some(cells) = zones[4] {
+        let rows = ledger_table_rows(
+            app,
+            sig,
+            serving.2,
+            app.net
+                .replay
+                .map_or_else(crate::app::unix_now, |ms| ms / 1000),
+            inner_h(cells),
+            inner_w(cells),
+        );
+        let lines: Vec<Line<'static>> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                // The header is a label, so it carries the dim of a rule.
+                if i == 0 {
+                    Line::from(Span::styled(text, dim))
+                } else {
+                    Line::from(text)
+                }
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(lines).block(panel("CELLS SEEN · newest first · not ranked".into(), t)),
+            cells,
+        );
+    }
+}
 
-    let face_w = if boxed {
-        area.width.saturating_sub(pad) as usize
-    } else {
-        inner_w
+/// The first of `forms` that fits `width`, longest first; the shortest is cut
+/// when none does, so a narrow panel reads a short sentence rather than half of
+/// a long one.
+fn fit_form(width: usize, forms: &[String]) -> String {
+    forms
+        .iter()
+        .find(|f| f.chars().count() <= width)
+        .cloned()
+        .unwrap_or_else(|| truncate(forms.last().map_or("", |f| f.as_str()), width))
+}
+
+/// The verdict panel's rows, most important first, cut to the rows the panel
+/// has: the state with its number, the two windows it compares, the hold band
+/// the move is read against, and how long the state has held beside the peak.
+fn align_verdict_rows(view: &AlignView, inner_w: usize, rows: usize) -> Vec<(AlignRow, String)> {
+    let quality = quality_label("SINR", view.average.map(|v| v as f32));
+    let partial = view.direction == Direction::NotComparable;
+    let (arrow, word) = (view.direction.arrow(), view.direction.as_str());
+    let delta = match (partial, view.previous, view.average) {
+        (false, Some(p), Some(a)) => Some(a - p),
+        _ => None,
     };
-    let face = align_face(&view, app, sig, face_w, face_h);
-    if boxed {
-        draw_column(f, face, &[], area, true);
+    let state = match (delta, view.average) {
+        (Some(d), Some(a)) => vec![
+            format!(" {arrow}  {word}   {a:.1} dB · SINR average · {quality}   moved {d:+.1} dB"),
+            format!(" {arrow}  {word}   {a:.1} dB · SINR average · {quality}"),
+            format!(" {arrow}  {word}   {a:.1} dB · {quality}   moved {d:+.1} dB"),
+            format!(" {arrow} {word}   {d:+.1} dB · now {a:.1} dB"),
+            format!(" {arrow} {word}   {d:+.1} dB"),
+        ],
+        (None, Some(a)) => vec![
+            format!(" {arrow}  {word}   {a:.1} dB now · SINR average · {quality}"),
+            format!(" {arrow}  {word}   {a:.1} dB now · {quality}"),
+            format!(" {arrow} {word}   {a:.1} dB now"),
+        ],
+        (_, None) => vec![format!(" {arrow}  {word}   no read")],
+    };
+    let windows = if partial {
+        let covered_s = view.covered_ms / 1000;
+        let more = ALIGN_WINDOW_SECS.saturating_sub(covered_s);
+        vec![
+            format!(" need {more} s more of reads · {covered_s} s so far"),
+            format!(" need {more} s more · {covered_s} s so far"),
+        ]
     } else {
-        f.render_widget(Paragraph::new(styled(face)).block(block), area);
+        match (view.previous, view.average) {
+            (Some(p), Some(a)) => vec![
+                format!(
+                    " SINR {p:.1} → {a:.1} dB   previous → current · {} reads",
+                    view.window_reads
+                ),
+                format!(" SINR {p:.1} → {a:.1} dB   previous → current"),
+                format!(" SINR {p:.1} → {a:.1} dB  prev → cur"),
+            ],
+            _ => Vec::new(),
+        }
+    };
+    let deadband = crate::align::SINR_DEADBAND_DB;
+    let gauge_at = |w: usize| {
+        hold_band_rows(view, w)
+            .into_iter()
+            .next()
+            .map(|g| g.trim().to_string())
+    };
+    let gauge = match (
+        gauge_at(inner_w.saturating_sub(14)),
+        gauge_at(inner_w.saturating_sub(2)),
+    ) {
+        (Some(long), Some(short)) => vec![
+            format!(" hold ±{deadband:.1} dB {long}"),
+            format!(" {short}"),
+        ],
+        _ => Vec::new(),
+    };
+    let held = held_text(view.held_ms);
+    let held_short = format!("held {}", held.trim_start_matches("holding "));
+    let held = match (partial, view.peak) {
+        (true, Some(p)) => vec![
+            format!(
+                " no {ALIGN_WINDOW_SECS} s before it yet · peak this session {:.1} dB · {} ago",
+                p.sinr_db,
+                age_text(view.newest_ms, p.at_ms)
+            ),
+            format!(
+                " no {ALIGN_WINDOW_SECS} s before it yet · peak this session {:.1} dB",
+                p.sinr_db
+            ),
+            format!(
+                " no {ALIGN_WINDOW_SECS} s before it yet · peak {:.1} dB",
+                p.sinr_db
+            ),
+            format!(" no window before it yet · peak {:.1} dB", p.sinr_db),
+        ],
+        (true, None) => vec![format!(" no {ALIGN_WINDOW_SECS} s before it yet")],
+        (false, Some(p)) => {
+            let ago = age_text(view.newest_ms, p.at_ms);
+            vec![
+                format!(
+                    " {held}   peak this session {:.1} dB · {ago} ago",
+                    p.sinr_db
+                ),
+                format!(
+                    " {held_short}  peak this session {:.1} dB · {ago} ago",
+                    p.sinr_db
+                ),
+                format!(" {held_short}  peak this session {:.1} dB", p.sinr_db),
+                format!(" {held_short}  peak {:.1} dB {ago} ago", p.sinr_db),
+                format!(" {held_short}  peak {:.1} dB", p.sinr_db),
+            ]
+        }
+        (false, None) => vec![format!(" {held}   no peak this session")],
+    };
+    let note = match (view.cleared_at.is_some(), view.prev_pci) {
+        (true, Some(pci)) => vec![
+            format!("    peak cleared at the cell change · from pci {pci}"),
+            "    peak cleared at the cell change".to_string(),
+            format!("    peak cleared · from pci {pci}"),
+            format!(" peak cleared · from pci {pci}"),
+        ],
+        (true, None) => vec!["    peak cleared at the cell change".to_string()],
+        (false, _) => Vec::new(),
+    };
+    // What a short panel keeps: the state, then the peak and the hold time,
+    // then the windows, then the band, then the note on a cleared peak.
+    let all = [
+        (0, AlignRow::State, state),
+        (2, AlignRow::Fact, windows),
+        (3, AlignRow::Gauge, gauge),
+        (1, AlignRow::Fact, held),
+        (4, AlignRow::Fact, note),
+    ];
+    let mut kept: Vec<_> = all.iter().filter(|(_, _, f)| !f.is_empty()).collect();
+    let mut order: Vec<usize> = kept.iter().map(|(p, _, _)| *p).collect();
+    order.sort_unstable();
+    order.truncate(rows);
+    kept.retain(|(p, _, _)| order.contains(p));
+    kept.into_iter()
+        .map(|(_, kind, forms)| (*kind, fit_form(inner_w, forms)))
+        .collect()
+}
+
+/// The evidence panel: whether the two windows can be compared at all. The
+/// rule the engine applies is printed beside what the window holds, so a
+/// NOT COMPARABLE YET says what is missing.
+fn align_evidence_rows(
+    app: &App,
+    view: &AlignView,
+    serving: &(Option<String>, Option<u32>, Option<u32>),
+    inner_w: usize,
+    rows: usize,
+) -> Vec<String> {
+    let cadence = app.radio_cadence_ms();
+    let stats = app.net.radio.stats(cadence);
+    let window = stats.window(crate::network::radio::RADIO_STATS_WINDOWS[0]);
+    let need_reads = crate::align::ALIGN_MIN_READS;
+    let need_cover = crate::align::ALIGN_MIN_COVER_MS as f64 / 1000.0;
+    let covered = view.covered_ms as f64 / 1000.0;
+    let reads = vec![
+        format!(
+            " reads       {} in the current {ALIGN_WINDOW_SECS} s · need ≥ {need_reads}",
+            view.window_reads
+        ),
+        format!(" reads       {} · need ≥ {need_reads}", view.window_reads),
+    ];
+    let cover = vec![
+        format!(" cover       {covered:.1} s of {ALIGN_WINDOW_SECS} s · need ≥ {need_cover:.1} s"),
+        format!(" cover       {covered:.1} of {ALIGN_WINDOW_SECS} s · need {need_cover:.1}"),
+    ];
+    let gaps = match window {
+        Some(w) if w.gaps > 0 => vec![
+            format!(
+                " gaps        {} in the last {} s · longest {:.1} s",
+                w.gaps,
+                w.secs,
+                w.longest_gap_ms as f64 / 1000.0
+            ),
+            format!(
+                " gaps        {} · longest {:.1} s",
+                w.gaps,
+                w.longest_gap_ms as f64 / 1000.0
+            ),
+        ],
+        Some(w) => vec![
+            format!(" gaps        none in the last {} s", w.secs),
+            " gaps        none".to_string(),
+        ],
+        None => vec![" gaps        no radio read yet".to_string()],
+    };
+    // The two windows the verdict compares reach this far back; a cell
+    // change inside them means the averages mix two cells.
+    let span_ms = 2 * ALIGN_WINDOW_SECS * 1000;
+    let changed = view
+        .cleared_at
+        .is_some_and(|at| view.newest_ms.saturating_sub(at) < span_ms);
+    let same = match (changed, view.prev_pci) {
+        // The link moved and the new cell has sent no SINR yet: the windows
+        // hold the old cell's reads, so the cell that serves now is named.
+        _ if app.align_cell_gap => vec![
+            format!(" same cell   ✗ no read yet from {}", cell_line(serving)),
+            format!(
+                " same cell   ✗ no read from pci {}",
+                serving.2.map_or("-".to_string(), |p| p.to_string())
+            ),
+        ],
+        (true, Some(pci)) => {
+            let now = serving.2.map_or("-".to_string(), |p| p.to_string());
+            vec![
+                format!(" same cell   ✗ the cell changed · pci {pci} → pci {now}"),
+                format!(" same cell   ✗ changed · pci {pci} → pci {now}"),
+                format!(" same cell   ✗ pci {pci} → {now}"),
+            ]
+        }
+        (true, None) => vec![" same cell   ✗ the cell changed".to_string()],
+        (false, _) => vec![
+            format!(" same cell   ✓ {}", cell_line(serving)),
+            format!(
+                " same cell   ✓ pci {}",
+                serving.2.map_or("-".to_string(), |p| p.to_string())
+            ),
+        ],
+    };
+    let newest = match stats.age_ms(app.radio_clock().unwrap_or(0)) {
+        Some(age) => vec![
+            format!(
+                " newest      {:.1} s ago · every {:.1} s",
+                age as f64 / 1000.0,
+                cadence as f64 / 1000.0
+            ),
+            format!(" newest      {:.1} s ago", age as f64 / 1000.0),
+        ],
+        None => vec![" newest      no radio read yet".to_string()],
+    };
+    let mut out: Vec<String> = [reads, cover, same, gaps, newest]
+        .iter()
+        .map(|forms| fit_form(inner_w, forms))
+        .collect();
+    out.truncate(rows);
+    out
+}
+
+/// The three reading cards: the value now with its quality word, and the
+/// figure it is read against. SINR is compared with the window before; RSRP
+/// and RSRQ carry their median over the shortest statistics window, because
+/// the engine compares SINR alone.
+fn align_cards(
+    sig: &crate::model::Signal,
+    view: &AlignView,
+    window: Option<&crate::network::radio::WindowStats>,
+    inner_w: usize,
+    rows: usize,
+) -> Vec<(String, Vec<String>)> {
+    use crate::network::radio::RadioMetric;
+    let secs = window.map_or(0, |w| w.secs);
+    let median = |m: RadioMetric, unit: &str, digits: usize| -> (String, String) {
+        match window.and_then(|w| w.metric(m).p50) {
+            Some(v) => (
+                format!("median {v:.digits$} {unit} · {secs} s"),
+                format!("med {v:.digits$}"),
+            ),
+            None => ("no median yet".to_string(), String::new()),
+        }
+    };
+    let sinr_now = match sig.sinr_db {
+        Some(v) => format!("{v:.1} dB  {}", crate::radio::classify_sinr(v).word()),
+        None => "-".to_string(),
+    };
+    let delta = match (view.direction, view.previous, view.average) {
+        (Direction::NotComparable, _, _) | (_, None, _) | (_, _, None) => {
+            ("no window before it yet".to_string(), String::new())
+        }
+        (_, Some(p), Some(a)) => (
+            format!("Δ {:+.1} dB  vs previous {ALIGN_WINDOW_SECS} s", a - p),
+            format!("Δ {:+.1}", a - p),
+        ),
+    };
+    let rsrp_now = match sig.rsrp_dbm {
+        Some(v) => format!("{v:.0} dBm  {}", crate::radio::classify_rsrp(v).word()),
+        None => "-".to_string(),
+    };
+    let rsrq_now = match sig.rsrq_db {
+        Some(v) => format!("{v:.0} dB  {}", crate::radio::classify_rsrq(v).word()),
+        None => "-".to_string(),
+    };
+    let card = |now: String, (long, short): (String, String)| -> Vec<String> {
+        if rows >= 2 {
+            vec![
+                fit_form(inner_w, &[format!(" {now}")]),
+                fit_form(inner_w, &[format!(" {long}"), format!(" {short}")]),
+            ]
+        } else {
+            let tight = now.replace("  ", " ");
+            vec![fit_form(
+                inner_w,
+                &[
+                    format!(" {now} · {long}"),
+                    format!(" {tight} {short}"),
+                    format!(" {tight}"),
+                ],
+            )]
+        }
+    };
+    vec![
+        ("SINR · now".to_string(), card(sinr_now, delta)),
+        (
+            "RSRP · now".to_string(),
+            card(rsrp_now, median(RadioMetric::Rsrp, "dBm", 0)),
+        ),
+        (
+            "RSRQ · now".to_string(),
+            card(rsrq_now, median(RadioMetric::Rsrq, "dB", 1)),
+        ),
+    ]
+}
+
+/// What the router says about the serving carrier, as the Design A context
+/// panel lists it: the LTE carrier first, then the NR leg, then the frequency,
+/// the cell and the secondary carrier while rows remain. Every line is a field
+/// the snapshot carries, printed as reported; a missing one is a dash.
+fn align_context_rows(
+    sig: &crate::model::Signal,
+    endc: bool,
+    lock: Option<&str>,
+    inner_w: usize,
+    rows: usize,
+) -> Vec<String> {
+    let dash = || "-".to_string();
+    let band = sig.band.clone().unwrap_or_else(dash);
+    let duplex = sig
+        .band
+        .as_deref()
+        .and_then(crate::align::band_number)
+        .and_then(|b| u8::try_from(b).ok())
+        .and_then(band_radio)
+        .map(|(_, d)| format!(" · {d}"))
+        .unwrap_or_default();
+    let width = sig
+        .dl_bw
+        .as_deref()
+        .map(|w| format!(" · {}", w.replace("MHz", " MHz")))
+        .unwrap_or_default();
+    let lte = format!(" LTE  {band}{duplex}{width}");
+    let nr = match &sig.nr {
+        Some(n) if n.has_figure() => format!(
+            " NR   {} · ENDC {}",
+            n.band.clone().unwrap_or_else(|| "band not named".into()),
+            if endc { "on" } else { "off" }
+        ),
+        Some(_) => format!(
+            " NR   no NR figure in this read · ENDC {}",
+            if endc { "on" } else { "off" }
+        ),
+        None => format!(
+            " NR   not reported · ENDC {}",
+            if endc { "on" } else { "off" }
+        ),
+    };
+    let earfcn = sig
+        .earfcn
+        .as_deref()
+        .and_then(|e| crate::signal_history::parse_earfcn(e).0);
+    let dl = format!(
+        "      DL {} · EARFCN {}",
+        sig.dl_mhz.map_or_else(dash, |m| format!("{m} MHz")),
+        earfcn.map_or_else(dash, |e| e.to_string())
+    );
+    let pci = sig.pci.map_or_else(dash, |p| p.to_string());
+    let tm = sig.tm.clone().unwrap_or_else(dash);
+    let cqi = cqi_label(sig.cqi);
+    let cell = fit_form(
+        inner_w,
+        &[
+            format!(
+                "      PCI {pci} · TAC {} · {tm} · CQI {cqi}",
+                sig.tac.map_or_else(dash, |t| t.to_string()),
+            ),
+            format!("      PCI {pci} · {tm} · CQI {cqi}"),
+            format!(" PCI {pci} · {tm} · CQI {cqi}"),
+        ],
+    );
+    let ca = sig
+        .dl_mcs_secondary
+        .map(|_| " CA   secondary DL reported".to_string());
+    // The readings with their words share one row when it fits; a narrower
+    // panel leaves them to the cards above, which carry them at every width.
+    let (rsrp, rsrq) = context_groups(sig);
+    let groups = format!(" {rsrp}   {rsrq}");
+    let groups = (groups.chars().count() <= inner_w).then_some(groups);
+    // The order a short panel keeps them in: the carrier, what the firmware
+    // offers to lock, the NR leg, the cell and the frequency, then the
+    // readings the cards already carry and the secondary carrier.
+    let mut keep: Vec<(u8, String)> = vec![(0, lte)];
+    if let Some(groups) = groups {
+        keep.push((5, groups));
     }
+    keep.extend([(4, dl), (3, cell)]);
+    if let Some(ca) = ca {
+        keep.push((6, ca));
+    }
+    keep.push((2, nr));
+    if let Some(lock) = lock {
+        keep.push((1, truncate(lock, inner_w)));
+    }
+    let mut ranks: Vec<u8> = keep.iter().map(|(r, _)| *r).collect();
+    ranks.sort_unstable();
+    ranks.truncate(rows);
+    keep.into_iter()
+        .filter(|(r, _)| ranks.contains(r))
+        .map(|(_, text)| truncate(&text, inner_w))
+        .collect()
+}
+
+/// The two readings the serving cell panel names with their meaning. RSRP is
+/// the only one with a verdict, and it comes from the advisor's own fair
+/// threshold so the tab and the advisor cannot disagree about a link. RSRQ is
+/// named as the cell load it measures, because a loaded cell is not a fault.
+fn context_groups(sig: &crate::model::Signal) -> (String, String) {
+    let rsrp = match sig.rsrp_dbm {
+        Some(v) => format!(
+            "RSRP {v:.0} dBm · {}",
+            if v >= crate::advisor::RSRP_FAIR_DBM {
+                "enough"
+            } else {
+                "poor"
+            }
+        ),
+        None => "RSRP - · n/a".to_string(),
+    };
+    let rsrq = match sig.rsrq_db {
+        Some(v) => format!("RSRQ {v:.0} dB · cell load"),
+        None => "RSRQ - · n/a".to_string(),
+    };
+    (rsrp, rsrq)
+}
+
+/// The history panel's title: the two windows the strip covers, then its
+/// scale and the poll when the width has room for them.
+fn align_history_title(app: &App, inner_w: usize) -> String {
+    let mut text = format!("SINR HISTORY · last {ALIGN_STRIP_SECS} s · previous ┊ current window");
+    let slots = align_strip(app, strip_width(inner_w));
+    let scale = match strip_scale(app, &slots) {
+        Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS => Some(format!("flat at {lo:.1} dB")),
+        Some((lo, hi)) => Some(format!("{lo:.1} → {hi:.1} dB")),
+        None => None,
+    };
+    for note in scale
+        .into_iter()
+        .chain(strip_poll_note(app, strip_width(inner_w)))
+    {
+        if text.chars().count() + 3 + note.chars().count() <= inner_w.saturating_sub(2) {
+            text.push_str(&format!(" · {note}"));
+        }
+    }
+    text
+}
+
+/// How steady the SINR was over the shortest statistics window: its spread
+/// between P10 and P90, its range, and how many reads it rests on. The spread
+/// is set against the hold band, the one threshold the tab already uses.
+fn align_stability_rows(
+    window: Option<&crate::network::radio::WindowStats>,
+    inner_w: usize,
+    rows: usize,
+) -> Vec<String> {
+    let Some(w) = window else {
+        return vec![" no radio read in this window yet".to_string()];
+    };
+    let m = w.metric(crate::network::radio::RadioMetric::Sinr);
+    let mut out = Vec::new();
+    match (m.p10, m.p90) {
+        (Some(lo), Some(hi)) => {
+            let band = 2.0 * crate::align::SINR_DEADBAND_DB;
+            let word = if hi - lo <= band {
+                "inside the hold band"
+            } else {
+                "wider than the hold band"
+            };
+            out.push(fit_form(
+                inner_w,
+                &[
+                    format!(" spread      {:.1} dB · {word}", hi - lo),
+                    format!(" spread      {:.1} dB", hi - lo),
+                ],
+            ));
+            out.push(format!(" P10 / P90   {lo:.1} / {hi:.1} dB"));
+        }
+        _ => out.push(" spread      no SINR read in this window".to_string()),
+    }
+    if let (Some(lo), Some(hi)) = (m.min, m.max) {
+        out.push(format!(" min..max    {lo:.1}..{hi:.1} dB"));
+    }
+    out.push(format!(
+        " reads       {} of {}",
+        m.count,
+        w.expected.max(w.reads)
+    ));
+    out.truncate(rows);
+    out
 }
 
 /// How long before the newest read a stamp sat, in the words a column has room
@@ -578,22 +1066,43 @@ fn age_text(newest_ms: u64, at_ms: u64) -> String {
     }
 }
 
-/// The cell the readings belong to, named once in the panel title: its band,
-/// its downlink carrier and its PCI. The composite the firmware reports is
-/// handed to the one parser that already owns it, so this line cannot disagree
-/// with the signal log about a cell.
-fn cell_line(sig: &crate::model::Signal, sample_pci: Option<u32>) -> String {
+/// The cell the align readings belong to: band, downlink carrier and PCI, all
+/// from one source so a carrier is never paired with another cell's PCI.
+///
+/// The newest align read names each field it carries, because the readings
+/// on screen are its readings; the snapshot fills only a field that read
+/// lacks (a sweep row without its band and carrier columns) or stands alone
+/// when the ring is empty. When the serving cell moved and no read with a SINR
+/// has come from the new one (`App::align_cell_gap`), the snapshot names the
+/// whole cell, since the newest read belongs to the cell that was left.
+fn serving_cell(
+    sig: &crate::model::Signal,
+    app: &App,
+) -> (Option<String>, Option<u32>, Option<u32>) {
     let (dl, _) = sig
         .earfcn
         .as_deref()
         .map(crate::signal_history::parse_earfcn)
         .unwrap_or((None, None));
-    // The align reads carry their own PCI, and a cell change is the event this
-    // tab reports, so the sample's cell wins over the snapshot's older one.
-    let pci = sample_pci.or(sig.pci);
+    let snapshot = (sig.band.clone(), dl, sig.pci);
+    match app.align_samples.back() {
+        Some(read) if !app.align_cell_gap => (
+            read.band.map(|b| format!("B{b}")).or(snapshot.0),
+            read.earfcn_dl.or(snapshot.1),
+            read.pci.or(snapshot.2),
+        ),
+        _ => snapshot,
+    }
+}
+
+/// The cell the readings belong to, named once in the panel title. The
+/// composite carrier the firmware reports is handed to the one parser that
+/// already owns it, so this line cannot disagree with the signal log.
+fn cell_line(serving: &(Option<String>, Option<u32>, Option<u32>)) -> String {
+    let (band, dl, pci) = serving;
     format!(
         "{} · earfcn {} · pci {}",
-        sig.band.clone().unwrap_or_else(|| "-".into()),
+        band.clone().unwrap_or_else(|| "-".into()),
         dl.map_or("-".to_string(), |v| v.to_string()),
         pci.map_or("-".to_string(), |v| v.to_string()),
     )
@@ -610,7 +1119,7 @@ const ALIGN_GAP_GLYPH: char = '·';
 /// floor of two seconds is the same floor the stall notice uses, so a fast
 /// refresh cannot turn one late answer into a gap.
 fn align_held_max_ms(app: &App) -> u64 {
-    app.refresh_ms.max(2_000) * 3
+    app.refresh_ms.max(2_000).saturating_mul(3)
 }
 
 /// The last half minute at the strip's own resolution: a column holds two slots
@@ -660,269 +1169,6 @@ fn align_strip(app: &App, cols: usize) -> std::collections::VecDeque<f64> {
             age = 0;
         }
         out[slot] = if age > max_slots { f64::NAN } else { held };
-    }
-    out
-}
-
-/// The face as the rows it will actually draw, in screen order, built against
-/// the inner width and the inner height of the panel. The height is spent in
-/// the order `ALIGN_ZONE_ORDER` declares, which is the order zones are LOST in
-/// and not the order they are drawn in: every zone takes the rows it needs or
-/// none at all, so a short panel loses whole zones from the bottom of that
-/// order and never a clipped half of one.
-fn align_face(
-    view: &AlignView,
-    app: &App,
-    sig: &crate::model::Signal,
-    inner_w: usize,
-    inner_h: usize,
-) -> Vec<(AlignRow, String)> {
-    align_face_of(view, app, sig, inner_w, inner_h, &ALIGN_ZONE_ORDER)
-}
-
-/// The same face over a chosen set of zones, which is what a split body hands
-/// each of its columns: a column spends its own height on its own zones, so one
-/// column running out of room never silently shortens the other.
-fn align_face_of(
-    view: &AlignView,
-    app: &App,
-    sig: &crate::model::Signal,
-    inner_w: usize,
-    inner_h: usize,
-    zones: &[AlignZone],
-) -> Vec<(AlignRow, String)> {
-    let verdict = verdict_rows(view, inner_w);
-    let mut context = context_rows(sig, inner_w);
-    // Said where an aim is read, because a locked cell is what an aimer would ask
-    // for next; nothing is drawn while the firmware has not answered.
-    if app.extras.as_ref().and_then(|x| x.cell_lock) == Some(false) {
-        context.push("  cell lock: not offered by this firmware".to_string());
-    }
-    let gauge = hold_band_rows(view, inner_w);
-    // Whether the zone is paid for does not depend on where its values land,
-    // so the budget asks the packed row; the drawn row is placed on the grid
-    // the granted strip rows choose.
-    let reads_want = reads_row(app, inner_w, None).len();
-    // The table wants a row per cell on file plus its header, and says in one
-    // line what it had no room for, so its appetite is named here and the budget
-    // decides how much of it is met.
-    let ledger_want = if app.cells_seen.is_empty() {
-        ALIGN_LEDGER_MIN_ROWS
-    } else {
-        app.cells_seen.len() + 1
-    };
-
-    let mut free = inner_h;
-    let mut granted = vec![0usize; zones.len()];
-    // A zone's title is part of what the zone asks for, so a zone that does
-    // not fit loses its title with its body and no title is left naming rows
-    // that were never drawn.
-    let title_h =
-        |zone: AlignZone| zone_title(zone, inner_h).is_some() as usize + zone_gap(zone, inner_h);
-    for (slot, zone) in zones.iter().enumerate() {
-        let want = match zone {
-            AlignZone::Verdict => verdict.len() + title_h(AlignZone::Verdict),
-            AlignZone::Strip => 1 + title_h(AlignZone::Strip),
-            AlignZone::Context => context.len() + title_h(AlignZone::Context),
-            AlignZone::Gauge => gauge.len() + title_h(AlignZone::Gauge),
-            AlignZone::Reads => reads_want,
-            // The table is drawn whole or not at all, and its least is a header
-            // with room for three cells, so a short store leaves the unused
-            // rows blank rather than shrinking the zone below what a reader can
-            // use.
-            AlignZone::Ledger => ALIGN_LEDGER_MIN_ROWS + title_h(AlignZone::Ledger),
-            AlignZone::StripExtra => strip_block_rows(inner_h).saturating_sub(1),
-            AlignZone::StripAxis => strip_axis_h(inner_h),
-            // The rest of the table, and the only zone granted in part: a table
-            // that prints some of its rows and names the remainder is still a
-            // table, where half a strip or half a gauge is not.
-            AlignZone::LedgerRest => ledger_want.saturating_sub(ALIGN_LEDGER_MIN_ROWS).min(free),
-            // Granted below, once the strip has taken its surplus.
-            AlignZone::History => 0,
-        };
-        if want <= free {
-            granted[slot] = want;
-            free -= want;
-        }
-    }
-    // Rows no zone asked for go to the strip's resolution, after the ledger
-    // has taken its rest, so a tall column is ink rather than blank space.
-    let strip_drawn = zones
-        .iter()
-        .zip(&granted)
-        .any(|(z, g)| *z == AlignZone::Strip && *g > 0);
-    if inner_h >= ALIGN_ZONE_GAP_MIN_H && strip_drawn {
-        if let Some(slot) = zones.iter().position(|z| *z == AlignZone::StripExtra) {
-            if granted[slot] > 0 {
-                let more = free.min(ALIGN_STRIP_SURPLUS_MAX);
-                granted[slot] += more;
-                free -= more;
-            }
-        }
-    }
-    // The CELL LEDGER takes what the strip left: a row per cell under its
-    // header, or as many as fit with the rest named in one line. An empty
-    // store has no history to show, so the zone takes nothing.
-    if let Some(slot) = zones.iter().position(|z| *z == AlignZone::History) {
-        let title = title_h(AlignZone::History);
-        let want = title + 1 + app.cells_seen.len();
-        if !app.cells_seen.is_empty() {
-            if want <= free {
-                granted[slot] = want;
-            } else if free >= title + ALIGN_HISTORY_MIN_ROWS {
-                granted[slot] = free;
-            }
-        }
-    }
-    let rows_of = |zone: AlignZone| -> usize {
-        zones
-            .iter()
-            .enumerate()
-            .filter(|(_, z)| **z == zone)
-            .map(|(slot, _)| granted[slot])
-            .sum()
-    };
-    // The rows a zone has left for its own text once its title is paid for.
-    let body_of = |zone: AlignZone| -> usize {
-        let rows = rows_of(zone);
-        if rows == 0 {
-            0
-        } else {
-            rows - title_h(zone)
-        }
-    };
-    // A seam is drawn above every title but a column's first: the first
-    // zone's paid row is not drawn here and becomes its box's bottom border.
-    let seam = |out: &mut Vec<(AlignRow, String)>, zone: AlignZone| {
-        if zone_gap(zone, inner_h) == 1 && !out.is_empty() {
-            out.push((AlignRow::Blank, String::new()));
-        }
-    };
-    let titled = |out: &mut Vec<(AlignRow, String)>, zone: AlignZone| {
-        if rows_of(zone) > 0 {
-            if let Some(text) = zone_title(zone, inner_h) {
-                seam(out, zone);
-                out.push((AlignRow::Title, text));
-            }
-        }
-    };
-
-    let mut out: Vec<(AlignRow, String)> = Vec::new();
-    titled(&mut out, AlignZone::Verdict);
-    out.extend(verdict.into_iter().take(body_of(AlignZone::Verdict)));
-    // The gauge sits under the number it plots, so the move and its axis are
-    // read as one statement.
-    if body_of(AlignZone::Gauge) > 0 {
-        titled(&mut out, AlignZone::Gauge);
-        out.extend(
-            gauge
-                .into_iter()
-                .take(body_of(AlignZone::Gauge))
-                .map(|text| (AlignRow::Gauge, text)),
-        );
-    }
-    let axis_h = rows_of(AlignZone::StripAxis);
-    let strip_rows = body_of(AlignZone::Strip) + rows_of(AlignZone::StripExtra);
-    if strip_rows > 0 {
-        // The strip's title carries the scale the ink is drawn against, so the
-        // two numbers at the ends of the block are not the only way to read it.
-        if let Some(text) = zone_title(AlignZone::Strip, inner_h) {
-            let slots = align_strip(app, strip_width(inner_w));
-            let span = strip_scale(app, &slots);
-            let mut text = match span {
-                Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS => {
-                    format!("{text} · flat at {lo:.1} dB")
-                }
-                Some((lo, hi)) => format!("{text} · {lo:.1} → {hi:.1} dB"),
-                None => text,
-            };
-            // The note is a luxury of width: a narrow column keeps the scale
-            // and loses the poll, because a clipped title says neither.
-            if let Some(note) = strip_poll_note(app, strip_width(inner_w)) {
-                if text.chars().count() + 3 + note.chars().count() <= inner_w {
-                    text.push_str(&format!(" · {note}"));
-                }
-            }
-            seam(&mut out, AlignZone::Strip);
-            out.push((AlignRow::Title, text));
-        }
-    }
-    for text in strip_lines(app, inner_w, strip_rows, axis_h == 1 && strip_rows >= 2) {
-        out.push((AlignRow::Strip, text));
-    }
-    // The raw reads stay against the strip they are drawn from, on the time
-    // grid of the row that carries the window's ends: the labelled axis, or
-    // the ink row of a block without one. A flat window without an axis has
-    // no grid, so its reads stay packed.
-    let flat = matches!(
-        strip_scale(app, &align_strip(app, strip_width(inner_w))),
-        Some((lo, hi)) if hi - lo < ALIGN_FLAT_EPS
-    );
-    let head = if strip_rows == 0 {
-        None
-    } else if axis_h == 1 && strip_rows >= 2 {
-        Some(ALIGN_STRIP_LABEL_W)
-    } else if flat {
-        None
-    } else {
-        Some(ALIGN_STRIP_HEAD_W)
-    };
-    out.extend(
-        reads_row(app, inner_w, head.map(|h| (h, strip_ink_w(inner_w, h))))
-            .into_iter()
-            .take(body_of(AlignZone::Reads))
-            .map(|text| (AlignRow::Fact, text)),
-    );
-    let history_rows = body_of(AlignZone::History);
-    if history_rows > 0 {
-        titled(&mut out, AlignZone::History);
-        for (i, text) in cell_history_rows(app, crate::app::unix_now(), history_rows)
-            .into_iter()
-            .enumerate()
-        {
-            out.push((
-                if i == 0 {
-                    AlignRow::Rule
-                } else {
-                    AlignRow::Fact
-                },
-                text,
-            ));
-        }
-    }
-    titled(&mut out, AlignZone::Context);
-    out.extend(
-        context
-            .into_iter()
-            .take(body_of(AlignZone::Context))
-            .map(|text| (AlignRow::Context, text)),
-    );
-    let ledger_rows = body_of(AlignZone::Ledger) + rows_of(AlignZone::LedgerRest);
-    if ledger_rows > 0 {
-        titled(&mut out, AlignZone::Ledger);
-    }
-    for (i, text) in ledger_table_rows(
-        app,
-        sig,
-        app.align_samples.back().and_then(|s| s.pci),
-        crate::app::unix_now(),
-        ledger_rows,
-        inner_w,
-    )
-    .into_iter()
-    .take(ledger_rows)
-    .enumerate()
-    {
-        // The header is a label, so it carries the dim of a rule and the cells
-        // under it read as facts.
-        out.push((
-            if i == 0 {
-                AlignRow::Rule
-            } else {
-                AlignRow::Fact
-            },
-            text,
-        ));
     }
     out
 }
@@ -1213,12 +1459,6 @@ fn strip_marks(strip_w: usize) -> String {
     out
 }
 
-/// Whether the strip is tall enough to spend a row on its time axis: a single
-/// ink row is a sparkline and names its ends in the title instead.
-fn strip_axis_h(inner_h: usize) -> usize {
-    (strip_block_rows(inner_h) >= 2) as usize
-}
-
 /// The data columns the strip samples its window into at most, one per second.
 /// The fastest poll the session runs at is 600 ms, so finer columns would
 /// spend themselves on the same value held forward: at 150 columns a column
@@ -1240,22 +1480,13 @@ const ALIGN_STRIP_HEAD_W: usize = 5;
 /// newest read.
 const ALIGN_STRIP_TAIL: &str = " ┤ now";
 
-/// How many rows the strip draws at this inner height. A taller panel buys the
-/// strip vertical resolution rather than blank space under it, and the ladder
-/// is a table so no size is left to a reader's guess: one row on a short
-/// panel, then one more row per eight rows of height up to the maximum.
-fn strip_block_rows(inner_h: usize) -> usize {
-    match inner_h {
-        0..=21 => 1,
-        22..=29 => 2,
-        30..=37 => 3,
-        _ => ALIGN_STRIP_ROWS_MAX,
-    }
-}
+/// The least the ledger is worth drawing with: a header and one line under
+/// it, a cell or the reason there is none.
+const ALIGN_LEDGER_MIN_ROWS: usize = 2;
 
-/// The least the ledger is worth drawing with: a header and three cells. Fewer
-/// rows than that is a table nobody can read, so the zone takes nothing.
-const ALIGN_LEDGER_MIN_ROWS: usize = 4;
+/// The inner width at which CELLS SEEN also prints when each cell was first
+/// seen and how many reads the store holds for it.
+const ALIGN_LEDGER_WIDE_W: usize = 84;
 
 /// The age of a unix stamp in words. The ledger's stamps are unix seconds from
 /// the store on disk, not the align ring's monotonic milliseconds, so it has its
@@ -1296,7 +1527,12 @@ fn ledger_table_rows(
     if rows < ALIGN_LEDGER_MIN_ROWS {
         return Vec::new();
     }
-    let header = "  band   pci    earfcn   best sinr   last seen".to_string();
+    let wide = width >= ALIGN_LEDGER_WIDE_W;
+    let header = if wide {
+        "  band   pci    earfcn   best sinr   last seen      first seen     reads".to_string()
+    } else {
+        "  band   pci    earfcn   best sinr   last seen".to_string()
+    };
     if app.cells_seen.is_empty() {
         // The reason the table is empty is never half a line: a column too
         // narrow for the whole sentence, a boxed right column of a split near
@@ -1315,14 +1551,7 @@ fn ledger_table_rows(
         .as_deref()
         .map(crate::signal_history::parse_earfcn)
         .unwrap_or((None, None));
-    let pci = sample_pci.or(sig.pci).and_then(|p| u16::try_from(p).ok());
-    let serving = pci.and_then(|pci| match dl {
-        Some(earfcn_dl) => Some(crate::cells::CellKey::Carrier { earfcn_dl, pci }),
-        None => sig
-            .band
-            .clone()
-            .map(|band| crate::cells::CellKey::Unkeyed { band, pci }),
-    });
+    let serving = crate::cells::key_of_parts(sample_pci.or(sig.pci), dl, sig.band.as_deref());
     let mut out = vec![header];
     // One row of the table is the header and one is the line that says what was
     // left out, so the cells printed are what remains between them.
@@ -1348,7 +1577,7 @@ fn ledger_table_rows(
         } else {
             " "
         };
-        out.push(format!(
+        let mut row = format!(
             " {mark}{:<6} {:<6} {:<8} {:>9}   {}",
             record.band,
             record.pci,
@@ -1357,42 +1586,15 @@ fn ledger_table_rows(
                 .best_sinr
                 .map_or("-".to_string(), |v| format!("{v} dB")),
             unix_age_text(now, record.last_seen),
-        ));
-    }
-    let left = app.cells_seen.len() - printed;
-    if left > 0 {
-        out.push(format!("  {left} more on file · no room at this height"));
-    }
-    out
-}
-
-/// The CELL LEDGER: each cell on file with when it was first seen, how many
-/// reads the store holds for it and how long ago its best SINR was read, in
-/// `rows` rows counting the header. Cells that do not fit are counted in the
-/// line CELLS SEEN uses for the same case.
-fn cell_history_rows(app: &App, now: u64, rows: usize) -> Vec<String> {
-    // A header with no cell under it is not a table.
-    if app.cells_seen.is_empty() || rows < 2 {
-        return Vec::new();
-    }
-    let mut out = vec!["  band   pci    first seen   reads    best SINR at".to_string()];
-    let room = rows - 1;
-    let printed = if app.cells_seen.len() > room {
-        room.saturating_sub(1)
-    } else {
-        app.cells_seen.len()
-    };
-    for record in app.cells_seen.iter().take(printed) {
-        out.push(format!(
-            "  {:<6} {:<6} {:<12} {:>5}    {}",
-            record.band,
-            record.pci,
-            unix_age_text(now, record.first_seen),
-            record.rows,
-            record
-                .best_sinr_at
-                .map_or("-".to_string(), |at| unix_age_text(now, at)),
-        ));
+        );
+        if wide {
+            row = format!(
+                "{row:<54} {:<14} {:>5}",
+                unix_age_text(now, record.first_seen),
+                record.rows
+            );
+        }
+        out.push(row);
     }
     let left = app.cells_seen.len() - printed;
     if left > 0 {
@@ -1514,19 +1716,6 @@ fn reads_on_grid(app: &App, inner_w: usize, head: usize, ink_w: usize, most: usi
     row.into_iter().collect::<String>().trim_end().to_string()
 }
 
-/// The context readings, as many rows as the width needs: one line where the
-/// three groups fit side by side, and one line each where they do not. They are
-/// never dropped and never cut, because a reader aiming an antenna reads the
-/// average against them.
-fn context_rows(sig: &crate::model::Signal, inner_w: usize) -> Vec<String> {
-    let (rsrp, rsrq, tm) = context_groups(sig);
-    if inner_w + 2 >= ALIGN_CONTEXT_MIN_W as usize {
-        vec![format!("  {rsrp}   {rsrq}   {tm}")]
-    } else {
-        vec![format!("  {rsrp}"), format!("  {rsrq}"), format!("  {tm}")]
-    }
-}
-
 /// Where the reference sketch puts its two columns: the state word starts in the
 /// ninth column of the inner width and the facts column in the thirty-fourth, so
 /// the arrow is read first and the number sits under its own rule.
@@ -1568,122 +1757,6 @@ fn held_text(held_ms: u64) -> String {
     } else {
         format!("holding {} m {:02} s", secs / 60, secs % 60)
     }
-}
-
-/// The verdict block: what the tab exists to answer, with no theme in sight.
-/// The state and its number lead, a rule sits under each column, the window
-/// says what the average was taken over, the delta row names the window before
-/// it, the peak row carries the hold band beside the session best, and the last
-/// row says how long the state has held and which cell the link came from. A
-/// state that has nothing to compare against says so on the rows where a
-/// comparison would sit.
-fn verdict_rows(view: &AlignView, inner_w: usize) -> Vec<(AlignRow, String)> {
-    let place = |left: &str, right: &str| align_place(inner_w, left, right);
-    let unit = match (view.direction, view.average) {
-        (Direction::NotComparable, Some(v)) => format!("{v:.1} dB now"),
-        (_, Some(v)) => format!("{v:.1} dB"),
-        _ => "no read".to_string(),
-    };
-    let peak = match view.peak {
-        Some(p) => format!(
-            "peak this session {:.1} dB · {} ago",
-            p.sinr_db,
-            age_text(view.newest_ms, p.at_ms)
-        ),
-        None => "no peak this session".to_string(),
-    };
-    let state = place(
-        &format!("{}  {}", view.direction.arrow(), view.direction.as_str()),
-        &unit,
-    );
-    let rule = if inner_w >= ALIGN_TWO_COL_MIN {
-        place(&"─".repeat(14), &"─".repeat(8))
-    } else {
-        format!("  {}", "─".repeat(inner_w.saturating_sub(4).min(24)))
-    };
-    let window = place(
-        &format!("over {ALIGN_WINDOW_SECS} s · {} reads", view.window_reads),
-        &format!(
-            "SINR average · {}",
-            quality_label("SINR", view.average.map(|v| v as f32))
-        ),
-    );
-    let partial = view.direction == Direction::NotComparable;
-    let delta = if partial {
-        // The window is still filling: the row that would carry the comparison
-        // names what is missing and how much of the window has arrived.
-        let covered_s = view.covered_ms / 1000;
-        place(
-            &format!(
-                "need {} s more of reads · {covered_s} s so far",
-                ALIGN_WINDOW_SECS.saturating_sub(covered_s)
-            ),
-            "",
-        )
-    } else {
-        match (view.previous, view.average) {
-            (Some(p), Some(a)) => place(
-                &format!("before it {p:.1} dB"),
-                &format!("moved {:+.1} dB", a - p),
-            ),
-            _ => String::new(),
-        }
-    };
-    let hold = place(
-        &format!("hold band ±{:.1} dB", crate::align::SINR_DEADBAND_DB),
-        if partial {
-            "no 15 s before it yet"
-        } else {
-            &peak
-        },
-    );
-    let held = if partial {
-        String::new()
-    } else {
-        let note = match (view.cleared_at.is_some(), view.prev_pci) {
-            (true, Some(pci)) => format!("peak cleared at the cell change · from pci {pci}"),
-            (true, None) => "peak cleared at the cell change".to_string(),
-            (false, _) => String::new(),
-        };
-        place(&held_text(view.held_ms), &note)
-    };
-    vec![
-        (AlignRow::Blank, String::new()),
-        (AlignRow::State, state),
-        (AlignRow::Rule, rule),
-        (AlignRow::Fact, window),
-        (AlignRow::Fact, delta),
-        (AlignRow::Fact, hold),
-        (AlignRow::Fact, held),
-    ]
-}
-
-/// The three context groups the sketch draws: each reading with its own unit,
-/// then the word that says what it means, returned separately because the width
-/// decides whether they share a row or take one each. RSRP is the only group
-/// with a verdict, and it comes from the advisor's own fair threshold so the tab
-/// and the advisor cannot disagree about a link. RSRQ is named as the cell load
-/// it measures, because a loaded cell is not a fault; CQI goes through the
-/// panel's own label, so six and below still says weak and a missing value still
-/// prints a dash.
-fn context_groups(sig: &crate::model::Signal) -> (String, String, String) {
-    let rsrp = match sig.rsrp_dbm {
-        Some(v) => format!(
-            "RSRP {v:.0} dBm · {}",
-            if v >= crate::advisor::RSRP_FAIR_DBM {
-                "enough"
-            } else {
-                "poor"
-            }
-        ),
-        None => "RSRP - · n/a".to_string(),
-    };
-    let rsrq = match sig.rsrq_db {
-        Some(v) => format!("RSRQ {v:.0} dB · cell load"),
-        None => "RSRQ - · n/a".to_string(),
-    };
-    let tm = sig.tm.clone().unwrap_or_else(|| "-".into());
-    (rsrp, rsrq, format!("{tm} · CQI {}", cqi_label(sig.cqi)))
 }
 
 /// The last half minute as blocks: the strip's own slots, two to a column,
@@ -1775,7 +1848,7 @@ fn throughput_panel(f: &mut Frame, area: Rect, app: &App) {
     let rx: Vec<u64> = app.history_dl.iter().map(|v| v.max(0.0) as u64).collect();
     let tx: Vec<u64> = app.history_ul.iter().map(|v| v.max(0.0) as u64).collect();
     let samples = rx.len().max(tx.len());
-    let secs = (samples as u64 * app.refresh_ms.max(1) / 1000).max(1);
+    let secs = ((samples as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1);
 
     // No sample means no window: a "last 1s" title would be a claim about data
     // that does not exist yet.
@@ -1829,7 +1902,7 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     let tx: Vec<u64> = app.history_ul.iter().map(|v| v.max(0.0) as u64).collect();
     let samples = rx.len().max(tx.len());
     let window = plot_window(app);
-    let record_secs = (samples as u64 * app.refresh_ms.max(1) / 1000).max(1);
+    let record_secs = ((samples as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1);
     let secs_per_sample = (app.refresh_ms.max(1) / 1000).max(1);
     // One sample is not a trend: it keeps the single column it really is. A
     // reading resampled across the window draws a flat line with a gap after
@@ -2195,7 +2268,8 @@ fn speed_lines(app: &App) -> Vec<Line<'static>> {
 
 fn nr_lines(app: &App) -> Vec<Line<'static>> {
     let t = &app.theme;
-    match app.snap.as_ref().and_then(|s| s.signal.nr.as_ref()) {
+    let nr = app.snap.as_ref().and_then(|s| s.signal.nr.as_ref());
+    match nr.filter(|n| n.has_figure()) {
         Some(nr) => vec![
             kv(
                 "RSRP",
@@ -2222,11 +2296,15 @@ fn nr_lines(app: &App) -> Vec<Line<'static>> {
                 .as_ref()
                 .map(|s| s.connection.endc)
                 .unwrap_or(false);
+            // A partial NR block (an MCS, a bandwidth) is no NR figure, and
+            // the ENDC line is then still the only NR fact worth a row.
+            let why = if nr.is_some() {
+                "no NR figure in this read"
+            } else {
+                "not exposed by this firmware"
+            };
             vec![
-                Line::from(Span::styled(
-                    "not exposed by this firmware",
-                    Style::default().fg(t.dim),
-                )),
+                Line::from(Span::styled(why, Style::default().fg(t.dim))),
                 Line::from(Span::styled(
                     format!(
                         "ENDC {} · NR bars {}",
@@ -2372,37 +2450,25 @@ pub const RSRP_RANGE: (f32, f32) = (-140.0, -44.0);
 pub const RSRQ_RANGE: (f32, f32) = (-20.0, -3.0);
 pub const SINR_RANGE: (f32, f32) = (-10.0, 30.0);
 
-fn meter(value: Option<f32>, range: (f32, f32), cells: usize) -> String {
-    let Some(v) = value else {
-        return "·".repeat(cells);
-    };
-    let (lo, hi) = range;
-    let filled = (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * cells as f32).round() as usize;
-    format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(cells.saturating_sub(filled))
-    )
-}
-
 /// The last few RSRP samples as a single row, drawn from the same ring the
 /// Signal graphs read. Eight levels, RSRP domain, oldest on the left.
 fn history_strip(app: &App, cells: usize) -> String {
     const GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    if app.history_rsrp.is_empty() || cells == 0 {
+    if cells == 0 {
         return String::new();
     }
-    let take = cells.min(app.history_rsrp.len());
     let (lo, hi) = RSRP_RANGE;
-    app.history_rsrp
-        .iter()
+    app.net
+        .radio
+        .samples()
         .rev()
-        .take(take)
+        .filter_map(|s| s.rsrp_dbm)
+        .take(cells)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .map(|v| {
-            let f = ((*v as f32 - lo) / (hi - lo)).clamp(0.0, 0.999);
+            let f = ((v - lo) / (hi - lo)).clamp(0.0, 0.999);
             GLYPHS[(f * 8.0) as usize]
         })
         .collect()
@@ -2415,214 +2481,12 @@ fn dash(text: Option<String>) -> String {
     }
 }
 
-/// Region 1: the serving link, one fact per row, most useful first. A field the
-/// firmware did not send prints "-" and is never inferred.
-fn serving_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let t = &app.theme;
-    let Some(s) = app.snap.as_ref() else {
-        return vec![Line::from("waiting…")];
-    };
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let lte = s.signal.band.clone().unwrap_or_else(|| "-".into());
-    let band_no = lte.strip_prefix('B').and_then(|n| n.parse::<u8>().ok());
-    let radio = band_no.and_then(band_radio);
-
-    let mut head = vec![
-        Span::styled(
-            format!(" {lte} LTE "),
-            Style::default()
-                .fg(active_text_colour(t))
-                .bg(t.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("serving", Style::default().fg(t.dim)),
-        Span::styled(
-            format!(" · {}", mode_label(&app.band_mode)),
-            Style::default().fg(t.dim),
-        ),
-    ];
-    if let Some(nr) = s.signal.nr.as_ref().and_then(|n| n.band.clone()) {
-        head.push(Span::styled(
-            format!(" · {nr} NR"),
-            Style::default().fg(t.fg),
-        ));
-    }
-    out.push(Line::from(head));
-
-    let mhz = match s.signal.dl_mhz {
-        Some(m) => format!("{m} MHz"),
-        None => match radio {
-            Some((mhz, _)) => format!("{mhz} MHz"),
-            None => "-".into(),
-        },
-    };
-    let bw = dash(s.signal.dl_bw.clone());
-    let duplex = radio.map(|r| r.1.to_string()).unwrap_or_else(|| "-".into());
-    let tm = s.signal.tm.clone().unwrap_or_else(|| "-".into());
-    out.push(Line::from(Span::styled(
-        truncate(&format!("link {mhz} · {bw} · {duplex} · {tm}"), width),
-        Style::default().fg(t.fg),
-    )));
-
-    let mut ids: Vec<String> = Vec::new();
-    if let Some(pci) = s.signal.pci {
-        ids.push(format!("PCI {pci}"));
-    }
-    if let Some(mcs) = s.signal.dl_mcs {
-        ids.push(format!("MCS {mcs}"));
-    }
-    if let Some(tac) = s.signal.tac {
-        ids.push(format!("TAC {tac}"));
-    }
-    if ids.is_empty() {
-        ids.push("-".into());
-    }
-    out.push(Line::from(Span::styled(
-        truncate(&ids.join(" · "), width),
-        Style::default().fg(t.fg),
-    )));
-
-    let mut earfcn = String::from("EARFCN ");
-    earfcn.push_str(&dash(s.signal.earfcn.clone()));
-    earfcn.push_str(" · ");
-    earfcn.push_str(mode_label(&app.band_mode));
-    out.push(Line::from(Span::styled(
-        truncate(&earfcn, width),
-        Style::default().fg(t.dim),
-    )));
-
-    let nr_band = s.signal.nr.as_ref().and_then(|n| n.band.clone());
-    if nr_band.is_none() {
-        out.push(Line::from(Span::styled(
-            truncate("no NR band reported", width),
-            Style::default().fg(t.dim),
-        )));
-    }
-    if let Some(nr) = s.signal.nr.clone() {
-        if let Some(band) = nr.band.clone() {
-            let mut row = format!("{band} serving");
-            if let Some(rank) = nr.rank {
-                row.push_str(&format!(" · rank {rank}"));
-            }
-            if let Some(bw) = nr.dl_bw.clone() {
-                row.push_str(&format!(" · {bw}"));
-            }
-            out.push(Line::from(Span::styled(
-                truncate(&row, width),
-                Style::default().fg(t.fg),
-            )));
-        }
-    }
-
-    if let Some(mcs) = s.signal.dl_mcs_secondary {
-        out.push(Line::from(Span::styled(
-            truncate(&format!("CA · secondary DL carrier · MCS {mcs}"), width),
-            Style::default().fg(t.fg),
-        )));
-    }
-
-    let cells = width.saturating_sub(16).clamp(6, 14);
-    for (name, value, range, unit) in [
-        ("RSRP", s.signal.rsrp_dbm, RSRP_RANGE, "dBm"),
-        ("RSRQ", s.signal.rsrq_db, RSRQ_RANGE, "dB"),
-        ("SINR", s.signal.sinr_db, SINR_RANGE, "dB"),
-    ] {
-        let read = match value {
-            Some(v) => format!("{v:.0} {unit}"),
-            None => "-".into(),
-        };
-        out.push(Line::from(vec![
-            Span::styled(format!("{name} "), Style::default().fg(t.dim)),
-            Span::styled(meter(value, range, cells), Style::default().fg(t.accent)),
-            Span::styled(format!(" {read}"), Style::default().fg(t.fg)),
-        ]));
-    }
-
-    let strip = history_strip(app, width.saturating_sub(2).clamp(4, 40));
-    if !strip.is_empty() {
-        out.push(Line::from(vec![
-            Span::styled("sig  ", Style::default().fg(t.dim)),
-            Span::styled(strip, Style::default().fg(t.ok)),
-        ]));
-    }
-    out
-}
-
-/// Regions 2 and 3: one chip per band grouped by class, its frequency and
-/// duplex under it where the width allows, then the 64-bit mask.
-fn matrix_lines(app: &App, width: usize, with_freq: bool) -> Vec<Line<'static>> {
+/// The band mask as the router holds it: 64 cells, one per band number, filled
+/// when ticked, shaded when advertised and not ticked.
+fn mask_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let mut out: Vec<Line<'static>> = Vec::new();
     let supported: Vec<u8> = app.bands_supported.iter().map(|b| *b as u8).collect();
-    let served = app
-        .snap
-        .as_ref()
-        .and_then(|s| s.signal.band.clone())
-        .unwrap_or_default();
-    let cursor_band = app.bands_in_draw_order().get(app.band_cursor).copied();
-    let cell = if with_freq { 9 } else { 5 };
-
-    for (cls, members) in app.bands_by_class() {
-        let mut row = Line::from(Span::styled(
-            format!("{:<5}", cls.label()),
-            Style::default().fg(t.dim),
-        ));
-        let mut freq = Line::from(Span::styled(" ".repeat(5), Style::default().fg(t.dim)));
-        let mut any = false;
-        for band in members {
-            let b = band;
-            let b8 = b as u8;
-            let ticked = app.bands_selected.contains(&b8);
-            let advertised = supported.contains(&b8);
-            let serving = served == format!("B{b}");
-            let label = if ticked {
-                format!("[B{b}]")
-            } else {
-                format!("B{b}")
-            };
-            let mut text = label.clone();
-            if !advertised {
-                text.push('!');
-            }
-            let text = format!("{text:<width$}", width = cell);
-            let mut style = if !advertised {
-                Style::default().fg(t.warn)
-            } else if ticked {
-                Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.dim)
-            };
-            if serving {
-                style = style.add_modifier(Modifier::UNDERLINED);
-            }
-            if Some(b) == cursor_band {
-                style = Style::default()
-                    .fg(active_text_colour(t))
-                    .bg(t.accent)
-                    .add_modifier(Modifier::BOLD);
-            }
-            row.spans.push(Span::styled(text, style));
-            if with_freq {
-                let under = match band_radio(b8) {
-                    Some((mhz, mode)) => format!("{mhz} {mode}"),
-                    None => "-".into(),
-                };
-                freq.spans.push(Span::styled(
-                    format!("{:<width$}", under, width = cell),
-                    Style::default().fg(t.dim),
-                ));
-            }
-            any = true;
-        }
-        if any {
-            out.push(row);
-            if with_freq {
-                out.push(freq);
-            }
-        }
-    }
-
-    // 3. the mask itself: 64 cells, one per band number, filled when ticked.
     let hex = app.band_mask_hex();
     let advertised_hex = app
         .snap
@@ -2688,168 +2552,7 @@ fn matrix_lines(app: &App, width: usize, with_freq: bool) -> Vec<Line<'static>> 
     out
 }
 
-/// Region 4: tick versus device, what the delta is, the keys, and the write's
-/// own progress. Every row is derived; nothing is stored twice.
-fn apply_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let t = &app.theme;
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let order = app.bands_in_draw_order();
-    let (added, dropped) = app.bands_diff();
-    let ticked_mask = app.band_mask_hex();
-    let device = app.bands_on_device();
-
-    out.push(Line::from(vec![
-        Span::styled("ticked ", Style::default().fg(t.dim)),
-        Span::styled(
-            format!("{} of {}", app.bands_selected.len(), order.len()),
-            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("  → 0x{ticked_mask}"), Style::default().fg(t.dim)),
-    ]));
-    out.push(Line::from(Span::styled(
-        truncate(&plus_list(&app.bands_selected), width),
-        Style::default().fg(t.fg),
-    )));
-    let device_hex = if device.is_empty() {
-        "-".to_string()
-    } else {
-        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&device))
-    };
-    out.push(Line::from(vec![
-        Span::styled("device now ", Style::default().fg(t.dim)),
-        Span::styled(
-            format!("{} · 0x{device_hex}", device.len()),
-            Style::default().fg(t.fg),
-        ),
-    ]));
-
-    // The outage warning sits above the delta and the keys: on a short panel it
-    // is the row that decides whether `a` is pressed at all.
-    let mut write_row = String::from("write costs 10-30 s offline");
-    if app.write.is_busy() {
-        write_row.push_str(&format!(" · {}", app.write.label()));
-    }
-    let write_style = match &app.write {
-        crate::write::WriteState::Failed { .. } => Style::default().fg(t.danger),
-        crate::write::WriteState::Success { .. } => Style::default().fg(t.ok),
-        crate::write::WriteState::Idle => Style::default().fg(t.warn),
-        _ => Style::default().fg(t.warn),
-    };
-    out.push(Line::from(Span::styled(
-        truncate(&write_row, width),
-        write_style,
-    )));
-
-    let (delta, style) = if added.is_empty() && dropped.is_empty() {
-        (
-            "= device · nothing to apply".to_string(),
-            Style::default().fg(t.dim),
-        )
-    } else {
-        let mut parts = Vec::new();
-        if !added.is_empty() {
-            parts.push(format!("+{}", plus_list(&added)));
-        }
-        for b in &dropped {
-            parts.push(format!("-B{b}"));
-        }
-        let n = added.len() + dropped.len();
-        let count = if n == 1 {
-            "1 change to apply".to_string()
-        } else {
-            format!("{n} changes to apply")
-        };
-        (
-            format!("{} · {count}", parts.join(" ")),
-            Style::default().fg(t.warn),
-        )
-    };
-    out.push(Line::from(vec![
-        Span::styled("Δ ", Style::default().fg(t.dim)),
-        Span::styled(truncate(&delta, width.saturating_sub(2)), style),
-    ]));
-
-    out.push(Line::from(Span::styled(
-        // One label for both states: the keys are the same, and the medium
-        // column is 38 cells wide, so a longer string would be cut.
-        truncate("[a] apply · [u] undo · [A] re-apply", width),
-        Style::default().fg(t.accent),
-    )));
-
-    let device_mask_known = app
-        .snap
-        .as_ref()
-        .map(|s| s.net_mode.lte_band.is_some())
-        .unwrap_or(false);
-    if device_mask_known && !app.bands_selected.is_empty() {
-        if let Some(band) = app
-            .snap
-            .as_ref()
-            .and_then(|s| s.signal.band.clone())
-            .and_then(|b| b.strip_prefix('B').and_then(|n| n.parse::<u8>().ok()))
-        {
-            if !app.bands_selected.contains(&band) {
-                out.push(Line::from(Span::styled(
-                    truncate(
-                        &format!("B{band} carries the link, not in the tick set"),
-                        width,
-                    ),
-                    Style::default().fg(t.warn),
-                )));
-            }
-        }
-    }
-    if let Some(warning) = empty_class_warning(app) {
-        out.push(Line::from(Span::styled(
-            truncate(&warning, width),
-            Style::default().fg(t.warn),
-        )));
-    }
-    if let Some(last) = &app.last_apply {
-        let applied =
-            crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&last.bands));
-        let head = format!(
-            "last {} ago · {} · 0x{applied} · {} bands",
-            dur(last.at.elapsed().as_secs()),
-            mode_label(&last.mode),
-            last.bands.len()
-        );
-        if width >= 60 {
-            out.push(Line::from(Span::styled(
-                truncate(&format!("{head} · {}", last.verdict), width),
-                Style::default().fg(t.dim),
-            )));
-        } else {
-            out.push(Line::from(Span::styled(
-                truncate(&head, width),
-                Style::default().fg(t.dim),
-            )));
-            out.push(Line::from(Span::styled(
-                truncate(&format!("  {}", last.verdict), width),
-                Style::default().fg(t.dim),
-            )));
-        }
-    }
-
-    if let Some(mask) = &app.undo_mask {
-        if !mask.is_empty() {
-            out.push(Line::from(Span::styled(
-                truncate(
-                    &format!(
-                        "back to 0x{} ({} bands) · u",
-                        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask)),
-                        mask.len()
-                    ),
-                    width,
-                ),
-                Style::default().fg(t.fg),
-            )));
-        }
-    }
-    out
-}
-
-/// Region 5: saved tick sets. Tall panels give each preset two rows (name, then
+/// Saved tick sets. Tall panels give each preset two rows (name, then
 /// its count and whether the device advertises all of it); short panels keep one
 /// row per preset.
 fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> {
@@ -2912,23 +2615,7 @@ fn presets_lines(app: &App, width: usize, vertical: bool) -> Vec<Line<'static>> 
     out
 }
 
-/// The rows the body wide write log owns: two borders, its footer, and the
-/// verdict rows under them.
-const BANDS_LOG_ROWS: u16 = 6;
-/// The body wide log is only taken out of the left column when the serving and
-/// apply panels keep their own rows above it; below this the log stays in the
-/// column, narrower but never clipped.
-const BANDS_LOG_MIN_H: u16 = BANDS_SERVING_ROWS + BANDS_APPLY_ROWS + BANDS_LOG_ROWS;
-/// The rows the serving panel owns in the left column.
-const BANDS_SERVING_ROWS: u16 = 12;
-/// The rows the apply panel owns in the left column, whether the write log
-/// sits under it or has a band of its own.
-const BANDS_APPLY_ROWS: u16 = 11;
-/// The floor of the preset box in the wide right column: two borders and four
-/// preset rows. The matrix above it is never sized past this floor.
-const BANDS_PRESETS_MIN_H: u16 = 6;
-
-/// Region 6: settled writes of this session, newest first. Memory only: the
+/// Settled writes of this session, newest first. Memory only: the
 /// footer says so, because a panel that looked like a file would be a lie.
 /// `rows` is the lines the caller can actually draw, footer included: the
 /// newest write may spend the rows its verdict needs, and only what is left
@@ -2984,53 +2671,94 @@ fn log_lines(app: &App, width: usize, rows: usize) -> Vec<Line<'static>> {
     out
 }
 
-fn draw_panel(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    mut lines: Vec<Line<'static>>,
-    theme: &Theme,
-) {
-    if area.width < 8 || area.height < 3 {
-        return;
+/// The width of the row names in the band matrix.
+pub(crate) const BANDS_LABEL_W: usize = 10;
+/// The narrowest band column: a band number and one cell of air.
+const BANDS_CELL_MIN: usize = 4;
+/// The widest band column, so a short band list stays one glance wide.
+const BANDS_CELL_MAX: usize = 9;
+/// The width of the band names in the band history.
+const BANDS_HISTORY_LABEL_W: usize = 5;
+/// The rows a band history needs to say anything: its borders, one band and
+/// the two rows of its time axis.
+const BANDS_HISTORY_MIN_H: u16 = 5;
+/// Reads a band needs before its median is shown in the history table.
+const BANDS_MEDIAN_MIN_READS: usize = 10;
+/// The thickest a band strip grows when the history has rows to spare.
+const BANDS_STRIP_MAX_H: usize = 3;
+
+/// The rows the band history fills at most: its borders, every seen band at
+/// the thickest strip, the time axis, the per band table, and the band and
+/// carrier changes with their heading, then the legend.
+fn bands_history_need(app: &App) -> u16 {
+    if app.net.radio.samples().next().is_none() {
+        // The borders and the one line that says no read has arrived.
+        return 3;
     }
-    // The last line is the panel's own footer ("session only"): it survives a
-    // short panel, because a log that cannot say what it is has no business
-    // showing rows.
-    let max = area.height as usize - 2;
-    if lines.len() > max && max > 0 {
-        let tail = lines.split_off(lines.len() - 1);
-        lines.truncate(max - 1);
-        lines.extend(tail);
-    }
-    f.render_widget(
-        Paragraph::new(lines).block(panel(title.to_string(), theme)),
-        area,
-    );
+    use crate::radio::RadioEventKind;
+    let n = bands_seen(app).len();
+    let changes = app
+        .radio_events()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                RadioEventKind::BandChanged | RadioEventKind::CarrierChanged
+            )
+        })
+        .count();
+    let strips = if n == 0 { 1 } else { n * BANDS_STRIP_MAX_H };
+    let table = if n == 0 { 0 } else { 1 + n };
+    let need = 2 + strips + 2 + table + 1 + changes.max(1) + 1;
+    u16::try_from(need)
+        .unwrap_or(u16::MAX)
+        .max(BANDS_HISTORY_MIN_H)
 }
 
-/// The stacked tier draws regions as plain blocks: at 80x24 a bordered panel
-/// spends two of its four rows on the frame.
-fn draw_region(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    mut lines: Vec<Line<'static>>,
-    theme: &Theme,
-) {
-    if area.height == 0 || area.width < 8 {
-        return;
-    }
-    let mut all = vec![Line::from(Span::styled(
-        title.to_string(),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ))];
-    all.append(&mut lines);
-    all.truncate(area.height as usize);
-    f.render_widget(Paragraph::new(all), area);
-}
+/// The Bands tab, top to bottom: the carrier the radio serves and what it
+/// reports about NR and carrier aggregation, what each source says per band,
+/// the bands this session saw serve, the CONTROL line, the configuration read
+/// back beside the draft, and the write safety. Everything above the line is
+/// read; only the zones under it lead to a write. The history only takes the
+/// rows the other zones leave once each has what it wants.
+const BANDS_ZONES: [RadioZone; 6] = [
+    RadioZone {
+        min: 5,
+        want: 6,
+        drop: 2,
+        grow: false,
+    },
+    RadioZone {
+        min: 5,
+        want: 10,
+        drop: 1,
+        grow: false,
+    },
+    RadioZone {
+        min: 0,
+        want: 0,
+        drop: 0,
+        grow: true,
+    },
+    RadioZone {
+        min: 1,
+        want: 1,
+        drop: 0,
+        grow: false,
+    },
+    RadioZone {
+        min: 4,
+        want: 6,
+        drop: 0,
+        grow: false,
+    },
+    RadioZone {
+        min: 4,
+        want: 7,
+        drop: 0,
+        grow: false,
+    },
+];
 
 pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
@@ -3038,170 +2766,1415 @@ pub fn bands_tab(f: &mut Frame, area: Rect, app: &App) {
         collecting(f, area, "BANDS", t);
         return;
     }
-    // The breakpoints are terminal sizes; `area` is the body, so the two rows
-    // this tab does not own (header, tab bar) are added back before comparing.
-    let cols = area.width;
-    let rows = area.height + 2;
-    if cols >= 130 && rows >= 30 {
-        let wide = if cols >= 160 { 54 } else { 46 };
-        bands_wide(f, area, app, wide);
-    } else if cols >= 100 && rows >= 26 {
-        bands_wide(f, area, app, 40);
-    } else {
-        bands_stacked(f, area, app);
+    if area.height < 14 || area.width < 40 {
+        f.render_widget(
+            Paragraph::new(size_notice("bands", area.width as usize)),
+            area,
+        );
+        return;
+    }
+    // The configuration asks for its three rows and the warnings it carries,
+    // so a row it would leave blank goes to a zone that can fill it.
+    let mut zones = BANDS_ZONES;
+    zones[4].want = (5 + proposal_warnings(app).len() as u16).min(zones[4].want);
+    let mut heights = radio_zones(&zones, area.height);
+    // A history under its floor would draw an axis with no band on it, so
+    // those rows go to the write safety, up to the rows it fills; the rest
+    // stay under the last panel.
+    if heights[2] < BANDS_HISTORY_MIN_H {
+        heights[5] = (heights[5] + heights[2]).min(zones[5].want.max(heights[5]));
+        heights[2] = 0;
+    }
+    // A history taller than its content would draw blank rows inside its
+    // border, so the rows past its need stay under the last panel instead.
+    heights[2] = heights[2].min(bands_history_need(app));
+    let zones = zone_areas(area, &heights);
+    if let Some(r) = zones[0] {
+        bands_monitor(f, r, app);
+    }
+    if let Some(r) = zones[1] {
+        bands_matrix(f, r, app);
+    }
+    if let Some(r) = zones[2] {
+        bands_history(f, r, app);
+    }
+    if let Some(r) = zones[3] {
+        bands_control_line(f, r, app);
+    }
+    if let Some(r) = zones[4] {
+        bands_config(f, r, app);
+    }
+    if let Some(r) = zones[5] {
+        bands_safety(f, r, app);
     }
 }
 
-fn bands_wide(f: &mut Frame, area: Rect, app: &App, left_width: u16) {
+/// The rows a panel can hold: each row carries a rank, the lowest ranks are
+/// kept, and the kept rows are drawn in the order they were given.
+fn ranked_rows(rows: Vec<(u8, Line<'static>)>, room: usize) -> Vec<Line<'static>> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|i| (rows[*i].0, *i));
+    let mut keep = vec![false; rows.len()];
+    for i in order.into_iter().take(room) {
+        keep[i] = true;
+    }
+    rows.into_iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|((_, line), _)| line)
+        .collect()
+}
+
+fn draw_rows(f: &mut Frame, area: Rect, block: Block<'static>, rows: Vec<(u8, Line<'static>)>) {
+    let room = area.height.saturating_sub(2) as usize;
+    let lines: Vec<Line<'static>> = ranked_rows(rows, room)
+        .into_iter()
+        .map(|mut line| {
+            line.spans.insert(0, Span::raw(" "));
+            line
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The LTE band number the radio serves, from the signal block.
+fn serving_band(app: &App) -> Option<u32> {
+    app.snap
+        .as_ref()
+        .and_then(|s| s.signal.band.as_deref())
+        .and_then(|b| b.strip_prefix('B'))
+        .and_then(|n| n.parse().ok())
+}
+
+/// The LTE bands a radio read of this session or recording carried.
+fn bands_seen(app: &App) -> Vec<u32> {
+    let mut seen: Vec<u32> = app
+        .net
+        .radio
+        .samples()
+        .filter_map(|s| s.band.as_deref())
+        .filter_map(|b| b.strip_prefix('B').and_then(|n| n.parse().ok()))
+        .collect();
+    seen.sort_by_key(|b| (crate::router::bands::class_of(*b as u8), *b));
+    seen.dedup();
+    seen
+}
+
+/// The carrier the radio serves and what the router says about NR and a
+/// second carrier. A field the firmware did not send prints "-" and is never
+/// inferred, and an allowed band is never shown as a carrier.
+fn bands_monitor(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
-    // A refusal is the longest text this tab prints, so when the body has the
-    // rows for a band of its own the log drops under both columns.
-    let (columns, wide_log) = if area.height >= BANDS_LOG_MIN_H {
-        let [columns, log] = Layout::vertical([
-            Constraint::Min(BANDS_LOG_MIN_H - BANDS_LOG_ROWS),
-            Constraint::Length(BANDS_LOG_ROWS),
-        ])
-        .areas(area);
-        (columns, Some(log))
-    } else {
-        (area, None)
+    let Some(s) = app.snap.as_ref() else {
+        return;
     };
-    let [left, _, right] = Layout::horizontal([
-        Constraint::Length(left_width),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(columns);
-    let (serving, apply, log) = match wide_log {
-        Some(log) => {
-            // Both panels are fixed lists, so the rows the column has over them
-            // stay bare rather than stretch a box round nothing.
-            let [serving, apply, _] = Layout::vertical([
-                Constraint::Length(BANDS_SERVING_ROWS),
-                Constraint::Length(BANDS_APPLY_ROWS),
-                Constraint::Min(0),
-            ])
-            .areas(left);
-            (serving, apply, log)
+    let dim = Style::default().fg(t.dim);
+    let fg = Style::default().fg(t.fg);
+    let cells = zone_row(area, &[3, 2]);
+    let (left, right) = (cells[0], cells[1]);
+    let lw = left.width.saturating_sub(3) as usize;
+    let rw = right.width.saturating_sub(3) as usize;
+
+    let lte = s.signal.band.clone().unwrap_or_else(|| "-".into());
+    let radio = lte
+        .strip_prefix('B')
+        .and_then(|n| n.parse::<u8>().ok())
+        .and_then(band_radio);
+    let device_mode = s
+        .net_mode
+        .network_mode
+        .clone()
+        .unwrap_or_else(|| "-".into());
+    let mut head = vec![
+        Span::styled(
+            format!(" {lte} LTE "),
+            Style::default()
+                .fg(active_text_colour(t))
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("serving", dim),
+        Span::styled(format!(" · {}", mode_label(&device_mode)), dim),
+    ];
+    let nr_band = s.signal.nr.as_ref().and_then(|n| n.band.clone());
+    if let Some(nr) = &nr_band {
+        head.push(Span::styled(format!(" · {nr} NR"), fg));
+    }
+    let mhz = match s.signal.dl_mhz {
+        Some(m) => format!("{m} MHz"),
+        None => match radio {
+            Some((mhz, _)) => format!("{mhz} MHz"),
+            None => "-".into(),
+        },
+    };
+    let bw = dash(s.signal.dl_bw.clone());
+    let duplex = radio.map(|r| r.1.to_string()).unwrap_or_else(|| "-".into());
+    let tm = dash(s.signal.tm.clone());
+    let link = format!("link {mhz} · {bw} · {duplex} · {tm}");
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(pci) = s.signal.pci {
+        ids.push(format!("PCI {pci}"));
+    }
+    if let Some(mcs) = s.signal.dl_mcs {
+        ids.push(format!("MCS {mcs}"));
+    }
+    if let Some(tac) = s.signal.tac {
+        ids.push(format!("TAC {tac}"));
+    }
+    if ids.is_empty() {
+        ids.push("-".into());
+    }
+    let ids = ids.join(" · ");
+    let earfcn = format!("EARFCN {}", dash(s.signal.earfcn.clone()));
+    let with_earfcn = format!("{ids} · {earfcn}");
+    let mut carrier = vec![
+        (0, Line::from(head)),
+        (1, Line::from(Span::styled(truncate(&link, lw), fg))),
+    ];
+    // A panel short of a fourth row joins the ids and the EARFCN on one line;
+    // once a fourth row fits, the EARFCN takes it instead of leaving it blank
+    // beside the NR panel.
+    if with_earfcn.chars().count() <= lw && left.height < 6 {
+        carrier.push((2, Line::from(Span::styled(with_earfcn, fg))));
+    } else {
+        carrier.push((2, Line::from(Span::styled(truncate(&ids, lw), fg))));
+        carrier.push((3, Line::from(Span::styled(truncate(&earfcn, lw), dim))));
+    }
+    let title = fit_form(
+        lw,
+        &[
+            "SERVING CELL · active LTE carrier".into(),
+            "SERVING CELL".into(),
+        ],
+    );
+    draw_rows(f, left, panel(title, t), carrier);
+
+    let nr_row = match s
+        .signal
+        .nr
+        .as_ref()
+        .and_then(|n| n.band.clone().map(|b| (b, n)))
+    {
+        Some((band, nr)) => {
+            let mut row = format!("{band} serving");
+            if let Some(rank) = nr.rank {
+                row.push_str(&format!(" · rank {rank}"));
+            }
+            if let Some(bw) = nr.dl_bw.clone() {
+                row.push_str(&format!(" · {bw}"));
+            }
+            Span::styled(truncate(&row, rw), fg)
+        }
+        None => Span::styled(truncate("no NR band reported", rw), dim),
+    };
+    let ca_row = match s.signal.dl_mcs_secondary {
+        Some(mcs) => Span::styled(
+            truncate(&format!("CA · secondary DL carrier · MCS {mcs}"), rw),
+            fg,
+        ),
+        None => Span::styled(truncate("CA · no second carrier reported", rw), dim),
+    };
+    let endc = format!(
+        "ENDC {} · NR bars {}",
+        if s.connection.endc { "on" } else { "off" },
+        s.connection.nr_bars
+    );
+    let report = vec![
+        (0, Line::from(nr_row)),
+        (1, Line::from(ca_row)),
+        (2, Line::from(Span::styled(truncate(&endc, rw), dim))),
+        (
+            3,
+            Line::from(Span::styled(
+                truncate("an allowed band is not a carrier", rw),
+                dim,
+            )),
+        ),
+    ];
+    let title = fit_form(
+        rw,
+        &[
+            "NR · CARRIER AGGREGATION · as reported".into(),
+            "NR · CA · as reported".into(),
+            "NR · CA".into(),
+        ],
+    );
+    draw_rows(f, right, panel(title, t), report);
+}
+
+/// One column per band and one row per source: the class, the band (bracketed
+/// when ticked, `!` when the device never advertised it), what the device
+/// supports, what its mask allows, what the draft changes, what this session
+/// saw, and what serves now. A band list wider than the panel scrolls with
+/// the cursor and the title says how many are shown.
+fn bands_matrix(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let inner_w = area.width.saturating_sub(3) as usize;
+    let order = app.bands_in_draw_order();
+    let supported_n = app.bands_supported.len();
+    if order.is_empty() {
+        let title = fit_form(inner_w, &["BAND MATRIX".into()]);
+        draw_rows(
+            f,
+            area,
+            panel(title, t),
+            vec![(
+                0,
+                Line::from(Span::styled(
+                    truncate("the router has not listed its bands yet", inner_w),
+                    dim,
+                )),
+            )],
+        );
+        return;
+    }
+    let device_known = app
+        .snap
+        .as_ref()
+        .is_some_and(|s| s.net_mode.lte_band.is_some());
+    let on_device = app.bands_on_device();
+    let serving = serving_band(app);
+    let seen = bands_seen(app);
+    let ticked = |b: u32| app.bands_selected.contains(&(b as u8));
+    let advertised = |b: u32| app.bands_supported.contains(&b);
+    let token = |b: u32| {
+        let mut s = if ticked(b) {
+            format!("[B{b}]")
+        } else {
+            format!("B{b}")
+        };
+        if !advertised(b) {
+            s.push('!');
+        }
+        s
+    };
+    let longest = order
+        .iter()
+        .map(|b| token(*b).chars().count())
+        .max()
+        .unwrap_or(2);
+    let span = inner_w.saturating_sub(BANDS_LABEL_W + 1);
+    let floor = (longest + 1).max(BANDS_CELL_MIN);
+    let cell = (span / order.len()).clamp(floor, BANDS_CELL_MAX.max(floor));
+    // A matrix wider than the panel scrolls with the cursor, and its class
+    // row names every class the scroll hides on either side.
+    let cursor = app.band_cursor.min(order.len() - 1);
+    let classes = |bands: &[u32]| {
+        let mut names: Vec<&'static str> = Vec::new();
+        for b in bands {
+            let name = crate::router::bands::class_of(*b as u8).label();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" ")
+    };
+    let window = |visible: usize| {
+        let first = cursor
+            .saturating_sub(visible / 2)
+            .min(order.len() - visible);
+        let right = classes(&order[first + visible..]);
+        let hint = if right.is_empty() {
+            None
+        } else {
+            Some(format!(" ▸ {right}"))
+        };
+        (first, hint)
+    };
+    let mut visible = (span / cell).clamp(1, order.len());
+    let (mut first, mut right_hint) = window(visible);
+    while visible > 1 {
+        let hint_w = right_hint.as_ref().map_or(0, |h| h.chars().count());
+        if visible * cell + hint_w <= span {
+            break;
+        }
+        visible -= 1;
+        (first, right_hint) = window(visible);
+    }
+    let shown = &order[first..first + visible];
+    let left_hint =
+        (first > 0).then(|| truncate(&format!("◂ {}", classes(&order[..first])), BANDS_LABEL_W));
+
+    let label = |name: &str| Span::styled(format!("{name:<w$} ", w = BANDS_LABEL_W), dim);
+    let mark_row = |name: &str, mark: &dyn Fn(u32) -> (String, Style)| {
+        let mut spans = vec![label(name)];
+        for b in shown {
+            let (text, style) = mark(*b);
+            // The padding is unstyled, so an underline or the cursor's fill
+            // marks the band itself and not the gap to the next column.
+            let pad = cell.saturating_sub(text.chars().count());
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(" ".repeat(pad)));
+        }
+        Line::from(spans)
+    };
+
+    let mut class_row: Vec<char> = vec![' '; visible * cell];
+    let mut col = 0;
+    while col < visible {
+        let cls = crate::router::bands::class_of(shown[col] as u8);
+        let mut end = col;
+        while end < visible && crate::router::bands::class_of(shown[end] as u8) == cls {
+            end += 1;
+        }
+        let room = (end - col) * cell - 1;
+        for (k, ch) in cls.label().chars().take(room).enumerate() {
+            class_row[col * cell + k] = ch;
+        }
+        col = end;
+    }
+    let mut class_line = Line::from(vec![
+        label(left_hint.as_deref().unwrap_or("class")),
+        Span::styled(class_row.into_iter().collect::<String>(), dim),
+    ]);
+    if let Some(hint) = right_hint {
+        class_line
+            .spans
+            .push(Span::styled(hint, Style::default().fg(t.warn)));
+    }
+
+    let cursor_band = order[cursor];
+    let band_line = mark_row("band", &|b| {
+        let mut style = if !advertised(b) {
+            Style::default().fg(t.warn)
+        } else if ticked(b) {
+            Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(t.fg)
+        };
+        if Some(b) == serving {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        if b == cursor_band {
+            style = Style::default()
+                .fg(active_text_colour(t))
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD);
+        }
+        (token(b), style)
+    });
+    let supported_line = mark_row("supported", &|b| {
+        if advertised(b) {
+            ("✓".into(), Style::default().fg(t.ok))
+        } else {
+            ("!".into(), Style::default().fg(t.warn))
+        }
+    });
+    let allowed_line = mark_row("allowed", &|b| {
+        if !device_known {
+            ("?".into(), dim)
+        } else if on_device.contains(&(b as u8)) {
+            ("■".into(), Style::default().fg(t.fg))
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let draft_line = mark_row("draft", &|b| {
+        let on = on_device.contains(&(b as u8));
+        match (ticked(b), on || !device_known) {
+            (true, true) => ("■".into(), Style::default().fg(t.fg)),
+            (true, false) => ("+".into(), Style::default().fg(t.warn)),
+            (false, true) if device_known => ("−".into(), Style::default().fg(t.warn)),
+            _ => ("·".into(), dim),
+        }
+    });
+    let seen_line = mark_row("seen", &|b| {
+        if seen.contains(&b) {
+            ("●".into(), Style::default().fg(t.accent))
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let serving_line = mark_row("serving", &|b| {
+        if Some(b) == serving {
+            (
+                "PCC".into(),
+                Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("·".into(), dim)
+        }
+    });
+    let legend = fit_form(
+        inner_w,
+        &[
+            "[B] ticked  ✓ supported  ! not advertised  ■ allowed  + add  − remove  ● seen this session  PCC serving".into(),
+            "[B] ticked  ! not advertised  ■ allowed  + add  − remove  ● seen this session".into(),
+            "[B] ticked  ■ allowed  + add  − remove  ● seen".into(),
+        ],
+    );
+    let rows = vec![
+        (1, class_line),
+        (0, band_line),
+        (4, supported_line),
+        (2, allowed_line),
+        (3, draft_line),
+        (6, seen_line),
+        (5, serving_line),
+        (7, Line::from(Span::styled(legend, dim))),
+    ];
+    let more = if visible < order.len() {
+        format!(" · {visible} of {} shown", order.len())
+    } else {
+        String::new()
+    };
+    let title = fit_form(
+        inner_w,
+        &[
+            format!("BAND MATRIX · {supported_n} supported · cursor B{cursor_band}{more}"),
+            format!("BAND MATRIX · cursor B{cursor_band}{more}"),
+            "BAND MATRIX".into(),
+        ],
+    );
+    draw_rows(f, area, panel(title, t), rows);
+}
+
+/// Which LTE band served each stretch of this session or recording, one row
+/// per band a read carried, on one time axis from the oldest read kept to
+/// now. A column with no read holds the previous read while the gap is within
+/// the polling interval and shows silence after that. It names what served,
+/// never spectrum, load or speed.
+fn bands_history(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let ascii = app.graph.is_ascii();
+    let inner_w = area.width.saturating_sub(3) as usize;
+    let title = fit_form(
+        inner_w,
+        &[
+            "OBSERVED BAND HISTORY · this session · what served, not spectrum or speed".into(),
+            "BAND HISTORY · this session".into(),
+            "BAND HISTORY".into(),
+        ],
+    );
+    let block = panel(title, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let inner = Rect {
+        x: inner.x.saturating_add(1).min(inner.right()),
+        width: inner.width.saturating_sub(1),
+        ..inner
+    };
+    let samples: Vec<&crate::network::radio::RadioSample> = app.net.radio.samples().collect();
+    let cols = (inner.width as usize).saturating_sub(BANDS_HISTORY_LABEL_W + 1);
+    let (Some(oldest), Some(clock)) = (samples.first(), app.radio_clock()) else {
+        f.render_widget(
+            Paragraph::new(Span::styled("no radio read in this session yet", dim)),
+            inner,
+        );
+        return;
+    };
+    if cols < 8 || inner.height == 0 {
+        return;
+    }
+    let start = oldest.at_ms;
+    let span_ms = clock.saturating_sub(start).max(1);
+    let col_of = |at: u64| {
+        ((u128::from(at.saturating_sub(start)) * cols as u128) / u128::from(span_ms + 1)) as usize
+    };
+    let col_start = |c: usize| start + (u128::from(span_ms) * c as u128 / cols as u128) as u64;
+    let cadence = app.radio_cadence_ms();
+    let band_of = |s: &crate::network::radio::RadioSample| {
+        s.band
+            .as_deref()
+            .and_then(|b| b.strip_prefix('B'))
+            .and_then(|n| n.parse::<u32>().ok())
+    };
+    // Some(Some(band)) served, Some(None) a read without a band, None silence.
+    let mut columns: Vec<Option<Option<u32>>> = vec![None; cols];
+    let mut read = vec![false; cols];
+    for s in &samples {
+        let c = col_of(s.at_ms).min(cols - 1);
+        columns[c] = Some(band_of(s));
+        read[c] = true;
+    }
+    let mut last: Option<(u64, Option<u32>)> = None;
+    let mut next = samples.iter().peekable();
+    for c in 0..cols {
+        while let Some(s) = next.peek() {
+            if col_of(s.at_ms).min(cols - 1) <= c {
+                last = Some((s.at_ms, band_of(s)));
+                next.next();
+            } else {
+                break;
+            }
+        }
+        if !read[c] {
+            if let Some((at, band)) = last {
+                if !crate::network::radio::is_missed_read(col_start(c).saturating_sub(at), cadence)
+                {
+                    columns[c] = Some(band);
+                }
+            }
+        }
+    }
+    let seen = bands_seen(app);
+    let height = inner.height as usize;
+    let axis = if height >= 3 { 2 } else { 0 };
+    let legend = usize::from(height > seen.len() + axis && height >= 4);
+    let band_rows = height.saturating_sub(axis + legend).min(seen.len()).max(1);
+    let (served, other, silent) = if ascii {
+        ('#', '.', ' ')
+    } else {
+        ('█', '·', '░')
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if seen.is_empty() {
+        // Reads that never named a band draw no band row; saying so keeps an
+        // empty panel from reading as an empty history.
+        lines.push(Line::from(Span::styled(
+            truncate(
+                &format!(
+                    "no read named a band · {} read{}",
+                    samples.len(),
+                    if samples.len() == 1 { "" } else { "s" }
+                ),
+                inner.width as usize,
+            ),
+            Style::default().fg(t.warn),
+        )));
+    }
+    for band in seen.iter().take(band_rows) {
+        let mut spans = vec![Span::styled(
+            format!("{:<w$} ", format!("B{band}"), w = BANDS_HISTORY_LABEL_W),
+            dim,
+        )];
+        for c in &columns {
+            let (glyph, style) = match c {
+                Some(Some(b)) if b == band => (served, Style::default().fg(t.accent)),
+                Some(Some(_)) => (other, dim),
+                Some(None) => ('?', Style::default().fg(t.warn)),
+                None => (silent, dim),
+            };
+            push_run(&mut spans, glyph, style);
+        }
+        lines.push(Line::from(spans));
+    }
+    if axis == 2 {
+        let ticks = [0, cols / 4, cols / 2, cols * 3 / 4, cols - 1];
+        let (tick, rule) = if ascii { ('+', '-') } else { ('┴', '─') };
+        let mut row: Vec<char> = vec![rule; cols];
+        for x in ticks {
+            row[x] = tick;
+        }
+        let mut labels: Vec<char> = vec![' '; cols];
+        let mut free = 0;
+        for (k, x) in ticks.iter().enumerate() {
+            let text = if k + 1 == ticks.len() {
+                "now".to_string()
+            } else {
+                format!("-{}", dur(clock.saturating_sub(col_start(*x)) / 1000))
+            };
+            let n = text.chars().count();
+            let at = if k + 1 == ticks.len() {
+                cols.saturating_sub(n)
+            } else {
+                *x
+            };
+            if at < free || at + n > cols {
+                continue;
+            }
+            for (i, ch) in text.chars().enumerate() {
+                labels[at + i] = ch;
+            }
+            free = at + n + 1;
+        }
+        let pad = " ".repeat(BANDS_HISTORY_LABEL_W + 1);
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{}", row.into_iter().collect::<String>()),
+            dim,
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{}", labels.into_iter().collect::<String>()),
+            dim,
+        )));
+    }
+    // Per band figures once the axis is drawn: reads, not time on air and
+    // not throughput, and a median only over enough reads to mean something.
+    let table = 1 + seen.len();
+    if !seen.is_empty() && axis == 2 && height >= lines.len() + table + legend {
+        lines.push(Line::from(Span::styled(
+            truncate(
+                "band  reads   share   SINR median   RSRP median",
+                inner.width as usize,
+            ),
+            dim,
+        )));
+        for band in &seen {
+            let on: Vec<&crate::network::radio::RadioSample> = samples
+                .iter()
+                .copied()
+                .filter(|s| band_of(s) == Some(*band))
+                .collect();
+            let median = |m: crate::network::radio::RadioMetric| {
+                let mut v: Vec<f64> = on
+                    .iter()
+                    .filter_map(|s| m.of(s))
+                    .map(f64::from)
+                    .filter(|v| v.is_finite())
+                    .collect();
+                if v.len() < BANDS_MEDIAN_MIN_READS {
+                    return None;
+                }
+                v.sort_by(|a, b| a.total_cmp(b));
+                crate::network::stats::nearest_rank_sorted(&v, 50)
+            };
+            let share = (on.len() * 100).checked_div(samples.len()).unwrap_or(0);
+            let figures = match (
+                median(crate::network::radio::RadioMetric::Sinr),
+                median(crate::network::radio::RadioMetric::Rsrp),
+            ) {
+                (None, None) => format!("fewer than {BANDS_MEDIAN_MIN_READS} reads"),
+                (sinr, rsrp) => format!(
+                    "{:<13} {}",
+                    sinr.map_or("-".into(), |v| format!("{v:.1} dB")),
+                    rsrp.map_or("-".into(), |v| format!("{v:.0} dBm")),
+                ),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate(
+                    &format!(
+                        "{:<5} {:<7} {:<7} {figures}",
+                        format!("B{band}"),
+                        on.len(),
+                        format!("{share}%"),
+                    ),
+                    inner.width as usize,
+                ),
+                Style::default().fg(t.fg),
+            )));
+        }
+    }
+    // The rows the table leaves list what moved the link, newest first: the
+    // band and carrier changes of the same events Signal lists.
+    let room = height.saturating_sub(lines.len() + legend);
+    if axis == 2 && room >= 2 {
+        use crate::radio::RadioEventKind;
+        let changes: Vec<crate::radio::RadioEvent> = app
+            .radio_events()
+            .into_iter()
+            .rev()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RadioEventKind::BandChanged | RadioEventKind::CarrierChanged
+                )
+            })
+            .take(room - 1)
+            .collect();
+        lines.push(Line::from(Span::styled(
+            truncate(
+                "band and carrier changes · newest first",
+                inner.width as usize,
+            ),
+            dim,
+        )));
+        if changes.is_empty() {
+            lines.push(Line::from(Span::styled(
+                truncate(
+                    "no band or carrier change in these reads",
+                    inner.width as usize,
+                ),
+                dim,
+            )));
+        }
+        for e in &changes {
+            let age = format!("-{}", dur(clock.saturating_sub(e.at_ms) / 1000));
+            lines.push(Line::from(Span::styled(
+                truncate(&format!("{age:<7} {}", e.describe()), inner.width as usize),
+                Style::default().fg(t.fg),
+            )));
+        }
+    }
+    if legend == 1 {
+        // Rows left once everything is listed thicken the strips, the label
+        // on the first row of each only.
+        let drawn = seen.len().min(band_rows);
+        let spare = height - lines.len() - 1;
+        // A remainder that does not divide evenly goes one row each to the
+        // first strips, so no row stays idle while a strip could take it.
+        let extra = (spare.checked_div(drawn).unwrap_or(0)).min(BANDS_STRIP_MAX_H - 1);
+        let rest = if extra < BANDS_STRIP_MAX_H - 1 {
+            spare - drawn * extra
+        } else {
+            0
+        };
+        if extra > 0 || rest > 0 {
+            let blank = Span::styled(" ".repeat(BANDS_HISTORY_LABEL_W + 1), dim);
+            let mut thick = Vec::with_capacity(lines.len() + drawn * extra + rest);
+            for (i, line) in lines.into_iter().enumerate() {
+                if i < drawn {
+                    let mut copy = line.clone();
+                    copy.spans[0] = blank.clone();
+                    thick.push(line);
+                    thick.extend(std::iter::repeat_n(copy, extra + usize::from(i < rest)));
+                } else {
+                    thick.push(line);
+                }
+            }
+            lines = thick;
+        }
+        let filler = height - lines.len() - 1;
+        lines.extend((0..filler).map(|_| Line::default()));
+        let text = if ascii {
+            "# served  . a read on another band  (blank) no read"
+        } else {
+            "█ served  · a read on another band  ░ no read"
+        };
+        lines.push(Line::from(Span::styled(
+            truncate(text, inner.width as usize),
+            dim,
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The line between what is read and what writes: everything under it can
+/// change the router, and only after the review the apply key opens.
+fn bands_control_line(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let w = area.width as usize;
+    let (edge, rule) = if app.graph.is_ascii() {
+        ("==", "=")
+    } else {
+        ("━━", "━")
+    };
+    let text = fit_form(
+        w.saturating_sub(4),
+        &[
+            "CONTROL · everything below writes to the router only after review".into(),
+            "CONTROL · writes only after review".into(),
+            "CONTROL".into(),
+        ],
+    );
+    let head = format!("{edge} {text} ");
+    let fill = w.saturating_sub(head.chars().count());
+    let style = Style::default().fg(t.warn);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(head, style.add_modifier(Modifier::BOLD)),
+            Span::styled(rule.repeat(fill), style),
+        ])),
+        area,
+    );
+}
+
+/// The warnings the proposed configuration carries under its delta, each
+/// with its rank: a tick set that drops the serving band, then a band class
+/// left empty.
+fn proposal_warnings(app: &App) -> Vec<(u8, String)> {
+    let mut out = Vec::new();
+    let device_known = app
+        .snap
+        .as_ref()
+        .is_some_and(|s| s.net_mode.lte_band.is_some());
+    if device_known && !app.bands_selected.is_empty() {
+        if let Some(band) = serving_band(app) {
+            if !app.bands_selected.contains(&(band as u8)) {
+                out.push((2, format!("B{band} carries the link, not in the tick set")));
+            }
+        }
+    }
+    if let Some(warning) = empty_class_warning(app) {
+        out.push((3, warning));
+    }
+    out
+}
+
+/// The configuration the router reports beside the draft a write would send.
+fn bands_config(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let fg = Style::default().fg(t.fg);
+    let warn = Style::default().fg(t.warn);
+    let cells = zone_row(area, &[1, 1]);
+    let (left, right) = (cells[0], cells[1]);
+    let lw = left.width.saturating_sub(3) as usize;
+    let rw = right.width.saturating_sub(3) as usize;
+    let Some(s) = app.snap.as_ref() else {
+        return;
+    };
+    let device_known = s.net_mode.lte_band.is_some();
+    let device = app.bands_on_device();
+    let device_mode = s
+        .net_mode
+        .network_mode
+        .clone()
+        .unwrap_or_else(|| "-".into());
+    let mut current = Vec::new();
+    if device_known {
+        let hex = crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&device));
+        current.push((
+            0,
+            Line::from(Span::styled(
+                truncate(&format!("device now {} bands · 0x{hex}", device.len()), lw),
+                fg,
+            )),
+        ));
+        let list = device
+            .iter()
+            .map(|b| format!("B{b}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        current.push((1, Line::from(Span::styled(truncate(&list, lw), fg))));
+    } else {
+        current.push((
+            0,
+            Line::from(Span::styled(
+                truncate("device now: mask not read yet", lw),
+                dim,
+            )),
+        ));
+    }
+    current.push((
+        2,
+        Line::from(Span::styled(
+            truncate(&format!("mode {}", mode_label(&device_mode)), lw),
+            dim,
+        )),
+    ));
+    let title = fit_form(
+        lw,
+        &[
+            "CURRENT CONFIGURATION · read back from the router".into(),
+            "CURRENT CONFIGURATION".into(),
+            "CURRENT".into(),
+        ],
+    );
+    draw_rows(f, left, panel(title, t), current);
+
+    let order = app.bands_in_draw_order();
+    let (added, dropped) = app.bands_diff();
+    let mut proposed = vec![(
+        0,
+        Line::from(vec![
+            Span::styled("ticked ", dim),
+            Span::styled(
+                format!("{} of {}", app.bands_selected.len(), order.len()),
+                fg.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate(
+                    &format!("  → 0x{}", app.band_mask_hex()),
+                    rw.saturating_sub(12),
+                ),
+                dim,
+            ),
+        ]),
+    )];
+    let (delta, style) = if added.is_empty() && dropped.is_empty() {
+        ("= device · nothing to apply".to_string(), dim)
+    } else {
+        let mut parts = Vec::new();
+        if !added.is_empty() {
+            parts.push(format!("+{}", plus_list(&added)));
+        }
+        for b in &dropped {
+            parts.push(format!("-B{b}"));
+        }
+        let n = added.len() + dropped.len();
+        let count = if n == 1 {
+            "1 change to apply".to_string()
+        } else {
+            format!("{n} changes to apply")
+        };
+        (format!("{} · {count}", parts.join(" ")), warn)
+    };
+    proposed.push((
+        1,
+        Line::from(vec![
+            Span::styled("Δ ", dim),
+            Span::styled(truncate(&delta, rw.saturating_sub(2)), style),
+        ]),
+    ));
+    for (rank, warning) in proposal_warnings(app) {
+        proposed.push((rank, Line::from(Span::styled(truncate(&warning, rw), warn))));
+    }
+    let missing: Vec<String> = app
+        .bands_selected
+        .iter()
+        .filter(|b| !app.bands_supported.contains(&u32::from(**b)))
+        .map(|b| format!("B{b}"))
+        .collect();
+    let mode_same = app.band_mode == device_mode;
+    let mode = format!(
+        "mode {}{}",
+        mode_label(&app.band_mode),
+        if mode_same {
+            " unchanged"
+        } else {
+            " · changes"
+        }
+    );
+    let (check, check_style) = if missing.is_empty() {
+        ("✓ all advertised".to_string(), dim)
+    } else {
+        (format!("! {} not advertised", missing.join(" ")), warn)
+    };
+    let check_w = rw.saturating_sub(mode.chars().count() + 2);
+    proposed.push((
+        4,
+        Line::from(vec![
+            Span::styled(format!("{mode}  "), if mode_same { dim } else { warn }),
+            Span::styled(truncate(&check, check_w), check_style),
+        ]),
+    ));
+    let sending = app.write.is_busy();
+    let title = fit_form(
+        rw,
+        &[
+            format!(
+                "PROPOSED CONFIGURATION · draft · {}",
+                if sending {
+                    "being written"
+                } else {
+                    "nothing sent"
+                }
+            ),
+            "PROPOSED CONFIGURATION".into(),
+            "PROPOSED".into(),
+        ],
+    );
+    draw_rows(f, right, panel(title, t), proposed);
+}
+
+/// Where a band write stands, what it costs, the keys that start one, the
+/// way back, and how the last one ended. The thick border marks the panel
+/// whose keys change the router.
+fn bands_safety(f: &mut Frame, area: Rect, app: &App) {
+    use crate::write::{WriteIntent, WriteState};
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let w = area.width.saturating_sub(3) as usize;
+    let bands_write = match app.write.intent() {
+        None => true,
+        Some(intent) => matches!(intent, WriteIntent::ApplyBands { .. }),
+    };
+    let step = match &app.write {
+        WriteState::Idle => 0,
+        WriteState::Confirming(_) => 1,
+        WriteState::Pending { .. } => 2,
+        WriteState::Verifying { .. } => 3,
+        WriteState::Success { .. } => 4,
+        WriteState::Failed { .. } => 5,
+    };
+    let chain = if bands_write {
+        let names = [
+            "DRAFT",
+            "REVIEW",
+            "PENDING",
+            "VERIFYING",
+            "VERIFIED",
+            "FAILED",
+        ];
+        let mut spans = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(if i == 5 { " | " } else { " ▸ " }, dim));
+            }
+            if i == step {
+                let colour = match step {
+                    4 => t.ok,
+                    5 => t.danger,
+                    0 => t.fg,
+                    _ => t.warn,
+                };
+                spans.push(Span::styled(
+                    format!("[{name}]"),
+                    Style::default().fg(colour).add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(name.to_string(), dim));
+            }
+        }
+        Line::from(spans)
+    } else {
+        Line::from(Span::styled(
+            truncate(&format!("another write is open: {}", app.write.label()), w),
+            Style::default().fg(t.warn),
+        ))
+    };
+    let mut cost = String::from("! write costs 10-30 s offline");
+    if app.write.is_busy() {
+        cost.push_str(&format!(" · {}", app.write.label()));
+    } else {
+        cost.push_str(" while the router applies it");
+    }
+    let cost_style = match &app.write {
+        WriteState::Failed { .. } => Style::default().fg(t.danger),
+        WriteState::Success { .. } => Style::default().fg(t.ok),
+        _ => Style::default().fg(t.warn),
+    };
+    // The keys row is the last one a short panel keeps, so it carries the
+    // undo target and the way to the write log at every size.
+    let undo = match app.undo_mask.as_ref().filter(|m| !m.is_empty()) {
+        Some(mask) => format!(
+            "[u] undo to 0x{}",
+            crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask))
+        ),
+        None => "[u] undo".to_string(),
+    };
+    let keys = fit_form(
+        w,
+        &[
+            format!("[a] apply · {undo} · [A] re-apply · each opens a review that asks y · [d] write log"),
+            format!("[a] apply · {undo} · [A] re-apply · [d] write log"),
+            format!("[a] apply · {undo} · [A] re-apply · [d] log"),
+            format!("[a] apply · {undo} · [A] re-apply"),
+        ],
+    );
+    let mut rows = vec![
+        (0, chain),
+        (1, Line::from(Span::styled(truncate(&cost, w), cost_style))),
+        (
+            2,
+            Line::from(Span::styled(keys, Style::default().fg(t.accent))),
+        ),
+    ];
+    match app.undo_mask.as_ref().filter(|m| !m.is_empty()) {
+        Some(mask) => rows.push((
+            3,
+            Line::from(Span::styled(
+                truncate(
+                    &format!(
+                        "back to 0x{} ({} bands) · u",
+                        crate::router::bands::to_hex(crate::router::bands::mask_from_bands(mask)),
+                        mask.len()
+                    ),
+                    w,
+                ),
+                Style::default().fg(t.fg),
+            )),
+        )),
+        None => rows.push((
+            5,
+            Line::from(Span::styled(
+                truncate(
+                    "recovery: no undo point yet · a verified write leaves one",
+                    w,
+                ),
+                dim,
+            )),
+        )),
+    }
+    match &app.last_apply {
+        Some(last) => {
+            let applied =
+                crate::router::bands::to_hex(crate::router::bands::mask_from_bands(&last.bands));
+            rows.push((
+                4,
+                Line::from(Span::styled(
+                    truncate(
+                        &format!(
+                            "last {} ago · {} · 0x{applied} · {} bands · {}",
+                            dur(last.at.elapsed().as_secs()),
+                            mode_label(&last.mode),
+                            last.bands.len(),
+                            last.verdict
+                        ),
+                        w,
+                    ),
+                    dim,
+                )),
+            ));
         }
         None => {
-            let [serving, apply, log] = Layout::vertical([
-                Constraint::Length(BANDS_SERVING_ROWS),
-                Constraint::Length(BANDS_APPLY_ROWS),
-                Constraint::Min(3),
-            ])
-            .areas(left);
-            (serving, apply, log)
+            let n = app.band_log.len();
+            let text = if n == 0 {
+                "log: no band write this session · d shows the write log".to_string()
+            } else {
+                format!(
+                    "log: {n} entr{} this session · d shows the write log",
+                    if n == 1 { "y" } else { "ies" }
+                )
+            };
+            rows.push((6, Line::from(Span::styled(truncate(&text, w), dim))));
         }
-    };
-    // The matrix is as tall as the bands it lists and the preset list takes the
-    // rest of the column: it is the one list here that grows with what the
-    // reader saved.
-    let matrix_rows = matrix_lines(app, right.width as usize - 2, area.width >= 130);
-    let matrix_h =
-        (matrix_rows.len() as u16 + 2).min(right.height.saturating_sub(BANDS_PRESETS_MIN_H));
-    let [matrix, presets] = Layout::vertical([
-        Constraint::Length(matrix_h),
-        Constraint::Min(BANDS_PRESETS_MIN_H),
-    ])
-    .areas(right);
-
-    draw_panel(
-        f,
-        serving,
-        "1 SERVING CELL",
-        serving_lines(app, serving.width as usize - 2),
-        t,
+    }
+    let title = fit_form(
+        w,
+        &[
+            "WRITE SAFETY · control · changes the router".into(),
+            "WRITE SAFETY".into(),
+        ],
     );
-    draw_panel(
-        f,
-        apply,
-        "4 APPLY / VERIFY",
-        apply_lines(app, apply.width as usize - 2),
-        t,
-    );
-    draw_panel(
-        f,
-        log,
-        "6 WRITE LOG",
-        log_lines(
-            app,
-            log.width as usize - 2,
-            log.height.saturating_sub(2) as usize,
-        ),
-        t,
-    );
-    draw_panel(f, matrix, "2 BAND MATRIX · 3 MASK BITS", matrix_rows, t);
-    draw_panel(
-        f,
-        presets,
-        "5 PRESETS · s saves · x deletes",
-        presets_lines(app, presets.width as usize - 2, true),
-        t,
-    );
+    draw_rows(f, area, decision_panel(title, t), rows);
 }
 
-fn bands_stacked(f: &mut Frame, area: Rect, app: &App) {
+// ------------------------------------------------------------ radio details
+
+/// What the radio details overlay shows for the tab in view: the panels the
+/// Design A face leaves out or drops at a small size, then the statistics of
+/// every window, the events of this session or recording, the quality counts
+/// and where each field comes from. Text to read, never a control.
+pub(crate) struct RadioDetails {
+    pub(crate) title: String,
+    pub(crate) sections: Vec<(String, Vec<Line<'static>>)>,
+}
+
+pub(crate) fn radio_details(app: &App, width: usize) -> RadioDetails {
+    use crate::app::Tab;
+    use crate::network::radio::RadioMetric;
     let t = &app.theme;
-    // The apply region carries the most decisions, so it takes the spare rows
-    // on a tall stacked panel and yields them to the log when the panel is
-    // short. The matrix needs the taller allocation to reach its mask bits.
-    let rows = area.height + 2;
-    let (matrix_rows, apply_rows) = if rows >= 26 {
-        (10, 9)
-    } else if area.height >= 21 {
-        (5, 8)
-    } else {
-        (5, 7)
+    let dim = Style::default().fg(t.dim);
+    let tab = match app.tab {
+        Tab::Align => "ALIGN",
+        Tab::Signal => "SIGNAL",
+        _ => "BANDS",
     };
-    let [serving, matrix, presets, apply, log] = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Length(matrix_rows),
-        Constraint::Length(3),
-        Constraint::Length(apply_rows),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    draw_region(
-        f,
-        serving,
-        "1 SERVING CELL",
-        serving_lines(app, area.width as usize),
-        t,
-    );
-    draw_region(
-        f,
-        matrix,
-        "2 BAND MATRIX · 3 MASK BITS",
-        matrix_lines(app, area.width as usize, false),
-        t,
-    );
-    draw_region(
-        f,
-        presets,
-        "5 PRESETS · s saves · x deletes",
-        presets_lines(app, area.width as usize, false),
-        t,
-    );
-    draw_region(
-        f,
-        apply,
-        "4 APPLY / VERIFY",
-        apply_lines(app, area.width as usize),
-        t,
-    );
-    draw_region(
-        f,
-        log,
-        "6 WRITE LOG",
-        log_lines(
-            app,
-            area.width as usize,
-            log.height.saturating_sub(1) as usize,
-        ),
-        t,
-    );
+    let mut sections: Vec<(String, Vec<Line<'static>>)> = Vec::new();
+    if let Some(s) = &app.snap {
+        let sig = &s.signal;
+        match app.tab {
+            Tab::Align => {
+                let serving = serving_cell(sig, app);
+                let rows = ledger_table_rows(
+                    app,
+                    sig,
+                    serving.2,
+                    app.net
+                        .replay
+                        .map_or_else(crate::app::unix_now, |ms| ms / 1000),
+                    app.cells_seen.len() + 2,
+                    width,
+                );
+                sections.push((
+                    "CELLS SEEN · newest first · not ranked".to_string(),
+                    rows.into_iter().map(Line::from).collect(),
+                ));
+            }
+            Tab::Bands => {
+                sections.push((
+                    "PRESETS · saved on this machine".to_string(),
+                    presets_lines(app, width, true),
+                ));
+                sections.push((
+                    "MASK · one cell per band number".to_string(),
+                    mask_lines(app, width),
+                ));
+                sections.push((
+                    "WRITE LOG · this session".to_string(),
+                    log_lines(app, width, crate::app::BAND_LOG_CAP),
+                ));
+                sections.push((
+                    "RSRP · newest reads, oldest left".to_string(),
+                    vec![Line::from(history_strip(app, width.saturating_sub(1)))],
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let stats = app.net.radio.stats(app.radio_cadence_ms());
+    let fig = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for w in &stats.windows {
+        lines.push(Line::from(Span::styled(
+            format!(
+                " {} · reads {} of {} · gaps {} · refused {}{}",
+                crate::antenna::window_label(w.secs),
+                w.reads,
+                w.expected.max(w.reads),
+                w.gaps,
+                w.out_of_range,
+                if w.full {
+                    ""
+                } else {
+                    " · history shorter than the window"
+                }
+            ),
+            dim,
+        )));
+        for m in RadioMetric::ALL {
+            let ms = w.metric(m);
+            if ms.count == 0 {
+                continue;
+            }
+            let (name, unit) = m.label();
+            let long = format!(
+                "   {name:<8} now {}  min {}  P10 {}  P50 {}  P90 {}  max {} {unit} · {} reads",
+                fig(ms.current),
+                fig(ms.min),
+                fig(ms.p10),
+                fig(ms.p50),
+                fig(ms.p90),
+                fig(ms.max),
+                ms.count
+            );
+            let short = format!(
+                "   {name:<7} {} · {}..{} · P10/50/90 {}/{}/{} · {}",
+                fig(ms.current),
+                fig(ms.min),
+                fig(ms.max),
+                fig(ms.p10),
+                fig(ms.p50),
+                fig(ms.p90),
+                ms.count
+            );
+            lines.push(Line::from(fit_form(width, &[long, short])));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(" no radio read yet", dim)));
+    }
+    sections.push((
+        "RADIO STATISTICS · each window ends at the newest read".to_string(),
+        lines,
+    ));
+
+    let events = app.radio_events();
+    let newest = app.radio_clock().unwrap_or(0);
+    let lines: Vec<Line<'static>> = if events.is_empty() {
+        vec![Line::from(Span::styled(
+            " no radio event in this session",
+            dim,
+        ))]
+    } else {
+        events
+            .iter()
+            .rev()
+            .map(|e| {
+                Line::from(format!(
+                    " {:>9} ago  {} {}",
+                    age_text(newest, e.at_ms),
+                    e.glyph(),
+                    e.describe()
+                ))
+            })
+            .collect()
+    };
+    sections.push((
+        "RADIO EVENTS · this session or recording · newest first".to_string(),
+        lines,
+    ));
+
+    let counts = crate::radio::quality_distribution(app.net.radio.samples());
+    let lines = ["SINR", "RSRP", "RSRQ", "RSSI"]
+        .iter()
+        .zip(counts)
+        .map(|(name, c)| {
+            let mut text = format!(
+                "   {name:<5} good {} · fair {} · poor {} · of {} reads",
+                c.good,
+                c.fair,
+                c.poor,
+                c.read()
+            );
+            if c.missing > 0 {
+                text.push_str(&format!(" · {} without one", c.missing));
+            }
+            Line::from(text)
+        })
+        .collect();
+    sections.push((
+        format!("{} · reads, not time", crate::radio::SAMPLES_BY_QUALITY),
+        lines,
+    ));
+
+    let mut sources = vec![
+        " RSRP RSRQ SINR RSSI · PCI · cell id · band · EARFCN · TM · CQI · MCS",
+        "     /api/device/signal, every radio read",
+        " NR figures · /api/device/signal, only when the firmware fills them",
+        " network type · ENDC · /api/monitoring/status",
+        "     ENDC says NR is offered, not that NR carries data",
+    ];
+    if app.tab == Tab::Bands {
+        sources.push(" allowed bands · network mode · /api/net/net-mode");
+        sources.push(" supported bands · /api/net/net-mode-list");
+    }
+    sources.push(" statistics · events · counts · this session or the loaded recording");
+    sections.push((
+        "FIELD SOURCES".to_string(),
+        sources
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, dim)))
+            .collect(),
+    ));
+
+    RadioDetails {
+        title: format!("RADIO DETAILS · {tab} · read only"),
+        sections,
+    }
 }
+
+/// The overlay covers the tab bar and the body and leaves the header and the
+/// status bar, so the router stays named while it is open.
+pub(crate) fn draw_radio_details(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let r = Rect {
+        x: area.x,
+        y: area.y + 1,
+        width: area.width,
+        height: area.height.saturating_sub(2),
+    };
+    if r.height == 0 || r.width == 0 {
+        return;
+    }
+    f.render_widget(Clear, r);
+    // The key reader keeps the overlay open at any size, so a screen too small
+    // for the panel still says what holds the keys and how to let them go.
+    if r.height < RADIO_DETAILS_MIN.1 || r.width < RADIO_DETAILS_MIN.0 {
+        let note = fit_form(
+            r.width as usize,
+            &[
+                "radio details need a larger screen · d or Esc closes".to_string(),
+                "too small · d or Esc closes".to_string(),
+                "d/Esc closes".to_string(),
+            ],
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(note, dim))).wrap(Wrap { trim: false }),
+            r,
+        );
+        app.radio_details_max.set(0);
+        return;
+    }
+    let details = radio_details(app, r.width.saturating_sub(2) as usize);
+    let block = panel(details.title.clone(), t);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let mut body = inner;
+    if app.tab == crate::app::Tab::Signal && app.snap.is_some() && inner.height >= 16 {
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(7), Constraint::Min(0)]).areas(inner);
+        speed_panel(f, top, app, true);
+        body = rest;
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (i, (head, rows)) in details.sections.into_iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(Span::styled(
+            head,
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        )));
+        lines.extend(rows);
+    }
+    let [text, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
+    // A row wider than the panel wraps instead of losing its end, and the
+    // scroll limit counts the wrapped rows the reader actually sees.
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total = para.line_count(text.width);
+    let max = u16::try_from(total.saturating_sub(text.height as usize)).unwrap_or(u16::MAX);
+    app.radio_details_max.set(max);
+    let off = app.radio_details_off.min(max);
+    f.render_widget(para.scroll((off, 0)), text);
+    let footer = fit_form(
+        foot.width as usize,
+        &[
+            " d or Esc closes · j k scroll · nothing here writes".to_string(),
+            " d/Esc closes · j k · read only".to_string(),
+            " d/Esc closes".to_string(),
+        ],
+    );
+    f.render_widget(Paragraph::new(Line::from(Span::styled(footer, dim))), foot);
+}
+
+/// The smallest area, in columns and rows, the overlay draws its panel in.
+const RADIO_DETAILS_MIN: (u16, u16) = (30, 6);
 
 // ----------------------------------------------------------------- traffic
 
@@ -5070,6 +6043,751 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+// ------------------------------------------------------------------ signal
+
+/// The window the Signal tab reads its history, cards and integrity over.
+const SIGNAL_WINDOW_SECS: u64 = crate::network::radio::RADIO_STATS_WINDOWS[2];
+
+/// Columns the metric labels of the history take: a name or unit, the scale
+/// value and the axis tick.
+const SIGNAL_LABEL_W: usize = 11;
+
+/// Columns the current and median figures take on the right of the history.
+const SIGNAL_FIGURES_W: usize = 18;
+
+/// The Signal tab's zones top to bottom: the cards, the guard's line, the
+/// shared history and the context row. The history never goes; the context
+/// row goes before the cards, and the guard's line before both.
+const SIGNAL_ZONES: [RadioZone; 4] = [
+    RadioZone {
+        min: 4,
+        want: 4,
+        drop: 1,
+        grow: false,
+    },
+    RadioZone {
+        min: 1,
+        want: 1,
+        drop: 3,
+        grow: false,
+    },
+    RadioZone {
+        min: 5,
+        want: 10,
+        drop: 0,
+        grow: true,
+    },
+    RadioZone {
+        min: 5,
+        want: 9,
+        drop: 2,
+        grow: false,
+    },
+];
+
+/// One figure of the Signal tab: what the sample carries, how it is named,
+/// how it is classed and the narrowest scale its band is drawn on.
+#[derive(Clone, Copy)]
+struct SignalFigure {
+    name: &'static str,
+    unit: &'static str,
+    metric: crate::network::radio::RadioMetric,
+    read: fn(&crate::network::radio::RadioSample) -> Option<f32>,
+    class: fn(f32) -> crate::radio::QualityClass,
+    /// The smallest span the band's scale shows, so a flat run is drawn flat
+    /// instead of its rounding being stretched over the whole band.
+    min_span: f64,
+    decimals: usize,
+}
+
+const SIGNAL_FIGURES: [SignalFigure; 4] = [
+    SignalFigure {
+        name: "SINR",
+        unit: "dB",
+        metric: crate::network::radio::RadioMetric::Sinr,
+        read: |s| s.sinr_db,
+        class: crate::radio::classify_sinr,
+        min_span: 6.0,
+        decimals: 1,
+    },
+    SignalFigure {
+        name: "RSRP",
+        unit: "dBm",
+        metric: crate::network::radio::RadioMetric::Rsrp,
+        read: |s| s.rsrp_dbm,
+        class: crate::radio::classify_rsrp,
+        min_span: 8.0,
+        decimals: 0,
+    },
+    SignalFigure {
+        name: "RSRQ",
+        unit: "dB",
+        metric: crate::network::radio::RadioMetric::Rsrq,
+        read: |s| s.rsrq_db,
+        class: crate::radio::classify_rsrq,
+        min_span: 4.0,
+        decimals: 0,
+    },
+    SignalFigure {
+        name: "RSSI",
+        unit: "dBm",
+        metric: crate::network::radio::RadioMetric::Rssi,
+        read: |s| s.rssi_dbm,
+        class: crate::radio::classify_rssi,
+        min_span: 6.0,
+        decimals: 0,
+    },
+];
+
+fn signal_figure_text(v: Option<f64>, decimals: usize) -> String {
+    v.map_or_else(|| "-".to_string(), |v| format!("{v:.decimals$}"))
+}
+
+/// The Signal tab in its full view: the four readings now, one history on a
+/// shared time axis, and what the router reports beside the data's integrity
+/// and the radio events. The gauge layout stays one `v` away.
+pub fn signal_body(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(s) = &app.snap else {
+        collecting(f, area, "SIGNAL", t);
+        return;
+    };
+    if area.height < 12 || area.width < 40 {
+        f.render_widget(
+            Paragraph::new(size_notice("signal", area.width as usize)),
+            area,
+        );
+        return;
+    }
+    let guard = guard_line(app);
+    let mut zones = SIGNAL_ZONES;
+    if guard.is_none() {
+        zones[1].min = 0;
+        zones[1].want = 0;
+    }
+    let heights = radio_zones(&zones, area.height);
+    let areas = zone_areas(area, &heights);
+    let stats = app.net.radio.stats(app.radio_cadence_ms());
+    let window = stats.windows.iter().find(|w| w.secs == SIGNAL_WINDOW_SECS);
+    if let Some(r) = areas[0] {
+        signal_cards(f, r, app, window);
+    }
+    if let (Some(r), Some((text, style))) = (areas[1], guard) {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate(&text, r.width as usize),
+                style,
+            ))),
+            r,
+        );
+    }
+    if let Some(r) = areas[2] {
+        signal_history(f, r, app, window);
+    }
+    if let Some(r) = areas[3] {
+        signal_lower(f, r, app, s, window);
+    }
+}
+
+/// One card per reading: the newest value with its class in a word, and the
+/// median over the window under it.
+fn signal_cards(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let cells = zone_row(area, &[1, 1, 1, 1]);
+    let newest = app.net.radio.samples().next_back();
+    for (fig, r) in SIGNAL_FIGURES.iter().zip(cells) {
+        let inner = r.width.saturating_sub(2) as usize;
+        let now = newest.and_then(fig.read).filter(|v| v.is_finite());
+        let first = match now {
+            Some(v) => {
+                let class = (fig.class)(v);
+                Line::from(vec![
+                    Span::styled(
+                        format!(
+                            " {} {}",
+                            signal_figure_text(Some(f64::from(v)), fig.decimals),
+                            fig.unit
+                        ),
+                        Style::default()
+                            .fg(t.step_color(class.step()))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(format!("  {}", class.word())),
+                ])
+            }
+            None => Line::from(Span::styled(
+                " -  not in the last read",
+                Style::default().fg(t.dim),
+            )),
+        };
+        let median = window.map(|w| w.metric(fig.metric)).and_then(|m| m.p50);
+        let span = match window {
+            Some(w) if w.full => crate::antenna::window_label(w.secs),
+            Some(_) => "so far".to_string(),
+            None => "no history".to_string(),
+        };
+        let med = signal_figure_text(median, fig.decimals);
+        let second = fit_form(
+            inner,
+            &[format!(" median {med} · {span}"), format!(" med {med}")],
+        );
+        f.render_widget(
+            Paragraph::new(vec![
+                first,
+                Line::from(Span::styled(second, Style::default().fg(t.dim))),
+            ])
+            .block(panel(format!("{} · now", fig.name), t)),
+            r,
+        );
+    }
+}
+
+/// The span a band is drawn on: the reads in the window, widened to the
+/// figure's narrowest span and rounded out to whole units.
+fn signal_scale(values: impl Iterator<Item = f64>, min_span: f64) -> Option<(f64, f64)> {
+    let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    });
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let widen = (min_span - (hi - lo)).max(0.0) / 2.0;
+    Some(((lo - widen).floor(), (hi + widen).ceil()))
+}
+
+/// The reads of a window spread over `cols` columns, oldest left, each
+/// column holding the reads whose time falls in it.
+struct SignalColumns<'a> {
+    start: u64,
+    end: u64,
+    cols: usize,
+    /// `end - start`: the window, or less while the clock is younger than it.
+    span: u64,
+    reads: Vec<Vec<&'a crate::network::radio::RadioSample>>,
+    /// Per column: 0 before the history begins, 1 covered by reads, 2 partly
+    /// inside a missed-read silence, 3 wholly inside one.
+    cover: Vec<u8>,
+}
+
+impl<'a> SignalColumns<'a> {
+    fn new(app: &'a App, end: u64, cols: usize) -> SignalColumns<'a> {
+        use crate::network::radio::is_missed_read;
+        let start = end.saturating_sub(SIGNAL_WINDOW_SECS * 1000);
+        let span = (end - start).max(1);
+        let cadence = app.radio_cadence_ms();
+        let col_of = |at: u64| {
+            ((at.saturating_sub(start) as u128 * cols as u128 / span as u128) as usize)
+                .min(cols.saturating_sub(1))
+        };
+        let mut reads: Vec<Vec<&crate::network::radio::RadioSample>> = vec![Vec::new(); cols];
+        let mut silences: Vec<(u64, u64)> = Vec::new();
+        let mut prev: Option<u64> = None;
+        let mut oldest: Option<u64> = None;
+        for s in app.net.radio.samples() {
+            if let Some(p) = prev {
+                if is_missed_read(s.at_ms.saturating_sub(p), cadence) && s.at_ms > start {
+                    silences.push((p, s.at_ms));
+                }
+            }
+            prev = Some(s.at_ms);
+            if s.at_ms < start || s.at_ms > end {
+                continue;
+            }
+            oldest.get_or_insert(s.at_ms);
+            reads[col_of(s.at_ms)].push(s);
+        }
+        // A link that stopped answering is a silence up to the right edge.
+        if let Some(p) = prev {
+            if is_missed_read(end.saturating_sub(p), cadence) {
+                silences.push((p, end));
+            }
+        }
+        let first = match (oldest, app.net.radio.samples().next()) {
+            (_, Some(s)) if s.at_ms <= start => start,
+            (Some(o), _) => o,
+            _ => end,
+        };
+        let cover = (0..cols)
+            .map(|c| {
+                let cs = start + (c as u128 * span as u128 / cols as u128) as u64;
+                let ce = start + ((c as u128 + 1) * span as u128 / cols as u128) as u64;
+                if ce <= first && reads[c].is_empty() {
+                    return 0;
+                }
+                let mut state = 1;
+                for (a, b) in &silences {
+                    if *a <= cs && *b >= ce && reads[c].is_empty() {
+                        return 3;
+                    }
+                    if *a < ce && *b > cs {
+                        state = 2;
+                    }
+                }
+                state
+            })
+            .collect();
+        SignalColumns {
+            start,
+            end,
+            cols,
+            span,
+            reads,
+            cover,
+        }
+    }
+
+    /// The column a time falls in, or `None` outside the window.
+    fn col(&self, at: u64) -> Option<usize> {
+        if at < self.start || at > self.end || self.cols == 0 {
+            return None;
+        }
+        Some(((at - self.start) as u128 * self.cols as u128 / self.span as u128) as usize)
+            .map(|c| c.min(self.cols - 1))
+    }
+
+    /// One figure per column: the lowest read in it, so a dip shorter than a
+    /// column survives. A column without a read inside covered history holds
+    /// the read before it, which is still the newest the router gave; inside
+    /// a silence it stays empty.
+    fn values(&self, fig: &SignalFigure) -> Vec<Option<f64>> {
+        let mut held: Option<f64> = None;
+        (0..self.cols)
+            .map(|c| {
+                let low = self.reads[c]
+                    .iter()
+                    .filter_map(|s| (fig.read)(s))
+                    .filter(|v| v.is_finite())
+                    .map(f64::from)
+                    .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v))));
+                match (low, self.cover[c]) {
+                    (Some(v), _) => {
+                        held = self.reads[c]
+                            .last()
+                            .and_then(|s| (fig.read)(s))
+                            .filter(|v| v.is_finite())
+                            .map(f64::from)
+                            .or(Some(v));
+                        Some(v)
+                    }
+                    (None, 1) => held,
+                    _ => {
+                        held = None;
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+/// Inner rows a history needs before it draws its time axis.
+const SIGNAL_AXIS_MIN_H: usize = 9;
+
+/// The history: one band per reading on one time axis, the events above it,
+/// the read coverage under it and the axis last.
+fn signal_history(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let figures_w = if inner_w >= SIGNAL_LABEL_W + 70 + SIGNAL_FIGURES_W {
+        SIGNAL_FIGURES_W
+    } else {
+        0
+    };
+    let cols = inner_w.saturating_sub(SIGNAL_LABEL_W + figures_w);
+    let window_text = crate::antenna::window_label(SIGNAL_WINDOW_SECS);
+    let mut forms = vec![
+        format!("SYNCHRONIZED RF HISTORY · last {window_text} · lowest read per column"),
+        format!("SYNCHRONIZED RF HISTORY · last {window_text}"),
+        "RF HISTORY".to_string(),
+    ];
+    // The title names the time axis only on a panel tall enough to draw it.
+    if inner_h >= SIGNAL_AXIS_MIN_H {
+        forms.insert(
+            0,
+            format!(
+                "SYNCHRONIZED RF HISTORY · last {window_text} · one time axis · lowest read per column"
+            ),
+        );
+    }
+    let title = fit_form(inner_w, &forms);
+    let block = panel(title, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let Some(end) = app.radio_clock() else {
+        f.render_widget(
+            Paragraph::new(Span::styled(" no radio read yet", dim)),
+            inner,
+        );
+        return;
+    };
+    if cols < 10 || inner_h < 3 {
+        return;
+    }
+    let grid = SignalColumns::new(app, end, cols);
+    let ascii = app.graph.is_ascii();
+    // The coverage row says where reads are missing, so it outlasts the
+    // axis; the event markers go first.
+    let cover_row = usize::from(inner_h >= 8);
+    let axis_rows = if inner_h >= 14 {
+        2
+    } else if inner_h >= SIGNAL_AXIS_MIN_H {
+        1
+    } else {
+        0
+    };
+    // The marker row carries the event marks and the figure heads; with
+    // neither in the window it would be a blank row taken from the bands.
+    let events: Vec<(usize, char)> = app
+        .radio_events()
+        .iter()
+        .filter_map(|e| {
+            let glyph = if ascii {
+                e.ascii_glyph()
+            } else {
+                e.glyph().chars().next().unwrap_or(' ')
+            };
+            grid.col(e.at_ms).map(|c| (c, glyph))
+        })
+        .collect();
+    let marker_row = usize::from(inner_h >= 12 && (figures_w > 0 || !events.is_empty()));
+    let rest = inner_h - axis_rows - cover_row - marker_row;
+    let shown = if rest >= 8 { 4 } else { 3.min(rest.max(1)) };
+    // The rows a band count does not divide go to the first bands, so the
+    // panel has no idle rows above its coverage row.
+    let bands: Vec<usize> = (0..shown)
+        .map(|i| rest / shown + usize::from(i < rest % shown))
+        .collect();
+    let pad = " ".repeat(SIGNAL_LABEL_W);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    if marker_row == 1 {
+        let mut row = vec![' '; cols];
+        for (c, glyph) in &events {
+            row[*c] = *glyph;
+        }
+        let mut spans = vec![
+            Span::raw(pad.clone()),
+            Span::styled(
+                row.into_iter().collect::<String>(),
+                Style::default().fg(t.warn),
+            ),
+        ];
+        if figures_w > 0 {
+            spans.push(Span::styled(format!("{:>8}{:>8}  ", "now", "median"), dim));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    for (i, (fig, band)) in SIGNAL_FIGURES.iter().zip(&bands).enumerate() {
+        let gap = usize::from(*band >= 4 && i + 1 < shown);
+        let draw = band - gap;
+        let values = grid.values(fig);
+        let scale = signal_scale(values.iter().flatten().copied(), fig.min_span);
+        let levels = draw * 8;
+        for r in 0..draw {
+            let from_bottom = draw - 1 - r;
+            let (lo, hi) = scale.unwrap_or((0.0, 0.0));
+            let label = if r == 0 {
+                let v = scale.map_or_else(|| "-".to_string(), |_| format!("{hi:.0}"));
+                format!(" {:<4}{v:>4} ┤", fig.name)
+            } else if r + 1 == draw {
+                let v = scale.map_or_else(|| "-".to_string(), |_| format!("{lo:.0}"));
+                format!(" {:<4}{v:>4} ┤", fig.unit)
+            } else {
+                format!("{}│", " ".repeat(SIGNAL_LABEL_W - 1))
+            };
+            let label = if draw == 1 {
+                format!(" {:<4}{:>4} ┤", fig.name, fig.unit)
+            } else {
+                label
+            };
+            let mut spans = vec![Span::styled(label, dim)];
+            for v in &values {
+                let (glyph, style) = match v {
+                    Some(v) => {
+                        let span = (hi - lo).max(f64::EPSILON);
+                        let level = (((v - lo) / span) * levels as f64)
+                            .round()
+                            .clamp(1.0, levels as f64) as usize;
+                        let fill = level.saturating_sub(from_bottom * 8).min(8);
+                        let glyph = match fill {
+                            0 => ' ',
+                            n if ascii => ASCII_EIGHTHS[n - 1],
+                            n => EIGHTHS[n - 1],
+                        };
+                        let class = (fig.class)(*v as f32);
+                        (glyph, Style::default().fg(t.step_color(class.step())))
+                    }
+                    None => (' ', dim),
+                };
+                push_run(&mut spans, glyph, style);
+            }
+            if figures_w > 0 && r == 0 {
+                let m = window.map(|w| w.metric(fig.metric));
+                spans.push(Span::styled(
+                    format!(
+                        "{:>8}{:>8}  ",
+                        signal_figure_text(m.and_then(|m| m.current), fig.decimals),
+                        signal_figure_text(m.and_then(|m| m.p50), fig.decimals)
+                    ),
+                    Style::default().fg(t.value),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        if gap == 1 {
+            lines.push(Line::default());
+        }
+    }
+
+    if cover_row == 1 {
+        let mut spans = vec![Span::styled(
+            format!(" {:<w$}", "covered", w = SIGNAL_LABEL_W - 1),
+            dim,
+        )];
+        for c in &grid.cover {
+            let (glyph, style) = match c {
+                0 => (' ', dim),
+                1 => (if ascii { '=' } else { '▀' }, Style::default().fg(t.ok)),
+                2 => (if ascii { '-' } else { '▄' }, Style::default().fg(t.warn)),
+                _ => (if ascii { 'x' } else { '×' }, Style::default().fg(t.danger)),
+            };
+            push_run(&mut spans, glyph, style);
+        }
+        if figures_w > 0 {
+            if let Some(w) = window {
+                spans.push(Span::styled(
+                    truncate(
+                        &format!("  {} of {} reads", w.reads, w.expected.max(w.reads)),
+                        figures_w,
+                    ),
+                    dim,
+                ));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    if axis_rows > 0 {
+        let minutes = SIGNAL_WINDOW_SECS / 60;
+        // A clock younger than the window has no tick before its first minute.
+        let ticks: Vec<(usize, String)> = (0..=minutes)
+            .filter_map(|k| {
+                let at = end.checked_sub((minutes - k) * 60_000)?;
+                let col = grid.col(at)?;
+                let text = if k == minutes {
+                    "now".to_string()
+                } else {
+                    format!("-{} m", minutes - k)
+                };
+                Some((col, text))
+            })
+            .collect();
+        let (tick, rule_glyph) = if ascii { ('+', '-') } else { ('┴', '─') };
+        let mut rule: Vec<char> = vec![rule_glyph; cols];
+        for (c, _) in &ticks {
+            rule[*c] = tick;
+        }
+        lines.push(Line::from(vec![
+            Span::raw(pad.clone()),
+            Span::styled(rule.into_iter().collect::<String>(), dim),
+        ]));
+        if axis_rows == 2 {
+            let mut row = vec![' '; cols];
+            let mut free_from = 0usize;
+            for (c, text) in &ticks {
+                let n = text.chars().count();
+                let at = (c + 1).saturating_sub(n).max(free_from);
+                if at + n > cols {
+                    continue;
+                }
+                for (k, ch) in text.chars().enumerate() {
+                    row[at + k] = ch;
+                }
+                free_from = at + n + 1;
+            }
+            lines.push(Line::from(vec![
+                Span::raw(pad.clone()),
+                Span::styled(row.into_iter().collect::<String>(), dim),
+            ]));
+        }
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The bottom row: what the router reports about the carrier, the data's
+/// integrity over the window and the radio events, as wide as the row allows.
+fn signal_lower(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    s: &Snapshot,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let weights: &[u16] = if area.width >= 120 {
+        &[34, 34, 44]
+    } else if area.width >= 80 {
+        &[1, 1]
+    } else {
+        &[1]
+    };
+    let cells = zone_row(area, weights);
+    let ctx = cells[0];
+    let lock = (app.extras.as_ref().and_then(|x| x.cell_lock) == Some(false))
+        .then_some(" cell lock: not offered by this firmware");
+    let ctx_w = ctx.width.saturating_sub(2) as usize;
+    let ctx_h = ctx.height.saturating_sub(2) as usize;
+    let mut rows = align_context_rows(&s.signal, s.connection.endc, lock, ctx_w, ctx_h);
+    // The modulation the scheduler chose is Signal's own row: it reads the
+    // link, not the aim, so Align leaves it out.
+    let mcs = |v: Option<u8>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+    if rows.len() < ctx_h && (s.signal.dl_mcs.is_some() || s.signal.ul_mcs.is_some()) {
+        rows.push(truncate(
+            &format!(
+                " MCS  DL {} / UL {}",
+                mcs(s.signal.dl_mcs),
+                mcs(s.signal.ul_mcs)
+            ),
+            ctx_w,
+        ));
+    }
+    let title = if ctx.width >= 46 {
+        "RF CONTEXT · what the router reports"
+    } else {
+        "RF CONTEXT"
+    };
+    f.render_widget(
+        Paragraph::new(rows.into_iter().map(Line::from).collect::<Vec<_>>())
+            .block(panel(title.into(), t)),
+        ctx,
+    );
+    if cells.len() == 3 {
+        let r = cells[1];
+        let inner = r.width.saturating_sub(2) as usize;
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let cadence = app.radio_cadence_ms() as f64 / 1000.0;
+        match window {
+            Some(w) => {
+                // A poll faster than the cadence lands more reads than the
+                // window expects; the count then is its own denominator.
+                let expected = w.expected.max(w.reads);
+                let pct = (w.reads * 100)
+                    .checked_div(expected)
+                    .map_or_else(String::new, |p| format!("  {p} %"));
+                lines.push(Line::from(format!(
+                    " reads    {} of {expected}{pct}",
+                    w.reads
+                )));
+                lines.push(Line::from(if w.gaps == 0 {
+                    " gaps     none".to_string()
+                } else {
+                    format!(
+                        " gaps     {} · longest {} s",
+                        w.gaps,
+                        w.longest_gap_ms / 1000
+                    )
+                }));
+                lines.push(Line::from(format!(" cadence  every {cadence:.1} s")));
+                lines.push(Line::from(format!(
+                    " refused  {} out of range",
+                    w.out_of_range
+                )));
+                if !w.full {
+                    lines.push(Line::from(Span::styled(
+                        " history  shorter than the window",
+                        Style::default().fg(t.warn),
+                    )));
+                }
+                lines.push(Line::from(Span::styled(
+                    " clock    each read time-stamped",
+                    dim,
+                )));
+            }
+            None => lines.push(Line::from(Span::styled(" no radio read yet", dim))),
+        }
+        let lines = lines
+            .into_iter()
+            .map(|l| {
+                let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                let style = l.spans.first().map(|s| s.style).unwrap_or_default();
+                Line::from(Span::styled(truncate(&text, inner), style))
+            })
+            .collect::<Vec<_>>();
+        f.render_widget(
+            Paragraph::new(lines).block(panel(
+                format!(
+                    "DATA INTEGRITY · {}",
+                    crate::antenna::window_label(SIGNAL_WINDOW_SECS)
+                ),
+                t,
+            )),
+            r,
+        );
+    }
+    if let Some(r) = cells.get(1..).and_then(|rest| rest.last()).copied() {
+        let inner = r.width.saturating_sub(2) as usize;
+        let events = app.radio_events();
+        let newest = app.radio_clock().unwrap_or(0);
+        let lines: Vec<Line<'static>> = if events.is_empty() {
+            vec![Line::from(Span::styled(
+                " no radio event in this session",
+                dim,
+            ))]
+        } else {
+            events
+                .iter()
+                .rev()
+                .take(r.height.saturating_sub(2) as usize)
+                .map(|e| {
+                    Line::from(truncate(
+                        &format!(
+                            " {:>9} ago  {} {}",
+                            age_text(newest, e.at_ms),
+                            e.glyph(),
+                            e.describe()
+                        ),
+                        inner,
+                    ))
+                })
+                .collect()
+        };
+        f.render_widget(
+            Paragraph::new(lines).block(panel("RADIO EVENTS · newest first".into(), t)),
+            r,
+        );
+    }
+}
+
+/// Append one glyph to a row, extending the last span when the style is the
+/// same, so a row costs one allocation per colour run and not one per cell.
+fn push_run(spans: &mut Vec<Span<'static>>, glyph: char, style: Style) {
+    if let Some(last) = spans.last_mut() {
+        if last.style == style {
+            last.content.to_mut().push(glyph);
+            return;
+        }
+    }
+    spans.push(Span::styled(glyph.to_string(), style));
+}
+
+/// Heights of a block, from one eighth to a full cell.
+const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// The same levels in single-width glyphs, for the `ascii` graph style.
+const ASCII_EIGHTHS: [char; 8] = ['.', '.', ':', ':', '=', '=', '#', '#'];
+
 // -------------------------------------------------------------------- gauges
 
 pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
@@ -5997,7 +7715,7 @@ fn speed_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
         1 => "SPEED · 1 sample, collecting".to_string(),
         n => format!(
             "SPEED · last {}s",
-            (n as u64 * app.refresh_ms.max(1) / 1000).max(1)
+            ((n as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1)
         ),
     };
     // A narrow panel clips the long title mid-word; the readings below already
@@ -6091,13 +7809,22 @@ fn network_strip(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapsho
 
 fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
     let t = &app.theme;
-    let block = panel(
-        format!(
-            "SIGNAL GRAPHS · last {}s",
-            app.history_rsrp.len() as u64 * app.refresh_ms.max(1) / 1000
-        ),
-        t,
-    );
+    let window = plot_window(app);
+    let now = app.radio_clock();
+    let cadence = app.radio_cadence_ms();
+    // The seconds of radio history the window actually holds, so the title
+    // never claims more than the traces draw: from the oldest reading still
+    // inside the window, and 0 when the window holds none.
+    let held = now
+        .and_then(|now| {
+            app.net
+                .radio
+                .samples()
+                .find(|s| s.at_ms <= now && now - s.at_ms < window * 1000)
+                .map(|oldest| ((now - oldest.at_ms).saturating_add(cadence) / 1000).min(window))
+        })
+        .unwrap_or(0);
+    let block = panel(format!("SIGNAL GRAPHS · last {held}s"), t);
     let inner = block.inner(area);
     f.render_widget(block, area);
     // The panel owns its rectangle: blank it before drawing, so a glyph left by
@@ -6108,24 +7835,33 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
 
     // Fixed physical domains: the same reading always sits at the same height,
     // and one sample is still visible (auto-scaling hid both facts).
+    // The traces read the timed radio ring, so a missed read is a gap of its
+    // own length and not a neighbour of the read after it.
+    let timed = |pick: fn(&crate::network::radio::RadioSample) -> Option<f32>| -> Vec<(u64, f64)> {
+        app.net
+            .radio
+            .samples()
+            .filter_map(|s| pick(s).map(|v| (s.at_ms, f64::from(v))))
+            .collect()
+    };
     let series = [
         (
             "RSRP",
-            &app.history_rsrp,
+            timed(|s| s.rsrp_dbm),
             t.rsrp_color(-90.0),
             f64::from(RSRP_RANGE.0),
             f64::from(RSRP_RANGE.1),
         ),
         (
             "RSRQ",
-            &app.history_rsrq,
+            timed(|s| s.rsrq_db),
             t.rsrq_color(-9.0),
             f64::from(RSRQ_RANGE.0),
             f64::from(RSRQ_RANGE.1),
         ),
         (
             "SINR",
-            &app.history_sinr,
+            timed(|s| s.sinr_db),
             t.sinr_color(12.0),
             f64::from(SINR_RANGE.0),
             f64::from(SINR_RANGE.1),
@@ -6149,8 +7885,6 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
     } else {
         width * 2
     };
-    let secs_per_sample = (app.refresh_ms.max(1) / 1000).max(1);
-    let window = plot_window(app);
 
     let mut lines: Vec<Line> = Vec::new();
     for (label, hist, colour, min, max) in series {
@@ -6159,8 +7893,8 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
             Span::styled(
                 pad(
                     &hist
-                        .back()
-                        .map(|v| format!("{v:.0}"))
+                        .last()
+                        .map(|(_, v)| format!("{v:.0}"))
                         .unwrap_or_else(|| "-".to_string()),
                     6,
                 ),
@@ -6169,14 +7903,16 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
             Span::styled(format!("{min:.0}…{max:.0}"), Style::default().fg(t.dim)),
         ]));
         if rows > 0 {
-            let mapped = crate::ui::chart::resample_scaled_to_window(
-                hist,
-                min,
-                secs_per_sample,
-                window,
-                slots,
-            );
-            lines.extend(crate::ui::chart::spark_lines_scaled(
+            let (mapped, read) = match now {
+                Some(now) => crate::ui::chart::resample_timed_to_window(
+                    &hist, min, now, cadence, window, slots,
+                ),
+                None => (
+                    std::iter::repeat_n(min, slots).collect(),
+                    vec![false; slots],
+                ),
+            };
+            let mut trace = crate::ui::chart::spark_lines_scaled(
                 &mapped,
                 width,
                 rows,
@@ -6184,7 +7920,9 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                 min,
                 max,
                 app.chart_opts(),
-            ));
+            );
+            crate::ui::chart::blank_unread(&mut trace, &read, slots / width);
+            lines.extend(trace);
         }
     }
     if wide && inner.height as usize > lines.len() {
@@ -6300,10 +8038,12 @@ pub fn dense(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_body, align_face, bw_text, cqi_label, graphs_panel, hold_band_rows, hold_band_span,
-        path_budget, phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells,
-        AlignRow, PathForm, GAUGE_SPAN, MCS_TOP, PHY_H, PHY_H_NSA,
+        align_body, bw_text, cqi_label, graphs_panel, hold_band_rows, hold_band_span, path_budget,
+        phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells, AlignRow,
+        PathForm, GAUGE_SPAN, MCS_TOP, PHY_H, PHY_H_NSA,
     };
+    use super::{bands_history_need, BANDS_STRIP_MAX_H};
+    use super::{signal_history, SIGNAL_FIGURES_W, SIGNAL_LABEL_W, SIGNAL_WINDOW_SECS};
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
     use crate::cells::CellRecord;
@@ -6325,6 +8065,46 @@ mod tests {
         app.tab = Tab::Network;
         app.net.classic = true;
         app
+    }
+
+    #[test]
+    fn the_align_header_never_pairs_a_new_carrier_with_an_old_pci() {
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        let mut snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../../fixtures/sample-snapshot.json"))
+                .expect("fixture snapshot");
+        snap.signal.sinr_db = Some(1.0);
+        snap.signal.band = Some("B1".into());
+        snap.signal.earfcn = Some("DL:100 UL:18100".into());
+        snap.signal.pci = Some(42);
+        app.on_snapshot(snap.clone(), 0);
+
+        // The next read moves cell and carries no SINR at all.
+        snap.signal.sinr_db = None;
+        snap.signal.band = Some("B3".into());
+        snap.signal.earfcn = Some("DL:1650 UL:19650".into());
+        snap.signal.pci = Some(11);
+        app.on_snapshot(snap, 0);
+
+        let screen = crate::ui::render_to_string(&app, 120, 40);
+        let ident = screen
+            .lines()
+            .find(|l| l.contains("earfcn"))
+            .unwrap_or_else(|| panic!("no ALIGN title: {screen}"))
+            .to_string();
+        assert!(
+            ident.contains("1650"),
+            "the carrier the snapshot reports: {ident}"
+        );
+        assert!(
+            !ident.contains("pci 42"),
+            "the PCI of the cell the reads came from must not ride the new carrier: {ident}"
+        );
+        assert!(
+            ident.contains("pci 11"),
+            "one snapshot, one cell identity: {ident}"
+        );
     }
 
     // ------------------------------------------------------------- traffic
@@ -6469,13 +8249,14 @@ mod tests {
     }
 
     #[test]
-    fn the_signal_panel_shows_tm_and_cqi_on_one_line() {
+    fn the_signal_context_shows_tm_and_cqi() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
         if let Some(snap) = app.snap.as_mut() {
             snap.signal.cqi = Some(7);
         }
         let screen = crate::ui::render_to_string(&app, 120, 34);
+        assert!(screen.contains("RF CONTEXT"), "{screen}");
         let line = screen
             .lines()
             .find(|l| l.contains("TM[4]"))
@@ -7233,24 +9014,31 @@ mod tests {
         );
     }
 
+    /// The rows of the history panel that carry a band: between the title
+    /// row and the coverage row.
+    fn history_band_rows(rows: &[String]) -> usize {
+        rows.iter()
+            .position(|l| l.contains("│ covered"))
+            .expect("coverage row")
+    }
+
     #[test]
     fn the_signal_graphs_span_the_window() {
         for (w, h) in [(120u16, 34u16), (220, 50)] {
             let mut app = fixture_app();
-            app.history_rsrp.clear();
-            for i in 0..120 {
-                app.history_rsrp
-                    .push_back(if i % 2 == 0 { -140.0 } else { -44.0 });
-            }
-            let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
-            let inner_h = h as usize - 2;
-            let traces = ((inner_h - 3) / 3).min(4);
-            // Row 1 is the RSRP label; the traces follow; the last of them is
-            // the baseline, which is inked even with no data.
-            let (lo, _) = ink_span(&rows, 2, traces + 1).expect("trace ink");
-            assert!(
-                lo <= 2,
-                "the trace fills the window from its left edge at {w}x{h}: {lo}"
+            let step = app.radio_cadence_ms();
+            // A whole window of reads: the oldest sits at the left edge of the
+            // plot, one border and the label column in.
+            let reads: Vec<f64> = (0..(SIGNAL_WINDOW_SECS * 1000 / step + 1))
+                .map(|i| if i % 2 == 0 { -44.0 } else { -140.0 })
+                .collect();
+            app.radio_rsrp_series(step, &reads);
+            let rows = panel_rows(w, h, |f, a| signal_history(f, a, &app, None));
+            let (lo, _) = ink_span(&rows, 1, history_band_rows(&rows)).expect("trace ink");
+            assert_eq!(
+                lo,
+                1 + SIGNAL_LABEL_W,
+                "the trace fills the window from its left edge at {w}x{h}"
             );
         }
     }
@@ -7259,27 +9047,387 @@ mod tests {
     fn a_short_signal_history_stays_on_the_right() {
         let (w, h) = (220u16, 50u16);
         let mut app = fixture_app();
-        app.history_rsrp.clear();
-        for i in 0..30 {
-            app.history_rsrp
-                .push_back(if i % 2 == 0 { -140.0 } else { -44.0 });
+        let step = app.radio_cadence_ms();
+        let reads: Vec<f64> = (0..30)
+            .map(|i| if i % 2 == 0 { -140.0 } else { -44.0 })
+            .collect();
+        app.radio_rsrp_series(step, &reads);
+        let rows = panel_rows(w, h, |f, a| signal_history(f, a, &app, None));
+        let (lo, hi) = ink_span(&rows, 1, history_band_rows(&rows)).expect("trace ink");
+        let cols = w as usize - 2 - SIGNAL_LABEL_W - SIGNAL_FIGURES_W;
+        let left = 1 + SIGNAL_LABEL_W;
+        let age = 29 * step;
+        let window = SIGNAL_WINDOW_SECS * 1000;
+        let expect = left + (cols as u64 * (window - age) / window) as usize;
+        assert!(
+            lo.abs_diff(expect) <= 1,
+            "{age} ms of a {window} ms window starts at its true age: {lo}, not {expect}"
+        );
+        assert_eq!(hi, left + cols - 1, "the newest read sits at now");
+    }
+
+    /// A history whose reads stop for a minute inside the window, then
+    /// resume: the window ends at the newest read.
+    fn silent_minute_app() -> App {
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        let base = 1_000_000_000u64;
+        let mut at = base;
+        for i in 0..(SIGNAL_WINDOW_SECS * 1000 / step) {
+            // Reads from 120 s to 180 s into the window never arrived.
+            let t = i * step;
+            if (120_000..180_000).contains(&t) {
+                continue;
+            }
+            at = base + t;
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: at,
+                rsrp_dbm: Some(-90.0),
+                sinr_db: Some(10.0),
+                ..Default::default()
+            });
+        }
+        assert!(at > base);
+        app
+    }
+
+    #[test]
+    fn the_signal_history_marks_a_missed_read_silence() {
+        let app = silent_minute_app();
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let cover_at = history_band_rows(&rows);
+        let cover: Vec<char> = rows[cover_at]
+            .chars()
+            .skip(1 + SIGNAL_LABEL_W)
+            .take(120 - 2 - SIGNAL_LABEL_W - SIGNAL_FIGURES_W)
+            .collect();
+        let silent: Vec<usize> = (0..cover.len()).filter(|c| cover[*c] == '×').collect();
+        // The silence runs from the last read before the minute to the first
+        // after it, and its two edge columns are only partly silent.
+        let step = app.radio_cadence_ms() as f64;
+        let col_ms = SIGNAL_WINDOW_SECS as f64 * 1000.0 / cover.len() as f64;
+        let expect = (60_000.0 + step) / col_ms - 1.0;
+        assert!(
+            (silent.len() as f64 - expect).abs() <= 1.5,
+            "{expect:.1} silent columns, drew {}: {}",
+            silent.len(),
+            rows[cover_at]
+        );
+        assert!(
+            cover.contains(&'▄'),
+            "the edges are partly silent: {}",
+            rows[cover_at]
+        );
+        assert!(
+            cover.contains(&'▀'),
+            "the rest is covered: {}",
+            rows[cover_at]
+        );
+        // No band holds a value across the silence: every band row is blank
+        // in the wholly silent columns.
+        for row in &rows[1..cover_at] {
+            let plot: Vec<char> = row.chars().skip(1 + SIGNAL_LABEL_W).collect();
+            for c in &silent {
+                assert!(
+                    plot.get(*c).is_none_or(|g| *g == ' ' || *g == '×'),
+                    "a value held through the silence at column {c}: {row}"
+                );
+            }
+        }
+    }
+
+    /// A radio clock younger than the window: the axis names only the
+    /// minutes the clock has lived, and every one of them in order.
+    #[test]
+    fn a_clock_younger_than_the_window_draws_its_axis() {
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        for i in 0..(150_000 / step) {
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: i * step,
+                rsrp_dbm: Some(-90.0),
+                ..Default::default()
+            });
+        }
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let axis = rows
+            .iter()
+            .rev()
+            .find(|r| r.contains("now"))
+            .unwrap_or_else(|| panic!("no axis labels:\n{}", rows.join("\n")));
+        assert!(axis.contains("-2 m") && axis.contains("-1 m"), "{axis}");
+        assert!(!axis.contains("-3 m"), "no minute before the clock: {axis}");
+        let at = |l: &str| axis.find(l).expect(l);
+        assert!(at("-2 m") < at("-1 m") && at("-1 m") < at("now"), "{axis}");
+    }
+
+    #[test]
+    fn the_ascii_signal_history_draws_single_width_glyphs() {
+        let mut app = silent_minute_app();
+        app.graph = GraphStyle::Ascii;
+        assert!(
+            !app.radio_events().is_empty(),
+            "the silence is an event, so the marker row is drawn"
+        );
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let bands = history_band_rows(&rows);
+        let plot: String = rows[1..=bands]
+            .iter()
+            .map(|l| l.chars().skip(1 + SIGNAL_LABEL_W).collect::<String>())
+            .collect();
+        assert!(plot.contains('#'), "the bands are inked: {plot}");
+        assert!(
+            plot.chars().all(|c| c.is_ascii() || c == '│'),
+            "only single-width glyphs: {plot}"
+        );
+    }
+
+    #[test]
+    fn the_signal_tab_keeps_design_a_at_every_size() {
+        let mut app = fixture_app();
+        app.tab = Tab::Signal;
+        app.demo_history(480);
+        for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let screen = crate::ui::render_to_string(&app, w, h);
+            let row = |needle: &str| screen.lines().position(|l| l.contains(needle));
+            let cards = row("SINR · now").expect("the readings lead");
+            let history = row("RF HISTORY").expect("the history follows");
+            let coverage = row("│ covered").expect("the coverage row");
+            let context = row("RF CONTEXT").expect("the context closes");
+            assert!(
+                cards < history && history < coverage && coverage < context,
+                "readings, history, coverage, context at {w}x{h}\n{screen}"
+            );
+            assert_eq!(
+                row("RADIO EVENTS"),
+                Some(context),
+                "events beside the context"
+            );
+            for card in ["RSRP · now", "RSRQ · now", "RSSI · now"] {
+                assert_eq!(row(card), Some(cards), "{card} at {w}x{h}");
+            }
+            // The integrity panel and the fourth band are the first to go.
+            let wide = w >= 100;
+            assert_eq!(
+                row("DATA INTEGRITY").is_some(),
+                w >= 120,
+                "integrity at {w}x{h}"
+            );
+            assert_eq!(
+                screen
+                    .lines()
+                    .any(|l| l.contains("RSSI") && l.contains('┤')),
+                wide,
+                "RSSI band at {w}x{h}\n{screen}"
+            );
+        }
+    }
+
+    /// Two runs of reads with 30 s of silence between them draw 30 s of
+    /// nothing: the trace keeps the time the reads were taken, not their order.
+    #[test]
+    fn the_signal_tab_reads_timestamped_history() {
+        let (w, h) = (220u16, 50u16);
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        let run = 20usize;
+        // The first run, then 30 s with no read, then the second run.
+        let gap_ms = 30_000u64;
+        let mut reads: Vec<(u64, f64)> = Vec::new();
+        for i in 0..run as u64 {
+            reads.push((i * step, -44.0));
+        }
+        let resume = (run as u64 - 1) * step + gap_ms;
+        for i in 0..run as u64 {
+            reads.push((resume + i * step, -44.0));
+        }
+        let end = reads.last().unwrap().0;
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        for (at, v) in &reads {
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: 1_000_000_000 - end + at,
+                rsrp_dbm: Some(*v as f32),
+                ..Default::default()
+            });
         }
         let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
-        let inner_h = h as usize - 2;
-        let traces = ((inner_h - 3) / 3).min(4);
-        let (lo, hi) = ink_span(&rows, 2, traces + 1).expect("trace ink");
+        // The top trace row of RSRP is inked only where a -44 dBm read lands.
+        let top = &rows[2];
+        let inner: Vec<char> = top.chars().skip(1).take(w as usize - 2).collect();
+        let inked: Vec<bool> = inner.iter().map(|c| *c != ' ').collect();
+        let first = inked.iter().position(|b| *b).expect("ink");
+        let blank_run = inked[first..]
+            .split(|b| *b)
+            .map(<[bool]>::len)
+            .max()
+            .unwrap_or(0);
+        // A column is the window over the inner width; the silence is 30 s minus
+        // the one cadence the read after it stands for.
+        let col_ms = crate::app::WINDOW_SECS as f64 * 1000.0 / inner.len() as f64;
+        let expect = (gap_ms - step) as f64 / col_ms;
         assert!(
-            lo >= w as usize / 2,
-            "60s of a 240s window starts on the right half: ink starts at {lo}"
+            (blank_run as f64 - expect).abs() <= 1.5,
+            "a 30 s silence is {expect:.1} blank columns, drew {blank_run}: {top}"
+        );
+        // The silence is not a reading at the floor of the domain: the
+        // trace's baseline row is as blank there as its top row.
+        let traces = ((h as usize - 2 - 3) / 3).min(4);
+        let base = &rows[1 + traces];
+        let base_cells: Vec<char> = base.chars().skip(1).take(w as usize - 2).collect();
+        let hole = first + inked[first..].iter().position(|b| !*b).expect("a hole");
+        assert!(
+            base_cells[hole..hole + blank_run.saturating_sub(1)]
+                .iter()
+                .all(|c| *c == ' '),
+            "the baseline under the silence draws nothing: {base}"
         );
         assert!(
-            lo <= w as usize * 4 / 5,
-            "the record keeps its true age instead of hugging the right edge: ink starts at {lo}"
+            base_cells[..first.saturating_sub(1)]
+                .iter()
+                .all(|c| *c == ' '),
+            "nor does the baseline before the first read: {base}"
         );
-        assert!(hi >= w as usize - 3, "the newest sample sits at now: {hi}");
+        // And the same reads without the silence draw no hole at all.
+        app.radio_rsrp_series(step, &[-44.0; 40]);
+        let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
+        let top = &rows[2];
+        let inner: Vec<char> = top.chars().skip(1).take(w as usize - 2).collect();
+        let first = inner.iter().position(|c| *c != ' ').expect("ink");
+        assert!(
+            inner[first..].iter().all(|c| *c != ' '),
+            "an unbroken run draws unbroken: {top}"
+        );
     }
 
     // ------------------------------------------------------------- align tab
+
+    /// Every radio tab at every approved size fills the frame exactly, opens
+    /// no box it does not close on the same row and below it, and keeps its
+    /// lead and its last word: a zone that does not fit is dropped whole,
+    /// never cut through its border.
+    #[test]
+    fn the_radio_tabs_fit_the_five_approved_sizes() {
+        let tabs = [
+            (
+                Tab::Align,
+                "SINR",
+                "IMPROVING|DEGRADING|HOLD HERE|NOT COMPARABLE",
+            ),
+            (Tab::Signal, "SINR · now", "RF CONTEXT"),
+            (Tab::Bands, "BAND MATRIX", "[a] apply"),
+        ];
+        for (tab, lead, last) in tabs {
+            let mut app = fixture_app();
+            app.tab = tab;
+            app.demo_history(480);
+            for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+                let screen = crate::ui::render_to_string(&app, w, h);
+                let rows: Vec<Vec<char>> = screen.lines().map(|l| l.chars().collect()).collect();
+                let at = format!("{tab:?} at {w}x{h}\n{screen}");
+                assert_eq!(rows.len(), h as usize, "{at}");
+                for row in &rows {
+                    assert_eq!(row.len(), w as usize, "{at}");
+                }
+                for (y, row) in rows.iter().enumerate() {
+                    for (x, &c) in row.iter().enumerate() {
+                        let (right, bottom) = match c {
+                            '┌' => ('┐', '└'),
+                            '┏' => ('┓', '┗'),
+                            _ => continue,
+                        };
+                        assert!(
+                            row[x + 1..].contains(&right),
+                            "a box opened at {x},{y} never closes on its row: {at}"
+                        );
+                        assert!(
+                            rows[y + 1..].iter().any(|r| r[x] == bottom),
+                            "a box opened at {x},{y} has no bottom: {at}"
+                        );
+                    }
+                }
+                assert!(screen.contains(lead), "the lead is kept: {at}");
+                assert!(
+                    last.split('|').any(|word| screen.contains(word)),
+                    "the last word is kept: {at}"
+                );
+            }
+        }
+    }
+
+    /// A recording a v0.12 build wrote replays through the radio tabs the way
+    /// `replay` feeds them: each frame sets the replay clock, then hands over
+    /// its snapshot, at the pace the recording was sampled at. The file is
+    /// `fixtures/legacy-recording-v0.12.jsonl`:
+    /// reads every 5 s, twenty seconds with no read, the serving band moving
+    /// from B1 to B3, and one network appendix in a format this build cannot
+    /// read, which costs that appendix and not the frame.
+    #[test]
+    fn a_legacy_recording_draws_every_radio_tab() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/legacy-recording-v0.12.jsonl");
+        let frames = crate::record::load(&path).expect("the legacy recording");
+        assert_eq!(frames.len(), 56, "every frame loads");
+        assert!(frames.iter().all(|f| f.network.is_none()));
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        app.refresh_ms = crate::record::cadence_ms(&frames).expect("a pace");
+        for frame in &frames {
+            app.net.replay_frame(frame.at, frame.network.as_ref());
+            app.on_snapshot(frame.snapshot.clone(), 0);
+        }
+        assert_eq!(
+            app.net.radio.len(),
+            frames.len(),
+            "one radio read per frame"
+        );
+        let screen = |app: &mut App, tab: Tab| {
+            app.tab = tab;
+            crate::ui::render_to_string(app, 120, 40)
+        };
+        let align = screen(&mut app, Tab::Align);
+        for want in [
+            "every 5.0 s",
+            "gaps        none in the last 30 s",
+            "peak cleared at the cell change · from pci 481",
+        ] {
+            assert!(align.contains(want), "Align lacks {want:?}:\n{align}");
+        }
+        let signal = screen(&mut app, Tab::Signal);
+        for want in [
+            "56 of 60 reads",
+            "gaps     1 · longest 25 s",
+            "cadence  every 5.0 s",
+            "band B1 → B3",
+            "gap 25 s without a read",
+        ] {
+            assert!(signal.contains(want), "Signal lacks {want:?}:\n{signal}");
+        }
+        assert_eq!(
+            signal.matches("without a read").count(),
+            1,
+            "the reads at the recording's own pace are not gaps:\n{signal}"
+        );
+        let bands = screen(&mut app, Tab::Bands);
+        for band in ["│ B1 ", "│ B3 "] {
+            assert!(
+                bands
+                    .lines()
+                    .any(|l| l.starts_with(band) && l.contains('█')),
+                "Bands shows no served time for {band:?}:\n{bands}"
+            );
+        }
+        assert!(bands.contains("PCC"), "{bands}");
+    }
 
     /// The tab over a synthetic session: `demo_history` fills the ring the tab
     /// reads, and its newest read is the right edge of the strip.
@@ -7308,10 +9456,482 @@ mod tests {
     /// modem answered nothing in between.
     const GAP: &str = include_str!("../../fixtures/align-gap.csv");
 
+    /// The tab drawn into a panel whose inner area is `inner_w` by `inner_h`,
+    /// one entry per row with the panel's own side borders taken off, so a
+    /// test reads the text a zone prints rather than the frame around it.
+    fn align_rows_of(app: &App, inner_w: usize, inner_h: usize) -> Vec<(AlignRow, String)> {
+        let w = inner_w as u16 + 2;
+        let h = inner_h as u16 + 2;
+        panel_rows(w, h, |f, a| align_body(f, a, app))
+            .into_iter()
+            .map(|row| {
+                let t = row.trim();
+                let t = t.strip_prefix(['│', '┃']).unwrap_or(t);
+                let t = t.strip_suffix(['│', '┃']).unwrap_or(t);
+                (AlignRow::Fact, t.trim_end().to_string())
+            })
+            .collect()
+    }
+
+    /// The rows the tab draws for one sweep phase, as `align_rows_of` reads
+    /// them.
+    fn sweep_face(inner_w: usize, inner_h: usize, rows: usize) -> Vec<(AlignRow, String)> {
+        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        all.truncate(rows);
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.set_align_samples(all);
+        align_rows_of(&app, inner_w, inner_h)
+    }
+
+    /// The reads row alone for one sweep phase at an inner width, with no
+    /// time grid: the width rule of `reads_row` without a frame around it.
+    fn sweep_reads(inner_w: usize, rows: usize) -> Vec<String> {
+        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        all.truncate(rows);
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.set_align_samples(all);
+        super::reads_row(&app, inner_w, None)
+    }
+
     /// The same frame as sweep_screen, one entry per terminal row, for tests
     /// that read a row rather than search the whole frame.
     fn sweep_lines(w: u16, h: u16, rows: usize) -> Vec<String> {
         sweep_screen(w, h, rows).lines().map(String::from).collect()
+    }
+
+    /// Every row of a frame that opens a box: the corners a zone starts on.
+    fn zone_tops(rows: &[String]) -> Vec<&String> {
+        rows.iter().filter(|r| r.starts_with(['┌', '┏'])).collect()
+    }
+
+    /// Whether a row is part of a box: its first cell is a border.
+    fn boxed(row: &str) -> bool {
+        row.starts_with(['│', '┃', '┌', '┏', '└', '┗'])
+    }
+
+    #[test]
+    fn every_align_zone_has_a_title() {
+        let rows = align_screen(200, 52, 480);
+        let tops = zone_tops(&rows);
+        for title in [
+            "ALIGN VERDICT",
+            "MEASUREMENT EVIDENCE",
+            "SINR · now",
+            "RSRP · now",
+            "RSRQ · now",
+            "SINR HISTORY",
+            "SIGNAL STABILITY",
+            "SERVING CELL",
+            "CELLS SEEN",
+        ] {
+            assert!(
+                tops.iter().any(|r| r.contains(title)),
+                "no zone titled {title}: {}",
+                rows.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn the_align_face_keeps_the_verdict_rows_and_adds_the_delta() {
+        let rows = align_screen(120, 37, 480);
+        let text = rows.join("\n");
+        for word in [
+            "IMPROVING",
+            "previous → current",
+            "hold ±3.6 dB",
+            "peak this session",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        // The SINR card carries the move between the two windows; the RSRP and
+        // RSRQ cards carry a median, because no window of theirs is compared.
+        let cards = rows
+            .iter()
+            .position(|r| r.contains("SINR · now"))
+            .expect("the cards");
+        let card_rows = rows[cards..cards + 3].join("\n");
+        assert!(card_rows.contains("Δ +"), "{card_rows}");
+        assert!(card_rows.contains("median"), "{card_rows}");
+    }
+
+    #[test]
+    fn the_align_face_degrades_in_a_fixed_order() {
+        // CELLS SEEN goes first, then the stability row, then the cards; the
+        // verdict and the strip are never dropped.
+        let mut seen = Vec::new();
+        for avail in super::ALIGN_MIN_H..=60 {
+            let h = super::radio_zones(&super::ALIGN_ZONES, avail);
+            let kept: Vec<bool> = h.iter().map(|z| *z > 0).collect();
+            assert!(kept[0] && kept[2], "{avail}: {h:?}");
+            assert!(
+                !kept[4] || kept[3],
+                "{avail}: cells kept without stability {h:?}"
+            );
+            assert!(
+                !kept[3] || kept[1],
+                "{avail}: stability kept without cards {h:?}"
+            );
+            assert_eq!(h.iter().sum::<u16>(), avail, "{avail}: {h:?}");
+            for (z, rows) in h.iter().enumerate() {
+                assert!(
+                    *rows == 0 || *rows >= super::ALIGN_ZONES[z].min || z == 0 || z == 2,
+                    "{avail}: zone {z} clipped below its minimum {h:?}"
+                );
+            }
+            seen.push(kept);
+        }
+        // A taller body never drops a zone a shorter one kept.
+        for pair in seen.windows(2) {
+            for z in 0..5 {
+                assert!(!pair[0][z] || pair[1][z], "{seen:?}");
+            }
+        }
+        let short = align_screen(80, 21, 480).join("\n");
+        assert!(!short.contains("CELLS SEEN"), "{short}");
+        assert!(short.contains("SIGNAL STABILITY"), "{short}");
+        let mid = align_screen(100, 27, 480).join("\n");
+        assert!(mid.contains("CELLS SEEN"), "{mid}");
+    }
+
+    #[test]
+    fn the_align_body_splits_into_two_columns() {
+        for (w, h) in [(120, 37), (160, 42), (200, 52)] {
+            let rows = align_screen(w, h, 480);
+            let row_of = |title: &str| {
+                rows.iter()
+                    .find(|r| r.contains(title))
+                    .unwrap_or_else(|| panic!("{title} at {w}x{h}: {}", rows.join("\n")))
+            };
+            assert!(
+                row_of("ALIGN VERDICT").contains("MEASUREMENT EVIDENCE"),
+                "{w}x{h}"
+            );
+            assert!(
+                row_of("SIGNAL STABILITY").contains("SERVING CELL"),
+                "{w}x{h}"
+            );
+            let cards = row_of("SINR · now");
+            assert!(
+                cards.contains("RSRP · now") && cards.contains("RSRQ · now"),
+                "{cards}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_align_tab_matches_the_reference_rows() {
+        // The body heights of the reference frames at 100x30 and 120x40.
+        assert_eq!(
+            super::radio_zones(&super::ALIGN_ZONES, 27),
+            vec![7, 3, 8, 4, 5]
+        );
+        assert_eq!(
+            super::radio_zones(&super::ALIGN_ZONES, 37),
+            vec![7, 4, 11, 7, 8]
+        );
+        let rows = align_screen(120, 37, 480);
+        assert!(rows[0].starts_with('┏'), "{}", rows[0]);
+        assert!(rows[0].contains("ALIGN VERDICT"), "{}", rows[0]);
+        let tops: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.starts_with(['┌', '┏']))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(tops, vec![0, 7, 11, 22, 29], "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn the_zone_gap_tier_starts_where_it_costs_no_zone() {
+        // Design A spends no row on a gap: the zones tile the body, and the
+        // last one closes on its bottom row at every height.
+        for h in [super::ALIGN_MIN_H, 21, 27, 37, 42, 52] {
+            let rows = align_screen(120, h, 480);
+            assert_eq!(rows.len(), usize::from(h));
+            let last = rows.last().expect("a bottom row");
+            assert!(last.starts_with(['└', '┗']), "{h}: {}", rows.join("\n"));
+            assert!(rows.iter().all(|r| boxed(r)), "{h}: {}", rows.join("\n"));
+        }
+    }
+
+    #[test]
+    fn a_tall_align_face_separates_its_zones() {
+        let rows = align_screen(200, 52, 480);
+        assert_eq!(zone_tops(&rows).len(), 5, "{}", rows.join("\n"));
+        // Each zone closes before the next opens, so no zone shares a border.
+        for (i, r) in rows.iter().enumerate().skip(1) {
+            if r.starts_with(['┌', '┏']) {
+                assert!(rows[i - 1].starts_with(['└', '┗']), "{}", rows[i - 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn surplus_height_grows_the_strip() {
+        let want: u16 = super::ALIGN_ZONES.iter().map(|z| z.want).sum();
+        for avail in want..=80 {
+            let h = super::radio_zones(&super::ALIGN_ZONES, avail);
+            for (z, rows) in h.iter().enumerate() {
+                if z == 2 {
+                    assert_eq!(*rows, avail - (want - super::ALIGN_ZONES[2].want), "{h:?}");
+                } else {
+                    assert_eq!(*rows, super::ALIGN_ZONES[z].want, "{avail}: {h:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cell_ledger_lists_first_seen_reads_and_best() {
+        let now = 1_700_100_000;
+        let app = ledger_app(vec![fixture_cell("B1", 100, Some(100), 14, now - 30)]);
+        let sig = app.snap.as_ref().expect("the fixture").signal.clone();
+        let wide =
+            super::ledger_table_rows(&app, &sig, Some(100), now, 10, super::ALIGN_LEDGER_WIDE_W);
+        for column in ["best sinr", "last seen", "first seen", "reads"] {
+            assert!(wide[0].contains(column), "{column}: {}", wide[0]);
+        }
+        assert!(wide[1].contains("14"), "best sinr: {}", wide[1]);
+        assert!(wide[1].trim_end().ends_with("12"), "reads: {}", wide[1]);
+        let narrow = super::ledger_table_rows(
+            &app,
+            &sig,
+            Some(100),
+            now,
+            10,
+            super::ALIGN_LEDGER_WIDE_W - 1,
+        );
+        assert!(!narrow[0].contains("first seen"), "{}", narrow[0]);
+        assert!(narrow[0].contains("best sinr"), "{}", narrow[0]);
+    }
+
+    #[test]
+    fn the_two_columns_end_on_the_frame_bottom() {
+        // A row of side by side boxes closes every box on the same row.
+        let rows = align_screen(120, 37, 480);
+        let shared: Vec<&String> = rows
+            .iter()
+            .filter(|r| r.contains("┘ └") || r.contains("┛ └"))
+            .collect();
+        assert_eq!(
+            shared.len(),
+            3,
+            "verdict, cards and stability rows: {}",
+            rows.join("\n")
+        );
+        assert!(rows.last().expect("bottom").starts_with('└'));
+    }
+
+    #[test]
+    fn a_tall_panel_boxes_each_zone() {
+        let rows = align_screen(120, 52, 480);
+        assert!(rows.iter().all(|r| boxed(r)), "{}", rows.join("\n"));
+        assert!(rows.iter().all(|r| r.chars().count() == 120));
+        for r in &rows {
+            let last = r.chars().last().expect("a cell");
+            assert!(['│', '┃', '┐', '┓', '┘', '┛'].contains(&last), "{r}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_tall_panel_keeps_each_zone_boxed() {
+        let rows = align_screen(super::ALIGN_MIN_W, 40, 480);
+        assert!(rows.iter().all(|r| boxed(r)), "{}", rows.join("\n"));
+        let text = rows.join("\n");
+        assert!(text.contains("MEASUREMENT EVIDENCE"), "{text}");
+        assert!(text.contains("SINR HISTORY"), "{text}");
+    }
+
+    #[test]
+    fn the_split_body_draws_its_divider() {
+        // The verdict is the one thick box; a space column divides it from
+        // the evidence beside it.
+        let rows = align_screen(120, 37, 480);
+        let text = rows.join("\n");
+        assert_eq!(text.matches('┏').count(), 1, "{text}");
+        assert!(rows[0].contains("┓ ┌"), "{}", rows[0]);
+        assert!(rows[6].contains("┛ └"), "{}", rows[6]);
+    }
+
+    #[test]
+    fn the_cell_name_sits_on_the_first_box() {
+        // The evidence beside the verdict names the cell its windows came
+        // from, so the verdict is never read apart from its cell.
+        let rows = align_screen(120, 37, 480);
+        let first = rows[..7].join("\n");
+        assert!(
+            first.contains("same cell") && first.contains("481"),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn the_empty_ledger_keeps_its_reason_in_a_boxed_column() {
+        let rows = align_screen(120, 37, 480);
+        let row = rows
+            .iter()
+            .find(|r| r.contains("no cell on file yet"))
+            .unwrap_or_else(|| panic!("{}", rows.join("\n")));
+        assert!(row.starts_with('│') && row.ends_with('│'), "{row}");
+    }
+
+    #[test]
+    fn the_decision_panels_draw_a_thick_border() {
+        let app = fixture_app();
+        let rows = panel_rows(30, 4, |f, a| {
+            f.render_widget(super::decision_panel("VERDICT".into(), &app.theme), a)
+        });
+        assert!(
+            rows[0].starts_with('┏') && rows[0].ends_with('┓'),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with('┃') && rows[1].ends_with('┃'),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[3].starts_with('┗') && rows[3].ends_with('┛'),
+            "{}",
+            rows[3]
+        );
+        // The thick box is the verdict's alone on the Align tab.
+        let align = align_screen(120, 37, 480);
+        let thick = align
+            .iter()
+            .find(|r| r.starts_with('┏'))
+            .expect("a thick box");
+        assert!(thick.contains("ALIGN VERDICT"), "{thick}");
+    }
+
+    /// The overlay carries what each radio tab leaves out, and the shared
+    /// sections in one order: statistics, events, quality counts, sources.
+    #[test]
+    fn the_radio_details_carry_what_each_tab_leaves_out() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        let own = [
+            (Tab::Align, vec!["CELLS SEEN"]),
+            (Tab::Signal, vec![]),
+            (
+                Tab::Bands,
+                vec!["PRESETS", "MASK", "WRITE LOG", "RSRP · newest reads"],
+            ),
+        ];
+        for (tab, heads) in own {
+            app.tab = tab;
+            let d = super::radio_details(&app, 116);
+            let names: Vec<&str> = d.sections.iter().map(|(h, _)| h.as_str()).collect();
+            for (i, head) in heads.iter().enumerate() {
+                assert!(names[i].starts_with(head), "{tab:?}: {names:?}");
+            }
+            let shared: Vec<&str> = names[heads.len()..]
+                .iter()
+                .map(|h| h.split(" · ").next().unwrap_or(h))
+                .collect();
+            assert_eq!(
+                shared,
+                [
+                    "RADIO STATISTICS",
+                    "RADIO EVENTS",
+                    crate::radio::SAMPLES_BY_QUALITY,
+                    "FIELD SOURCES"
+                ],
+                "{tab:?}"
+            );
+            assert!(d.title.contains("read only"), "{}", d.title);
+        }
+        app.tab = Tab::Signal;
+        app.radio_details = true;
+        let text = crate::ui::render_to_string(&app, 120, 40);
+        assert!(
+            text.contains("RADIO DETAILS · SIGNAL · read only"),
+            "{text}"
+        );
+        assert!(
+            text.contains("SPEED"),
+            "Signal carries the SPEED panel:\n{text}"
+        );
+        assert!(text.contains("d or Esc closes"), "{text}");
+        // The overlay leaves the header and the status bar in view.
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(!rows[0].contains("RADIO DETAILS"));
+        assert!(rows[1].contains("RADIO DETAILS"));
+        app.tab = Tab::Align;
+        let small = crate::ui::render_to_string(&app, 80, 24);
+        assert!(
+            small.contains("CELLS SEEN"),
+            "the cells 80x24 drops are here:\n{small}"
+        );
+    }
+
+    /// The overlay holds the keys at any size the app draws, so it is never
+    /// invisible: a screen too small for the panel names the way out, and a
+    /// narrow one wraps its rows instead of cutting their ends.
+    #[test]
+    fn the_radio_details_wrap_and_never_vanish() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        app.radio_details = true;
+        for tab in [Tab::Align, Tab::Signal, Tab::Bands] {
+            app.tab = tab;
+            for (w, h) in [(24u16, 24u16), (28, 24), (80, 7)] {
+                let text = crate::ui::render_to_string(&app, w, h);
+                assert!(
+                    text.contains("closes"),
+                    "{tab:?} at {w}x{h} says how to close:\n{text}"
+                );
+            }
+        }
+        app.tab = Tab::Bands;
+        app.radio_details_off = u16::MAX;
+        let text = crate::ui::render_to_string(&app, 40, 40);
+        assert!(
+            text.contains("/api/net/net-mode-list"),
+            "the last source is whole at 40 columns:\n{text}"
+        );
+        assert!(
+            text.contains("nothing here writes") || text.contains("read only"),
+            "the footer keeps its point:\n{text}"
+        );
+        let text = crate::ui::render_to_string(&app, 30, 40);
+        assert!(text.contains("d/Esc closes"), "{text}");
+    }
+
+    #[test]
+    fn the_align_tab_keeps_design_a_at_every_size() {
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.demo_history(480);
+        for (w, h) in [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let text = crate::ui::render_to_string(&app, w, h);
+            let rows: Vec<&str> = text.lines().collect();
+            for title in [
+                "ALIGN VERDICT",
+                "MEASUREMENT EVIDENCE",
+                "SINR HISTORY",
+                "SIGNAL STABILITY",
+            ] {
+                assert!(text.contains(title), "{title} at {w}x{h}:\n{text}");
+            }
+            assert_eq!(text.contains("CELLS SEEN"), w > 80, "{w}x{h}:\n{text}");
+            assert!(
+                rows.iter().all(|r| r.chars().count() <= usize::from(w)),
+                "{w}x{h}"
+            );
+            // Design A at every width: the strip spans the body, no panel
+            // stands beside it.
+            let strip = rows
+                .iter()
+                .find(|r| r.contains("SINR HISTORY"))
+                .expect("the strip title");
+            assert!(strip.starts_with('┌') && strip.ends_with('┐'), "{strip}");
+            assert_eq!(strip.matches('┌').count(), 1, "{strip}");
+        }
     }
 
     #[test]
@@ -7350,7 +9970,9 @@ mod tests {
             "the peak row keeps no cell of its own: {peak_row}"
         );
 
-        let changed = sweep_screen(100, 30, 55);
+        // Two rows into the new cell's comparison window: before that the
+        // window it is compared against holds a single read.
+        let changed = sweep_screen(100, 30, 56);
         assert!(changed.contains("peak this session 2.0 dB"), "{changed}");
         assert!(changed.contains("pci 200"), "{changed}");
         assert!(
@@ -7358,18 +9980,18 @@ mod tests {
             "{changed}"
         );
         assert!(!changed.contains("peak this session 12.0 dB"), "{changed}");
-        // The note takes the left column like every other body row, so it reads
-        // under the state rather than against the border.
+        // The note is indented under the state word, so it reads as a remark
+        // on the verdict rather than as a verdict row of its own.
         let note = changed
             .lines()
             .find(|l| l.contains("peak cleared at the cell change"))
             .expect("the cleared note");
         let indent = note
-            .trim_start_matches('│')
+            .trim_start_matches(['│', '┃'])
             .chars()
             .take_while(|c| *c == ' ')
             .count();
-        assert!(indent >= 8, "the note sits in the left column: {note}");
+        assert!(indent >= 4, "the note sits under the state word: {note}");
     }
 
     #[test]
@@ -7405,32 +10027,34 @@ mod tests {
 
     #[test]
     fn the_context_rows_survive_a_narrow_panel() {
+        // The readings sit in their own cards at every width, so a narrow
+        // panel never trades one of them for another.
+        for (w, h) in [(120, 34), (80, 24), (60, 16)] {
+            let screen = sweep_screen(w, h, 35);
+            for value in ["8.0 dB", "-95 dBm", "-6 dB"] {
+                assert!(screen.contains(value), "{w}x{h} lost {value}: {screen}");
+            }
+            let row = screen
+                .lines()
+                .find(|l| l.contains("-95 dBm"))
+                .expect("the card row");
+            let (rsrp, rest) = row.split_once("-95 dBm").expect("the RSRP card");
+            assert!(
+                rsrp.contains('│') && rest.contains("│ │"),
+                "{w}x{h}: RSRP sits in a card of its own: {row}"
+            );
+            assert!(screen.contains("HOLD HERE"), "{w}x{h}: {screen}");
+            assert!(screen.contains("┤ now"), "{w}x{h}: {screen}");
+        }
+        // Wide enough, the serving cell panel names the readings with their
+        // meaning on one row and keeps CQI on the cell row.
         let wide = sweep_screen(120, 34, 35);
-        assert!(wide.contains("RSRP"), "{wide}");
-        assert!(wide.contains("RSRQ"), "{wide}");
-        // Wide enough, so the three groups share one row.
         let shared = wide
             .lines()
-            .find(|l| l.contains("RSRP"))
+            .find(|l| l.contains("RSRP -95 dBm"))
             .expect("the context row");
-        assert!(shared.contains("RSRQ"), "{shared}");
-        assert!(shared.contains("CQI"), "{shared}");
-
-        // Narrow, so the readings take a row each rather than being dropped:
-        // the reader aiming an antenna needs them at every width.
-        for (w, h) in [(80, 24), (60, 16)] {
-            let narrow = sweep_screen(w, h, 35);
-            assert!(narrow.contains("RSRP"), "{w}x{h}: {narrow}");
-            assert!(narrow.contains("RSRQ"), "{w}x{h}: {narrow}");
-            assert!(narrow.contains("CQI"), "{w}x{h}: {narrow}");
-            let row = narrow
-                .lines()
-                .find(|l| l.contains("RSRP"))
-                .expect("the RSRP row");
-            assert!(!row.contains("RSRQ"), "{w}x{h} shares a row: {row}");
-            assert!(narrow.contains("HOLD HERE"), "{w}x{h}: {narrow}");
-            assert!(narrow.contains("┤ now"), "{w}x{h}: {narrow}");
-        }
+        assert!(shared.contains("RSRQ -6 dB"), "{shared}");
+        assert!(wide.contains("CQI 11"), "{wide}");
     }
 
     fn braille_ink(line: &str) -> bool {
@@ -7446,7 +10070,7 @@ mod tests {
     fn strip_block(rows: &[String]) -> Vec<String> {
         let title = rows
             .iter()
-            .position(|r| r.contains("LAST 30 s"))
+            .position(|r| r.contains("SINR HISTORY"))
             .expect("the strip title");
         let prefix = super::ALIGN_STRIP_LABEL_W;
         let mut block: Vec<String> = Vec::new();
@@ -7523,24 +10147,24 @@ mod tests {
     fn the_align_tab_leads_with_its_average_and_names_its_facts() {
         let rows = sweep_lines(120, 34, 35);
         let screen = rows.join("\n");
-        assert!(screen.contains("over 15 s"), "{screen}");
+        assert!(screen.contains("previous → current"), "{screen}");
         assert!(screen.contains("reads"), "{screen}");
-        assert!(screen.contains("hold band ±3.6 dB"), "{screen}");
+        assert!(screen.contains("hold ±3.6 dB"), "{screen}");
         assert!(screen.contains("peak this session"), "{screen}");
         assert!(screen.contains("RSRP"), "{screen}");
         assert!(screen.contains("RSRQ"), "{screen}");
-        assert!(!screen.contains("context"), "{screen}");
         assert!(screen.contains("earfcn"), "{screen}");
-        // The state row leads the body: the word and the number carry the unit,
-        // and the rule sits directly under them.
+        // The state row is the first row of the verdict panel: the word and
+        // the average with its unit, and the two windows directly under it.
         let at = rows
             .iter()
             .position(|r| r.contains("HOLD HERE"))
             .expect("the state row");
-        assert!(rows[at].contains("12.0 dB"), "{}", rows[at]);
+        assert!(rows[at - 1].contains("ALIGN VERDICT"), "{}", rows[at - 1]);
+        assert!(rows[at].contains("12.0 dB · SINR average"), "{}", rows[at]);
         assert!(
-            rows[at + 1].contains('─'),
-            "the rule under the state: {}",
+            rows[at + 1].contains("SINR 12.0 → 12.0 dB"),
+            "the windows under the state: {}",
             rows[at + 1]
         );
     }
@@ -7736,9 +10360,8 @@ mod tests {
 
         // A narrow panel drops the oldest values rather than cutting one in
         // half, and a panel too narrow for three drops the row.
-        let narrow = sweep_face(38, 44, 46)
-            .iter()
-            .map(|(_, t)| t.clone())
+        let narrow = sweep_reads(38, 46)
+            .into_iter()
             .find(|t| t.contains('*'))
             .expect("the reads row at 38");
         assert_eq!(
@@ -7748,7 +10371,7 @@ mod tests {
         );
         assert!(narrow.chars().count() <= 38, "{narrow}");
         assert!(
-            !sweep_face(24, 44, 46).iter().any(|(_, t)| t.contains('*')),
+            !sweep_reads(24, 46).iter().any(|t| t.contains('*')),
             "no room for three values, so no row"
         );
     }
@@ -7895,14 +10518,7 @@ mod tests {
             "{before:?}"
         );
         let app = ledger_app(vec![fixture_cell("B20", 7, Some(6300), 3, 1_700_099_000)]);
-        let view = app.align_view();
-        let sig = app
-            .snap
-            .as_ref()
-            .expect("the fixture snapshot")
-            .signal
-            .clone();
-        let face = align_face(&view, &app, &sig, 118, 44);
+        let face = align_rows_of(&app, 118, 44);
         assert!(
             face.iter().any(|(_, t)| t.contains("B20")),
             "the assigned record is what the frame draws: {face:?}"
@@ -7937,435 +10553,11 @@ mod tests {
             "nothing was left out"
         );
 
-        // The tab itself never draws past its panel.
-        let face = sweep_face(118, 39, 46);
-        assert!(face.len() <= 39, "{} rows in 39", face.len());
-    }
-
-    /// The face the builder returns for one sweep phase, with no frame and no
-    /// theme in the way: the rows it would draw inside a panel of that size.
-    fn sweep_face(inner_w: usize, inner_h: usize, rows: usize) -> Vec<(AlignRow, String)> {
-        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
-        all.truncate(rows);
-        let mut app = fixture_app();
-        app.tab = Tab::Align;
-        app.set_align_samples(all);
-        let view = app.align_view();
-        let sig = app
-            .snap
-            .as_ref()
-            .expect("the fixture snapshot")
-            .signal
-            .clone();
-        align_face(&view, &app, &sig, inner_w, inner_h)
-    }
-
-    /// Every drawn zone names itself and says what it is for, and the title of
-    /// a zone the panel dropped is dropped with it.
-    #[test]
-    fn every_align_zone_has_a_title() {
-        let titles = |face: &[(AlignRow, String)]| -> Vec<String> {
-            face.iter()
-                .filter(|(k, _)| *k == AlignRow::Title)
-                .map(|(_, t)| t.trim().to_string())
-                .collect()
-        };
-
-        let tall = sweep_face(118, 44, 46);
-        let seen = titles(&tall);
-        assert_eq!(
-            seen.len(),
-            super::ALIGN_ZONE_TITLES.len(),
-            "a tall panel draws every zone, so every title: {seen:?}"
-        );
-        for (_, text) in super::ALIGN_ZONE_TITLES {
-            assert_eq!(
-                seen.iter().filter(|t| t.starts_with(text)).count(),
-                1,
-                "`{text}` must be drawn once, saw {seen:?}"
-            );
-        }
-        // A title is a label for the rows under it, so it is never the last
-        // row of the face and never follows another title.
-        for (i, (kind, text)) in tall.iter().enumerate() {
-            if *kind == AlignRow::Title {
-                let next = tall.get(i + 1).map(|(k, _)| *k);
-                assert!(
-                    next.is_some() && next != Some(AlignRow::Title),
-                    "`{text}` names no rows: {tall:?}"
-                );
-            }
-        }
-
-        // The ledger is dropped on a fourteen row body, and its title goes
-        // with it.
-        let short = sweep_face(118, 14, 46);
-        let seen = titles(&short);
-        assert!(
-            !seen.iter().any(|t| t.starts_with("CELLS SEEN")),
-            "the dropped table kept its title: {seen:?}"
-        );
-        assert!(
-            seen.iter().any(|t| t.starts_with("VERDICT")),
-            "the verdict is drawn, so it is named: {seen:?}"
-        );
-
-        // Under the threshold the rows go to the readings: the verdict block
-        // is seven rows and none of them is a title.
-        let tight = sweep_face(118, 7, 46);
-        assert_eq!(tight.len(), 7, "{tight:?}");
-        assert!(titles(&tight).is_empty(), "{tight:?}");
-
-        // The boundary is the constant itself, found by measurement: the
-        // smallest body that names its zones is the threshold, so a budget
-        // that swallowed titles above it would be caught here.
-        let named = |h: usize| !titles(&sweep_face(118, h, 46)).is_empty();
-        let first = (1..30).find(|h| named(*h)).expect("some body is titled");
-        assert_eq!(
-            first,
-            super::ALIGN_TITLE_MIN_H,
-            "the titles start at {first} rows, not at the threshold"
-        );
-        assert!(
-            (first..30).all(named),
-            "a taller body dropped its titles again"
-        );
-    }
-
-    #[test]
-    fn the_align_face_keeps_the_verdict_rows_and_adds_the_delta() {
-        let face = sweep_face(118, 32, 46);
-        let kinds: Vec<AlignRow> = face.iter().take(8).map(|(k, _)| *k).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                AlignRow::Title,
-                AlignRow::Blank,
-                AlignRow::State,
-                AlignRow::Rule,
-                AlignRow::Fact,
-                AlignRow::Fact,
-                AlignRow::Fact,
-                AlignRow::Fact,
-            ],
-            "the verdict block is seven rows under its title: {face:?}"
-        );
-        let text: Vec<&str> = face.iter().map(|(_, t)| t.as_str()).collect();
-        assert!(
-            text[5].contains("before it") && text[5].contains("dB"),
-            "the delta row names the window before this one: {}",
-            text[5]
-        );
-        assert!(
-            text[5].contains('+') || text[5].contains('-'),
-            "the move carries its sign: {}",
-            text[5]
-        );
-        assert!(
-            text[7].contains("holding"),
-            "the hold time sits under the state: {}",
-            text[7]
-        );
-        let state = text
-            .iter()
-            .position(|t| t.contains("DEGRADING"))
-            .expect("the state row");
-        assert!(state < 7, "the state row leads the block: {face:?}");
-    }
-
-    #[test]
-    fn the_align_face_degrades_in_a_fixed_order() {
-        let kinds = |face: &[(AlignRow, String)]| -> Vec<AlignRow> {
-            let mut out: Vec<AlignRow> = Vec::new();
-            for (kind, _) in face {
-                if !out.contains(kind) {
-                    out.push(*kind);
-                }
-            }
-            out
-        };
-
-        // Seven rows is the verdict block exactly: nothing else is drawn, and
-        // no title either, because a title over the only block on the panel
-        // costs a row of the verdict it names.
-        let tight = sweep_face(118, 7, 46);
-        assert_eq!(tight.len(), 7, "{tight:?}");
-        assert!(
-            !kinds(&tight).contains(&AlignRow::Strip),
-            "the strip is dropped whole: {tight:?}"
-        );
-        assert!(
-            !kinds(&tight).contains(&AlignRow::Title),
-            "a panel this short spends no row on a title: {tight:?}"
-        );
-
-        // The eighth row goes to the strip, before any fact row.
-        let with_strip = sweep_face(118, 8, 46);
-        assert_eq!(with_strip.len(), 8, "{with_strip:?}");
-        assert_eq!(with_strip[7].0, AlignRow::Strip, "{with_strip:?}");
-        assert!(
-            !kinds(&with_strip).contains(&AlignRow::Context),
-            "the context readings wait for their own room: {with_strip:?}"
-        );
-
-        // With the room for all of them the gauge is drawn under the number it
-        // plots, then the strip with its raw reads, then the readings.
-        let full = sweep_face(118, 18, 46);
-        assert_eq!(
-            kinds(&full),
-            vec![
-                AlignRow::Title,
-                AlignRow::Blank,
-                AlignRow::State,
-                AlignRow::Rule,
-                AlignRow::Fact,
-                AlignRow::Gauge,
-                AlignRow::Strip,
-                AlignRow::Context,
-            ],
-            "{full:?}"
-        );
-        // The draw order is not the loss order: at fourteen rows the gauge is
-        // the zone that goes and the readings stay, because a reader aiming an
-        // antenna needs them at every size.
-        let short = sweep_face(118, 14, 46);
-        assert!(
-            kinds(&short).contains(&AlignRow::Context),
-            "the readings outlive the gauge: {short:?}"
-        );
-        assert!(
-            !kinds(&short).contains(&AlignRow::Gauge),
-            "the gauge is the zone that goes: {short:?}"
-        );
-        assert!(
-            full.len() <= 18,
-            "the face never outgrows the panel: {full:?}"
-        );
-    }
-
-    #[test]
-    fn the_align_body_splits_into_two_columns() {
-        // No frame around the columns: the left column's boxes start at the
-        // first cell, then one blank gap column, then the right column, so the
-        // readings and the cells on file sit beside the aim. The left column is
-        // its face plus the box's two border cells, each title sits on a box
-        // border, and the first box carries the panel's title before its own.
-        let boxed_left = super::ALIGN_COL_LEFT_W as usize + 2;
-        let wide = sweep_lines(150, 44, 46);
-        let col = |needle: &str| -> Option<usize> {
-            wide.iter()
-                .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
-        };
-        assert_eq!(col("┌ ALIGN · "), Some(0), "{wide:#?}");
-        assert!(wide[0].contains(" · VERDICT ·"), "{wide:#?}");
-        let radio = col("RADIO NOW").expect("the readings title");
-        assert_eq!(
-            radio,
-            // The left column, the gap, then the box corner and the space
-            // before its title.
-            boxed_left + 1 + 2,
-            "the readings open the right column: {wide:#?}"
-        );
-        assert_eq!(col("CELLS SEEN"), Some(radio), "{wide:#?}");
-        // Side by side, not one under the other.
-        let first = wide
-            .iter()
-            .find(|l| l.contains("VERDICT ·"))
-            .expect("the verdict title row");
-        assert!(first.contains("RADIO NOW"), "{first}");
-        // The gap column is blank on every row, so no left row reaches into
-        // the right column and nothing is cut to make room.
-        for row in &wide {
-            let chars: Vec<char> = row.chars().collect();
-            assert_eq!(chars[boxed_left], ' ', "the columns do not touch: {row}");
-        }
-        // The widest left row fits its column, so no sentence is cut.
-        assert!(
-            wide.iter().any(|l| l.contains("peak this session")),
-            "{wide:#?}"
-        );
-
-        // Below the threshold the body is one column: the readings keep their
-        // place under the aim, on a box of their own.
-        let narrow = sweep_lines(120, 34, 46);
-        let col = |needle: &str| -> Option<usize> {
-            narrow
-                .iter()
-                .find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
-        };
-        assert!(
-            narrow[0].starts_with("┌ ALIGN · ") && narrow[0].contains(" · VERDICT ·"),
-            "{narrow:#?}"
-        );
-        assert_eq!(col("RADIO NOW"), Some(2), "{narrow:#?}");
-
-        // The boundary is the constant itself, found by measurement: the
-        // narrowest terminal that draws the readings beside the aim is the
-        // threshold, and every wider one splits too. Beside means on the
-        // verdict's title row.
-        let split_at = |w: u16| -> bool {
-            sweep_lines(w, 44, 46)
-                .iter()
-                .find(|l| l.contains("VERDICT ·"))
-                .is_some_and(|l| l.contains("RADIO NOW"))
-        };
-        let first = (100..200u16)
-            .find(|w| split_at(*w))
-            .expect("some width splits");
-        assert_eq!(
-            first,
-            super::ALIGN_SPLIT_MIN_W,
-            "the split starts at {first} columns, not at the threshold"
-        );
-        assert!(
-            (first..200).step_by(7).all(split_at),
-            "a wider terminal fell back to one column"
-        );
-    }
-
-    #[test]
-    fn the_align_tab_matches_the_reference_rows() {
-        // A panel this tall boxes each zone and draws no frame around them, so
-        // row 0 is the verdict box's top border: it carries the panel's title
-        // and then the zone's. A box's bottom border is the seam, so the seams
-        // are dropped here and every other row is read without the borders
-        // around it. The verdict zone leads with its title, then its seven
-        // rows, and the strip zone follows with its title above the ink.
-        let outer = |r: &String| -> String { r.trim().to_string() };
-        let inner = |r: &String| -> String {
-            let text = outer(r);
-            if text.starts_with('┌') {
-                let title = text
-                    .trim_matches(|c| matches!(c, '┌' | '┐' | '─' | ' '))
-                    .to_string();
-                // The panel's title is read once, on row 0; the zone's title is
-                // what the rows below are compared to.
-                match title.find("VERDICT") {
-                    Some(at) if title.starts_with("ALIGN · ") => title[at..].to_string(),
-                    _ => title,
-                }
-            } else {
-                text.trim_matches('│').trim().to_string()
-            }
-        };
-        let unboxed = |w: u16, h: u16, n: usize| -> Vec<String> {
-            sweep_lines(w, h, n)
-                .into_iter()
-                .filter(|r| {
-                    let text = outer(r);
-                    !(text.starts_with('└') && text.ends_with('┘'))
-                })
-                .collect()
-        };
-        let boxed = sweep_lines(120, 34, 35);
-        assert!(
-            boxed[0].starts_with("┌ ALIGN · ")
-                && boxed[0].contains(" · VERDICT · what to do now ─"),
-            "a tall panel boxes its zones and names the cell on the first box: {}",
-            boxed[0]
-        );
-
-        let rows = unboxed(120, 34, 35);
-        let body: Vec<String> = rows[0..8].iter().map(inner).collect();
-        let expected = [
-            "VERDICT · what to do now",
-            "",
-            "-  HOLD HERE             12.0 dB",
-            "──────────────           ────────",
-            "over 15 s · 4 reads      SINR average · fair",
-            "before it 12.0 dB        moved +0.0 dB",
-            "hold band ±3.6 dB        peak this session 12.0 dB · 28 s ago",
-            "holding 32 s",
-        ];
-        for (i, want) in expected.iter().enumerate() {
-            assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
-        }
-        // The gauge follows the verdict block, under the number it plots: its
-        // title, the axis with both ends drawn, then the move in words.
-        assert_eq!(
-            inner(&rows[8]),
-            "HOLD BAND · distance from steady",
-            "the gauge wears its title: {}",
-            rows[8]
-        );
-        let axis = inner(&rows[9]);
-        assert!(
-            axis.contains('├') && axis.contains('┤') && axis.ends_with("+3.6 dB"),
-            "the axis names both of its ends: {axis}"
-        );
-        assert_eq!(inner(&rows[10]), "+0.0 inside the band", "{}", rows[10]);
-        // The strip block follows under its own title, and its bottom row is
-        // the one that names both ends of the window: the verdict title row,
-        // seven verdict rows, three gauge rows and one strip title sit above
-        // the ink, once the seams are set aside.
-        let strip_rows = super::strip_block_rows(32);
-        assert_eq!(strip_rows, 3, "a 34 row panel buys three strip rows");
-        let title = inner(&rows[11]);
-        assert!(
-            title.starts_with("LAST 30 s · SINR · ") && title.contains(" dB"),
-            "the strip wears its title and the scale it is drawn against: {title}"
-        );
-        // This read sits on the plateau, so the window has no range: the title
-        // and the row under it say so in words instead of drawing a shape, and
-        // the time axis still closes the block.
-        assert!(
-            title.contains("flat at 12.0 dB"),
-            "a plateau is named, not drawn: {title}"
-        );
-        assert!(
-            inner(&rows[12]).starts_with("flat at 12.0 dB"),
-            "the flat window is a word row: {}",
-            rows[12]
-        );
-        let axis = inner(&rows[13]);
-        assert!(
-            axis.contains("└─30 s") && axis.ends_with("┤ now"),
-            "the time axis closes the flat block: {axis}"
-        );
-
-        // A read inside the ramp has a range, so the same rows are the block:
-        // its top row carries the high read and the axis closes it.
-        let ramp = unboxed(120, 34, 26);
-        let title = inner(&ramp[11]);
-        assert!(
-            title.starts_with("LAST 30 s · SINR · ") && title.contains(" → "),
-            "a moving window names both of its ends: {title}"
-        );
-        assert!(
-            inner(&ramp[12]).contains(" dB ┤"),
-            "the block opens with its scale: {}",
-            ramp[12]
-        );
-        // The rows no zone asked for raise the block past its three rows by
-        // height, so the axis is found rather than counted to.
-        let axis_at = ramp
-            .iter()
-            .position(|r| inner(r).contains("└─30 s"))
-            .expect("the time axis");
-        assert!(axis_at >= 12 + strip_rows, "{ramp:#?}");
-        let axis = inner(&ramp[axis_at]);
-        assert!(
-            axis.contains("└─30 s") && axis.ends_with("┤ now"),
-            "the time axis closes the block: {axis}"
-        );
-
-        // A window with nothing to compare against keeps its own two rows and
-        // leaves the hold time blank, because no state has held yet.
-        let partial = unboxed(120, 34, 3);
-        let body: Vec<String> = partial[0..8].iter().map(inner).collect();
-        let expected = [
-            "VERDICT · what to do now",
-            "",
-            "·  NOT COMPARABLE YET    2.0 dB now",
-            "──────────────           ────────",
-            "over 15 s · 3 reads      SINR average · poor",
-            "need 7 s more of reads · 8 s so far",
-            "hold band ±3.6 dB        no 15 s before it yet",
-            "",
-        ];
-        for (i, want) in expected.iter().enumerate() {
-            assert_eq!(&body[i], want, "row {}: {}", i + 1, body[i]);
-        }
+        // The tab itself never draws past its panel: its last zone closes on
+        // the panel's last row.
+        let face = sweep_lines(118, 39, 46);
+        let last = face.last().expect("the bottom row");
+        assert!(last.starts_with(['└', '┗']), "{last}");
     }
 
     #[test]
@@ -8443,11 +10635,10 @@ mod tests {
     fn the_strip_draws_eight_levels_of_blocks() {
         let rows = sweep_lines(120, 34, 46);
         let block = strip_block(&rows);
-        // A 34 row panel buys three rows by height, and the rows no zone asked
-        // for raise it further, never past the surplus cap.
+        // The history zone is the one that grows, so a 34 row panel gives the
+        // strip more than one row and never more than its zone holds.
         assert!(
-            block.len() > super::strip_block_rows(32)
-                && block.len() <= super::ALIGN_STRIP_ROWS_MAX + super::ALIGN_STRIP_SURPLUS_MAX,
+            block.len() > 1 && block.len() < 34 - super::ALIGN_ZONES[2].min as usize,
             "{block:?}"
         );
         for row in &block {
@@ -8485,35 +10676,34 @@ mod tests {
 
     #[test]
     fn the_strip_grows_with_the_panel_and_stays_blocks() {
-        // The ladder is a table, and each step buys one more row of vertical
-        // resolution for the same half minute.
-        assert_eq!(super::strip_block_rows(19), 1);
-        assert_eq!(super::strip_block_rows(21), 1);
-        assert_eq!(super::strip_block_rows(22), 2);
-        assert_eq!(super::strip_block_rows(29), 2);
-        assert_eq!(super::strip_block_rows(30), 3);
-        assert_eq!(super::strip_block_rows(37), 3);
-        assert_eq!(super::strip_block_rows(38), super::ALIGN_STRIP_ROWS_MAX);
-        assert_eq!(super::strip_block_rows(400), super::ALIGN_STRIP_ROWS_MAX);
-
-        // A tall panel with rows no zone wants spends them on the strip, up to
-        // the surplus cap above the height ladder.
+        // The history zone takes every row the other zones leave, so a taller
+        // panel buys the strip vertical resolution for the same half minute.
+        let heights: Vec<usize> = [24u16, 30, 40, 46, 55]
+            .iter()
+            .map(|h| strip_block(&sweep_lines(120, *h, 46)).len())
+            .collect();
+        assert!(
+            heights.windows(2).all(|w| w[0] <= w[1]),
+            "the strip never shrinks as the panel grows: {heights:?}"
+        );
         let tall = sweep_lines(120, 46, 46);
         let block = strip_block(&tall);
-        assert_eq!(
-            block.len(),
-            super::ALIGN_STRIP_ROWS_MAX + super::ALIGN_STRIP_SURPLUS_MAX,
-            "{block:?}"
-        );
+        assert!(block.len() > heights[0], "{heights:?}");
         for row in &block {
             assert!(!braille_ink(row), "no braille in the align strip: {row}");
         }
         // The window does not change with the height: both blocks spread the
         // same data columns over the cells their own head leaves (see
         // `the_strip_fills_its_box`), and only the levels multiply.
+        // The shortest history zone keeps its minimum: the borders, the axis
+        // and the reads row take four of its rows and the ink the rest.
         let short = sweep_lines(120, 24, 46);
         let one = strip_block(&short);
-        assert_eq!(one.len(), 2, "{one:?}");
+        assert_eq!(
+            one.len(),
+            usize::from(super::ALIGN_ZONES[2].min) - 4,
+            "{one:?}"
+        );
         for b in [&one, &block] {
             assert!(
                 column_heights(b).len() >= super::ALIGN_STRIP_COLS,
@@ -8528,19 +10718,19 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_is_one_row_on_a_short_panel() {
-        let rows = sweep_lines(120, 16, 46);
+    fn the_strip_names_both_ends_on_the_shortest_panel() {
+        // The shortest panel the tab draws keeps the history: its block has
+        // ink, both ends of the window are named, and a row is eight levels.
+        let rows = sweep_lines(120, super::ALIGN_MIN_H, 46);
         let block = strip_block(&rows);
-        assert_eq!(block.len(), 1, "{block:?}");
-        // One row carries its own labels, so the ends of the window are named
-        // without a row of their own.
+        assert!(!block.is_empty(), "{rows:?}");
         let labelled = bars_in(&rows);
-        assert!(labelled.contains("30 s "), "{labelled}");
+        assert!(labelled.contains("30 s"), "{labelled}");
         assert!(labelled.contains("┤ now"), "{labelled}");
         let heights = column_heights(&block);
         assert!(
-            *heights.iter().max().expect("ink") <= 8,
-            "one row is eight levels: {heights:?}"
+            *heights.iter().max().expect("ink") <= 8 * block.len(),
+            "each row is eight levels: {heights:?}"
         );
     }
 
@@ -8578,7 +10768,7 @@ mod tests {
         let rows = sweep_lines(150, 44, 35);
         let word = rows
             .iter()
-            .find(|r| r.contains("flat at 12.0 dB") && !r.contains("LAST 30 s"))
+            .find(|r| r.contains("flat at 12.0 dB") && !r.contains("SINR HISTORY"))
             .expect("the flat row");
         assert!(
             !word.chars().any(|c| BAR_GLYPHS.contains(&c)),
@@ -8591,7 +10781,7 @@ mod tests {
         );
         let title = rows
             .iter()
-            .find(|r| r.contains("LAST 30 s"))
+            .find(|r| r.contains("SINR HISTORY"))
             .expect("the strip title");
         assert!(
             title.contains("flat at 12.0 dB") && !title.contains('→'),
@@ -8607,20 +10797,20 @@ mod tests {
         );
         assert!(!strip_block(&ramp).is_empty(), "the ramp keeps its block");
 
-        // A narrow panel drops the tolerance clause before it drops the
-        // value or the window's right end, so the row is never clipped.
+        // At the narrowest panel the flat row still fits inside its border,
+        // and the window's right end is named on the axis row under it.
         let narrow = sweep_lines(60, 16, 35);
-        let word = narrow
+        let at = narrow
             .iter()
-            .find(|r| r.contains("flat at 12.0 dB") && !r.contains("LAST 30 s"))
+            .position(|r| r.contains("flat at 12.0 dB") && !r.contains("SINR HISTORY"))
             .expect("the flat row at 60 columns");
+        let word = &narrow[at];
+        assert_eq!(word.chars().count(), 60, "{word}");
+        assert!(word.ends_with('│'), "the flat row is not clipped: {word}");
         assert!(
-            word.contains("┤ now"),
-            "the flat row keeps the window's right end: {word}"
-        );
-        assert!(
-            !word.contains("no move over"),
-            "the tolerance clause is the first to go: {word}"
+            narrow[at + 1].contains("┤ now"),
+            "the axis under the flat row keeps the window's right end: {}",
+            narrow[at + 1]
         );
     }
 
@@ -8643,7 +10833,7 @@ mod tests {
         };
         let title_of = |rows: &[String]| -> String {
             rows.iter()
-                .find(|r| r.contains("LAST 30 s"))
+                .find(|r| r.contains("SINR HISTORY"))
                 .expect("the strip title")
                 .clone()
         };
@@ -8721,13 +10911,13 @@ mod tests {
         let rows = sweep_lines(120, 46, 46);
         let title = rows
             .iter()
-            .find(|r| r.contains("LAST 30 s"))
+            .find(|r| r.contains("SINR HISTORY"))
             .expect("the strip title")
             .clone();
         let range = title
             .split(" · ")
-            .nth(2)
-            .map(|text| text.trim_end_matches('│').trim().to_string())
+            .find(|part| part.contains(" → "))
+            .map(|text| text.trim_end_matches(['│', '─', ' ']).trim().to_string())
             .expect("the range in the title");
         let (lo, hi) = range
             .split_once(" → ")
@@ -8760,15 +10950,16 @@ mod tests {
             assert!(axis.contains(mark), "the axis marks {mark}: {axis}");
         }
 
-        // A one row block has no scale to name, so it keeps the window's two
-        // ends in time on the ink row itself and spends no row on an axis.
-        let short = sweep_lines(60, 16, 46);
-        assert!(
-            !short.iter().any(|r| r.contains(" dB ┤")),
-            "no scale on a one row block: {short:?}"
+        // The shortest panel the tab draws keeps a block of several rows, so
+        // its scale is still named at both ends.
+        let short = sweep_lines(60, super::ALIGN_MIN_H, 46);
+        assert_eq!(
+            short.iter().filter(|r| r.contains(" dB ┤")).count(),
+            2,
+            "{short:?}"
         );
         let one = bars_in(&short);
-        assert!(one.contains("30 s ") && one.contains("┤ now"), "{one}");
+        assert!(one.contains("30 s") && one.contains("┤ now"), "{one}");
     }
 
     /// Where the strip's ink runs on the frame: the row that carries ` ┤ now`
@@ -8985,384 +11176,7 @@ mod tests {
         assert_eq!(capped.len(), 2, "{capped:?}");
         assert!(capped[1].ends_with('…'), "{capped:?}");
     }
-    /// Whether a face draws a blank row straight above a zone title.
-    fn seamed(face: &[(AlignRow, String)]) -> bool {
-        face.windows(2)
-            .any(|w| w[0].0 == AlignRow::Blank && w[1].0 == AlignRow::Title)
-    }
 
-    #[test]
-    fn the_zone_gap_tier_starts_where_it_costs_no_zone() {
-        // The zones a face names, by the head of each title, so a scale or a
-        // poll note on the strip title does not count as a different zone,
-        // and the strip rows, which carry the two untitled zones (its extra
-        // rows and its time axis).
-        let named = |h: usize| -> (Vec<String>, usize) {
-            let face = sweep_face(118, h, 46);
-            let titles = face
-                .iter()
-                .filter(|(k, _)| *k == AlignRow::Title)
-                .map(|(_, t)| t.trim().split(" · ").next().unwrap_or("").to_string())
-                .collect();
-            let strip = face.iter().filter(|(k, _)| *k == AlignRow::Strip).count();
-            (titles, strip)
-        };
-        // The boundary is the constant itself, found by measurement.
-        let first = (super::ALIGN_TITLE_MIN_H..60)
-            .find(|h| seamed(&sweep_face(118, *h, 46)))
-            .expect("some body draws seams");
-        assert_eq!(
-            first,
-            super::ALIGN_ZONE_GAP_MIN_H,
-            "the seams start at {first} rows, not at the threshold"
-        );
-        assert!(
-            (first..60).all(|h| seamed(&sweep_face(118, h, 46))),
-            "a taller body dropped its seams again"
-        );
-        // At the threshold the seams cost no zone: every zone is named, the
-        // same zones the panel one row shorter names.
-        assert_eq!(named(first).0.len(), super::ALIGN_ZONE_TITLES.len());
-        assert_eq!(named(first), named(first - 1));
-        // And one row lower they would have: the face there plus one row per
-        // titled zone is more than the panel holds. Three cells on file fill
-        // the ledger's least, so every granted row is a drawn row.
-        let now = 1_700_100_000;
-        let app = ledger_app(
-            (0..3)
-                .map(|i| fixture_cell("B1", i, Some(100), 10, now - i as u64))
-                .collect(),
-        );
-        let view = app.align_view();
-        let sig = app
-            .snap
-            .as_ref()
-            .expect("the fixture snapshot")
-            .signal
-            .clone();
-        let below = align_face(&view, &app, &sig, 118, first - 1);
-        assert!(
-            below.len() + super::ALIGN_ZONE_TITLES.len() > first - 1,
-            "a seam tier one row lower would still fit: {below:?}"
-        );
-    }
-
-    #[test]
-    fn a_tall_align_face_separates_its_zones() {
-        let tall = sweep_face(118, 40, 46);
-        assert_eq!(tall[0].0, AlignRow::Title, "{tall:?}");
-        let mut seams = 0;
-        for (i, (kind, text)) in tall.iter().enumerate().skip(1) {
-            if *kind == AlignRow::Title {
-                assert_eq!(
-                    tall[i - 1].0,
-                    AlignRow::Blank,
-                    "`{text}` touches the zone above it"
-                );
-                seams += 1;
-            }
-        }
-        assert_eq!(seams, super::ALIGN_ZONE_TITLES.len() - 1, "{tall:?}");
-        // Under the tier the rows go to the zones and no seam is drawn.
-        let short = sweep_face(118, super::ALIGN_ZONE_GAP_MIN_H - 1, 46);
-        assert!(!seamed(&short), "{short:?}");
-    }
-
-    #[test]
-    fn surplus_height_grows_the_strip() {
-        let mut all = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
-        all.truncate(46);
-        let mut app = fixture_app();
-        app.tab = Tab::Align;
-        app.set_align_samples(all);
-        let view = app.align_view();
-        let sig = app
-            .snap
-            .as_ref()
-            .expect("the fixture snapshot")
-            .signal
-            .clone();
-        // The ink rows of the strip: every strip row but its time axis.
-        let ink = |face: &[(AlignRow, String)]| -> usize {
-            face.iter()
-                .filter(|(k, t)| *k == AlignRow::Strip && !t.contains("└"))
-                .count()
-        };
-        let left = |h: usize| {
-            super::align_face_of(
-                &view,
-                &app,
-                &sig,
-                super::ALIGN_COL_LEFT_W as usize,
-                h,
-                &super::ALIGN_LEFT_ZONES,
-            )
-        };
-        let cap = super::ALIGN_STRIP_ROWS_MAX + super::ALIGN_STRIP_SURPLUS_MAX;
-        let low = ink(&left(super::ALIGN_ZONE_GAP_MIN_H));
-        let high = ink(&left(46));
-        assert!(
-            high > low,
-            "a taller left column draws a taller strip: {low} then {high}"
-        );
-        assert_eq!(high, cap, "the strip stops at the cap");
-        assert!(ink(&left(400)) <= cap, "no height buys more than the cap");
-        // Under the tier the ladder alone decides.
-        let short = super::ALIGN_ZONE_GAP_MIN_H - 1;
-        assert_eq!(ink(&left(short)), super::strip_block_rows(short));
-
-        // With cells on file the ledger takes the rows first, so a single
-        // column keeps the strip the ladder gives it.
-        let now = 1_700_100_000;
-        let cells: Vec<CellRecord> = (0..40)
-            .map(|i| fixture_cell("B1", i as u16, Some(100 + i as u32), 10, now - i as u64))
-            .collect();
-        let full = ledger_app(cells);
-        let view = full.align_view();
-        let face = align_face(&view, &full, &sig, 118, 44);
-        assert_eq!(ink(&face), super::strip_block_rows(44), "{face:?}");
-    }
-
-    #[test]
-    fn the_cell_ledger_lists_first_seen_reads_and_best() {
-        let now = 1_700_100_000;
-        let cells = vec![
-            fixture_cell("B1", 100, Some(100), 14, now - 30),
-            fixture_cell("B3", 221, Some(1300), -2, now - 7200),
-            fixture_cell("B7", 55, None, 9, now - 400_000),
-        ];
-        let draw = |app: &App, w: u16, h: u16| panel_rows(w, h, |f, a| align_body(f, a, app));
-        // The left column of a split body, cut at the gap before the right.
-        let left_of = |row: &String| -> String {
-            row.chars()
-                .take(super::ALIGN_COL_LEFT_W as usize + 3)
-                .collect()
-        };
-        let strip_rows = |rows: &[String]| -> usize {
-            let title = rows
-                .iter()
-                .position(|r| left_of(r).contains("LAST 30 s"))
-                .expect("the strip title");
-            let axis = rows
-                .iter()
-                .position(|r| left_of(r).contains("└─30 s"))
-                .expect("the time axis");
-            axis - title
-        };
-
-        let full = ledger_app(cells);
-        let rows = draw(&full, 202, 49);
-        let at = rows
-            .iter()
-            .position(|r| left_of(r).contains(super::ALIGN_HISTORY_TITLE))
-            .unwrap_or_else(|| panic!("the CELL LEDGER box: {rows:#?}"));
-        let strip_at = rows
-            .iter()
-            .position(|r| left_of(r).contains("LAST 30 s"))
-            .expect("the strip title");
-        assert!(at > strip_at, "the ledger sits under the strip: {rows:#?}");
-        let header = left_of(&rows[at + 1]);
-        for word in ["band", "pci", "first seen", "reads", "best SINR at"] {
-            assert!(header.contains(word), "{header}");
-        }
-        for (i, (band, pci)) in [("B1", "100"), ("B3", "221"), ("B7", "55")]
-            .into_iter()
-            .enumerate()
-        {
-            let row = left_of(&rows[at + 2 + i]);
-            let words: Vec<&str> = row
-                .trim_matches(|c| c == '│' || c == ' ')
-                .split_whitespace()
-                .collect();
-            assert_eq!(&words[..2], &[band, pci], "{row}");
-            assert!(row.contains("   12   "), "the reads on file: {row}");
-            assert_eq!(row.matches(" ago").count(), 2, "first seen and best: {row}");
-        }
-
-        // The ledger is paid from what the strip left, so the strip is as tall
-        // as it is over an empty store, and an empty store draws no ledger.
-        let empty = ledger_app(Vec::new());
-        let bare = draw(&empty, 202, 49);
-        assert_eq!(strip_rows(&rows), strip_rows(&bare), "{rows:#?}");
-        assert!(!bare.iter().any(|r| r.contains("CELL LEDGER")), "{bare:#?}");
-
-        // One column already lists these cells under CELLS SEEN.
-        let single = draw(
-            &ledger_app(vec![fixture_cell("B1", 100, Some(100), 14, now)]),
-            120,
-            40,
-        );
-        assert!(
-            !single.iter().any(|r| r.contains("CELL LEDGER")),
-            "{single:#?}"
-        );
-    }
-
-    #[test]
-    fn the_two_columns_end_on_the_frame_bottom() {
-        // A box's corners on one frame row, as the columns they sit in.
-        let corners = |row: &str, glyph: char| -> Vec<usize> {
-            row.chars()
-                .enumerate()
-                .filter(|(_, c)| *c == glyph)
-                .map(|(i, _)| i)
-                .collect()
-        };
-        for (w, h) in [(202u16, 49u16), (202, 34)] {
-            let rows = align_screen(w, h, 120);
-            let h = h as usize;
-            // The first row opens one box per column; no frame sits above.
-            let tops = corners(&rows[0], '┌');
-            assert_eq!(tops.len(), 2, "{w}x{h}: {}", rows[0]);
-            // Each column's last box closes on the area's bottom row.
-            let floor: Vec<char> = rows[h - 1].chars().collect();
-            for col in &tops {
-                assert_eq!(floor[*col], '└', "{w}x{h}: {}", rows[h - 1]);
-            }
-            // The first boxes of both columns close on the same row.
-            let first_close = |col: usize| {
-                rows.iter()
-                    .position(|r| r.chars().nth(col) == Some('└'))
-                    .expect("a box closes")
-            };
-            assert_eq!(
-                first_close(tops[0]),
-                first_close(tops[1]),
-                "{w}x{h}: {rows:#?}"
-            );
-        }
-        // A boxed single column also runs its last box down to the bottom.
-        let rows = align_screen(120, 34, 120);
-        assert_eq!(rows[33].chars().next(), Some('└'), "{rows:#?}");
-
-        // The rule itself: raised to the facing box, the last box takes the
-        // rest; a raise that would starve the last box keeps the own heights;
-        // with nothing beside only the last box grows.
-        assert_eq!(super::box_heights(&[5, 4, 6], &[7, 3], 30), vec![7, 4, 19]);
-        assert_eq!(super::box_heights(&[5, 4, 6], &[9, 9], 20), vec![5, 4, 6]);
-        assert_eq!(super::box_heights(&[5, 4, 6], &[], 20), vec![5, 4, 11]);
-        assert_eq!(super::box_heights(&[], &[3], 20), Vec::<u16>::new());
-    }
-
-    #[test]
-    fn a_tall_panel_boxes_each_zone() {
-        let rows = sweep_lines(120, 40, 46);
-        // The first zone's title follows the panel's on the first box.
-        let on_a_box = |r: &String, title: &str| {
-            r.contains(&format!("┌ {title}"))
-                || (r.starts_with("┌ ALIGN · ") && r.contains(&format!(" · {title}")))
-        };
-        for (_, title) in super::ALIGN_ZONE_TITLES {
-            assert!(
-                rows.iter().any(|r| on_a_box(r, title)),
-                "`{title}` sits on its box's top border: {rows:#?}"
-            );
-        }
-        // The strip title keeps its scale whole inside the box border.
-        let strip = rows
-            .iter()
-            .find(|r| r.contains("┌ LAST 30 s"))
-            .expect("the strip box");
-        assert!(strip.contains(" dB "), "{strip}");
-        let words = strip.trim_end_matches(['│', '┐', '─', ' ']);
-        assert!(
-            words.ends_with("dB") || words.ends_with("per column"),
-            "the strip title ends in its scale or its poll note: {strip}"
-        );
-        // The readings share a row once the right box is wide enough, and a
-        // split two cells short of it spends three rows on them but still
-        // draws every zone.
-        let zones = |w: u16| -> usize {
-            let rows = sweep_lines(w, 40, 46);
-            super::ALIGN_ZONE_TITLES
-                .iter()
-                .filter(|(_, t)| rows.iter().any(|r| on_a_box(r, t)))
-                .count()
-        };
-        let one_row = |w: u16| {
-            sweep_lines(w, 40, 46)
-                .iter()
-                .any(|r| r.contains("RSRP") && r.contains("CQI"))
-        };
-        assert!(one_row(174), "{:#?}", sweep_lines(174, 40, 46));
-        assert!(!one_row(170), "{:#?}", sweep_lines(170, 40, 46));
-        for w in [168, 170, 174] {
-            assert_eq!(zones(w), super::ALIGN_ZONE_TITLES.len(), "at {w} columns");
-        }
-    }
-
-    #[test]
-    fn a_narrow_tall_panel_separates_without_boxes() {
-        let box_free = |rows: &[String]| !rows[1..].iter().any(|r| r.contains('┌'));
-        let narrow = sweep_lines(super::ALIGN_BOX_MIN_W - 10, 40, 46);
-        assert!(box_free(&narrow), "{narrow:#?}");
-        // The boxes start at the threshold, not a cell before it.
-        let edge = sweep_lines(super::ALIGN_BOX_MIN_W - 1, 40, 46);
-        assert!(box_free(&edge), "{edge:#?}");
-        let boxed = sweep_lines(super::ALIGN_BOX_MIN_W, 40, 46);
-        assert!(!box_free(&boxed), "{boxed:#?}");
-        assert_eq!(
-            super::ALIGN_BOX_MIN_W,
-            80,
-            "docs/limits.md names this width"
-        );
-        // Every title after the first sits under a blank row of the panel.
-        let inner = |r: &String| r.trim_matches('│').trim().to_string();
-        let titles: Vec<usize> = narrow
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                super::ALIGN_ZONE_TITLES
-                    .iter()
-                    .any(|(_, t)| inner(r).starts_with(t.split(" · ").next().unwrap_or("")))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(titles.len(), super::ALIGN_ZONE_TITLES.len(), "{narrow:#?}");
-        for i in &titles[1..] {
-            assert!(inner(&narrow[i - 1]).is_empty(), "row {i}: {narrow:#?}");
-        }
-        // A wide panel under the tier keeps the flat face.
-        let short = sweep_lines(120, super::ALIGN_ZONE_GAP_MIN_H as u16 + 1, 46);
-        assert!(box_free(&short), "{short:#?}");
-    }
-
-    #[test]
-    fn the_split_body_draws_its_divider() {
-        let gap = 1 + super::ALIGN_COL_LEFT_W as usize;
-        let short = sweep_lines(150, 24, 46);
-        for row in &short[1..short.len() - 1] {
-            let chars: Vec<char> = row.chars().collect();
-            assert_eq!(chars[gap], '│', "the flat columns are ruled apart: {row}");
-        }
-        // Boxed, nothing frames the columns: the seam is the two box borders
-        // and the gap stays blank on every row.
-        let tall = sweep_lines(150, 44, 46);
-        let first: Vec<char> = tall[0].chars().collect();
-        assert_eq!(first[gap], '┐', "{}", tall[0]);
-        assert_eq!(first[gap + 1], ' ', "{}", tall[0]);
-        assert_eq!(first[gap + 2], '┌', "{}", tall[0]);
-        for row in &tall {
-            let chars: Vec<char> = row.chars().collect();
-            assert_eq!(chars[gap + 1], ' ', "{row}");
-        }
-    }
-
-    /// A boxed face names its cell on the first box instead of drawing a frame
-    /// around boxes that already close themselves.
-    #[test]
-    fn the_cell_name_sits_on_the_first_box() {
-        let rows = sweep_lines(130, 34, 46);
-        let first_zone = super::ALIGN_ZONE_TITLES[0].1;
-        assert!(
-            rows[0].starts_with("┌ ALIGN · ") && rows[0].contains(first_zone),
-            "{rows:#?}"
-        );
-        assert!(
-            !rows.iter().any(|r| r.starts_with("│┌")),
-            "no box sits inside a second border: {rows:#?}"
-        );
-    }
     /// The top row, height and left column of the box whose top border
     /// carries `title`, measured on the grid rather than taken from the layout.
     fn box_named(rows: &[String], title: &str) -> (usize, usize, usize) {
@@ -9378,78 +11192,278 @@ mod tests {
         (top, bottom - top + 1, col)
     }
 
-    /// The wide Bands tab sizes the fixed panels to their lists and gives the
-    /// rows over them to the preset list, never below its floor.
+    /// The wide Bands tab keeps every other zone at the rows it wants and
+    /// gives the rows over them to the band history up to what it can fill:
+    /// the per band table, the band and carrier changes, then thicker strips.
     #[test]
-    fn the_wide_bands_tab_gives_its_surplus_to_the_presets() {
+    fn the_wide_bands_tab_gives_its_surplus_to_the_history() {
         let mut app = fixture_app();
         app.tab = Tab::Bands;
-        // A 160x48 terminal: the body is two rows shorter.
-        let rows = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
-        let (_, apply_h, _) = box_named(&rows, "4 APPLY / VERIFY");
-        assert_eq!(
-            apply_h,
-            super::BANDS_APPLY_ROWS as usize,
-            "{}",
-            rows.join("\n")
+        app.demo_history(480);
+        let history = "OBSERVED BAND HISTORY";
+        let control = |rows: &[String]| {
+            rows.iter()
+                .position(|r| r.contains("CONTROL"))
+                .unwrap_or_else(|| panic!("no CONTROL line:\n{}", rows.join("\n")))
+        };
+        let short = panel_rows(160, 35, |f, a| super::bands_tab(f, a, &app));
+        let tall = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
+        let taller = panel_rows(160, 60, |f, a| super::bands_tab(f, a, &app));
+        let (s_top, s_h, _) = box_named(&short, history);
+        let (t_top, t_h, _) = box_named(&tall, history);
+        let (_, full_h, col) = box_named(&taller, history);
+        let need = usize::from(bands_history_need(&app));
+        assert_eq!(s_top, t_top, "the zones above the history keep their rows");
+        assert!(t_h > s_h, "added rows go to the history: {s_h} then {t_h}");
+        assert!(
+            t_h <= need,
+            "the history stops at its need: {t_h} over {need}"
         );
-        let (m_top, m_h, m_col) = box_named(&rows, "2 BAND MATRIX");
-        let m_w = rows[m_top]
-            .chars()
-            .skip(m_col)
-            .take_while(|&c| c != '┐')
-            .count()
-            + 1;
-        let lines = super::matrix_lines(&app, m_w - 2, true).len();
-        assert_eq!(m_h, lines + 2, "the matrix is its lines plus borders");
-        let (p_top, p_h, _) = box_named(&rows, "5 PRESETS");
-        assert_eq!(p_top, m_top + m_h, "the presets sit under the matrix");
-        let (log_top, _, _) = box_named(&rows, "6 WRITE LOG");
-        assert_eq!(
-            p_top + p_h,
-            log_top,
-            "the presets run down to the write log"
+        assert_eq!(full_h, need, "{}", taller.join("\n"));
+        let strip = taller
+            .iter()
+            .filter(|r| r.chars().skip(col).filter(|c| *c == '█').count() > 10)
+            .count();
+        assert_eq!(strip, BANDS_STRIP_MAX_H, "{}", taller.join("\n"));
+        for rows in [&short, &tall, &taller] {
+            let (top, h, _) = box_named(rows, history);
+            assert_eq!(
+                top + h,
+                control(rows),
+                "the history ends on the CONTROL line"
+            );
+        }
+        let table = |rows: &[String]| rows.iter().any(|r| r.contains("SINR median"));
+        assert!(!table(&short), "{}", short.join("\n"));
+        assert!(table(&tall), "{}", tall.join("\n"));
+        assert!(
+            tall.iter().any(|r| r.contains("B1") && r.contains("100%")),
+            "{}",
+            tall.join("\n")
+        );
+        let changes = |rows: &[String]| {
+            rows.iter()
+                .any(|r| r.contains("band and carrier changes · newest first"))
+        };
+        assert!(changes(&tall), "{}", tall.join("\n"));
+        assert!(
+            tall.iter()
+                .any(|r| r.contains("no band or carrier change in these reads")),
+            "a session without a change says so: {}",
+            tall.join("\n")
         );
 
-        // A 160x32 terminal keeps the preset floor however long the matrix is.
-        let short = panel_rows(160, 30, |f, a| super::bands_tab(f, a, &app));
-        let (_, p_h, _) = box_named(&short, "5 PRESETS");
+        // A read on another band is listed with both sides of the edge.
+        let last = app.net.radio.samples().last().cloned().expect("demo reads");
+        let mut moved = last.clone();
+        moved.at_ms = last.at_ms + app.radio_cadence_ms();
+        moved.band = Some("B3".into());
+        moved.earfcn_dl = Some(1300);
+        app.net.radio.push(moved);
+        let tall = panel_rows(160, 46, |f, a| super::bands_tab(f, a, &app));
         assert!(
-            p_h >= super::BANDS_PRESETS_MIN_H as usize,
-            "{p_h} rows:\n{}",
-            short.join("\n")
+            tall.iter().any(|r| r.contains("band B1 → B3")),
+            "{}",
+            tall.join("\n")
         );
     }
 
+    /// No Bands panel draws a row with nothing between its borders, at any
+    /// size, with or without NR in the read, and with one band or two (strip
+    /// rows that do not divide evenly between the bands): rows the content
+    /// cannot use stay under the last panel.
     #[test]
-    fn the_empty_ledger_keeps_its_reason_in_a_boxed_column() {
-        let app = fixture_app();
-        let sig = app
-            .snap
-            .as_ref()
-            .expect("the fixture snapshot")
-            .signal
-            .clone();
-        let empty = |w: usize| super::ledger_table_rows(&app, &sig, None, 0, 10, w)[1].clone();
-        let full = empty(80);
-        assert!(
-            full.ends_with("the catalog fills as reads arrive"),
-            "{full}"
+    fn the_tall_bands_tab_leaves_no_idle_rows() {
+        let fixtures = [
+            include_str!("../../fixtures/sample-snapshot.json"),
+            include_str!("../../fixtures/sample-snapshot-5g.json"),
+        ];
+        let mut sessions = Vec::new();
+        for json in fixtures {
+            let mut app = fixture_app();
+            let snap: crate::model::Snapshot = serde_json::from_str(json).expect("fixture");
+            app.on_snapshot(snap, 432);
+            app.tab = Tab::Bands;
+            app.demo_history(480);
+            sessions.push(app);
+        }
+        let mut two = fixture_app();
+        two.tab = Tab::Bands;
+        two.demo_history(480);
+        let last = two.net.radio.samples().last().cloned().expect("demo reads");
+        let mut moved = last.clone();
+        moved.at_ms = last.at_ms + two.radio_cadence_ms();
+        moved.band = Some("B3".into());
+        moved.earfcn_dl = Some(1300);
+        two.net.radio.push(moved);
+        assert_eq!(
+            super::bands_seen(&two).len(),
+            2,
+            "the second session has two bands"
         );
-        let short = empty(full.chars().count() - 1);
-        assert!(short.ends_with("fills as reads arrive"), "{short}");
-        assert!(short.chars().count() < full.chars().count(), "{short}");
-        // The narrowest boxed right column, a split at its threshold, holds
-        // the sentence whole inside the box border.
-        let rows = sweep_lines(super::ALIGN_SPLIT_MIN_W, 31, 46);
-        let line = rows
+        sessions.push(two);
+        // The tab areas of the full screens (two header rows and a status
+        // row), then every height of a wide screen.
+        let sizes = [(80u16, 21u16), (100, 27), (120, 37), (160, 42), (200, 52)]
+            .into_iter()
+            .chain((21u16..=60).map(|h| (160, h)));
+        for (w, h) in sizes {
+            for app in &sessions {
+                let rows = panel_rows(w, h, |f, a| super::bands_tab(f, a, app));
+                let grid: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
+                for (y, row) in grid.iter().enumerate() {
+                    for (x, c) in row.iter().enumerate() {
+                        if !matches!(c, '┌' | '┏') {
+                            continue;
+                        }
+                        let right = (x + 1..row.len())
+                            .find(|&r| matches!(row[r], '┐' | '┓'))
+                            .expect("a box has a right corner");
+                        for line in &grid[y + 1..] {
+                            if matches!(line[x], '└' | '┗') {
+                                break;
+                            }
+                            assert!(
+                                line[x + 1..right].iter().any(|c| *c != ' '),
+                                "an idle row in the box at {x},{y} at {w}x{h}:\n{}",
+                                rows.join("\n")
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The monitor stays above the control at every size: what the radio
+    /// serves is read before anything that writes, and the write safety is
+    /// the last zone. The band history never claims a day it does not keep.
+    #[test]
+    fn the_bands_tab_keeps_monitor_above_control() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        app.demo_history(480);
+        for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let screen = crate::ui::render_to_string(&app, w, h);
+            let row = |needle: &str| {
+                screen
+                    .lines()
+                    .position(|l| l.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle:?} missing at {w}x{h}\n{screen}"))
+            };
+            let order = [
+                row("SERVING CELL"),
+                row("BAND MATRIX"),
+                row("CONTROL"),
+                row("CURRENT CONFIGURATION"),
+                row("WRITE SAFETY"),
+            ];
+            assert!(
+                order.windows(2).all(|p| p[0] < p[1]),
+                "monitor, matrix, control, configuration, safety at {w}x{h}: {order:?}\n{screen}"
+            );
+            assert!(!screen.contains("24 h"), "no day is claimed at {w}x{h}");
+        }
+    }
+
+    /// Each source row of the matrix says one thing about a band: what the
+    /// device advertises, what its mask allows, what the draft would change,
+    /// what a read carried and what serves now. None stands in for another.
+    #[test]
+    fn the_bands_tab_names_what_each_band_source_says() {
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        app.bands_supported = vec![1, 3, 5];
+        app.bands_selected = vec![1, 66];
+        let mut read = crate::network::radio::RadioSample::from_snapshot(
+            app.snap.as_ref().expect("fixture snapshot"),
+            1,
+        );
+        read.band = Some("B3".into());
+        app.net.radio.push(read);
+        let screen = crate::ui::render_to_string(&app, 120, 40);
+        let row = |label: &str| -> Vec<char> {
+            screen
+                .lines()
+                .find(|l| l.starts_with(&format!("│ {label} ")))
+                .unwrap_or_else(|| panic!("no {label} row\n{screen}"))
+                .chars()
+                .collect()
+        };
+        let band = row("band");
+        let col = |token: &str| -> usize {
+            let text: String = band.iter().collect();
+            let byte = text
+                .find(&format!(" {token}"))
+                .unwrap_or_else(|| panic!("{token} missing: {text}"))
+                + 1;
+            text[..byte].chars().count()
+        };
+        let at = |label: &str, token: &str| row(label)[col(token)];
+        assert_eq!(at("supported", "[B66]!"), '!', "B66 is not advertised");
+        assert_eq!(at("supported", "[B1]"), '✓');
+        assert_eq!(at("allowed", "[B1]"), '■', "the mask allows B1");
+        assert_eq!(at("allowed", "[B66]!"), '·', "the mask lacks B66");
+        assert_eq!(at("draft", "[B66]!"), '+', "the draft adds B66");
+        assert_eq!(at("draft", "B3"), '−', "the draft drops B3");
+        assert_eq!(at("draft", "[B1]"), '■', "the draft keeps B1");
+        assert_eq!(at("seen", "B3"), '●', "a read carried B3");
+        assert_eq!(at("seen", "[B66]!"), '·', "no read carried B66");
+        let serving: String = row("serving")[col("[B1]")..col("[B1]") + 3]
             .iter()
-            .find(|r| r.contains("no cell on file yet"))
-            .expect("the empty ledger is drawn");
+            .collect();
+        assert_eq!(serving, "PCC", "B1 serves\n{screen}");
+        assert_eq!(at("serving", "B3"), '·', "seen is not serving");
         assert!(
-            line.trim_end_matches(['│', ' '])
-                .ends_with("fills as reads arrive"),
-            "{line}"
+            screen.contains("an allowed band is not a carrier"),
+            "{screen}"
+        );
+    }
+
+    /// The cursor's fill and the serving band's underline cover the band's
+    /// own token, never the padding before the next column.
+    #[test]
+    fn the_band_matrix_styles_the_band_and_not_its_padding() {
+        use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+        let mut app = fixture_app();
+        app.tab = Tab::Bands;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let row = (0..40u16)
+            .find(|&y| {
+                let text: String = (0..120u16).map(|x| buf[(x, y)].symbol()).collect();
+                text.starts_with("│ band ")
+            })
+            .expect("a band row");
+        let text: Vec<String> = (0..120u16)
+            .map(|x| buf[(x, row)].symbol().to_string())
+            .collect();
+        let line: String = text.concat();
+        let span_of = |token: &str| -> (u16, u16) {
+            let byte = line
+                .find(token)
+                .unwrap_or_else(|| panic!("{token}: {line}"));
+            let start = line[..byte].chars().count() as u16;
+            (start, start + token.chars().count() as u16)
+        };
+        let (s0, s1) = span_of("[B1]");
+        assert!(
+            (s0..s1).all(|x| buf[(x, row)].modifier.contains(Modifier::UNDERLINED)),
+            "the serving band is underlined: {line}"
+        );
+        assert!(
+            !buf[(s1, row)].modifier.contains(Modifier::UNDERLINED),
+            "the underline stops at the token: {line}"
+        );
+        let (c0, c1) = span_of("[B5]");
+        let fill = buf[(c0, row)].bg;
+        assert_ne!(fill, ratatui::style::Color::Reset, "the cursor is filled");
+        assert!((c0..c1).all(|x| buf[(x, row)].bg == fill), "{line}");
+        assert_ne!(
+            buf[(c1, row)].bg,
+            fill,
+            "the fill stops at the token: {line}"
         );
     }
 }

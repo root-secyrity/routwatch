@@ -29,23 +29,26 @@ handler no longer answers to, so a key added without a row here fails nothing.
 
 | Key | Where | Action |
 |---|---|---|
-| `S` or `,` | everywhere except Clients / Dashboard / Bands | settings: theme, view, graph, refresh, budget; `w` saves, `Esc` closes |
+| `S` or `,` | everywhere; on Bands only `,` | settings: theme, view, refresh, budget and report identity (the graph style is shown there and set in the config); `w` saves, `Esc` closes |
 | `-` / `+` | settings | traffic budget in 10 GB steps |
 | `t` `v` `[` `]` | settings | theme · view · refresh period, the same keys as outside; `Esc` or `S` closes |
+| `i` | settings | report identity: `redacted` (the default) or `full`, what the next `e` report carries |
 | `?` | everywhere | this help, grouped by section; a long description wraps onto the next line, and `j` `k` or `PageUp` / `PageDown` scroll it when the list is taller than the screen |
 | `i` | everywhere | event feed: `j`/`k` read back, `Enter` opens the selected entry in full, `space` pauses, `Esc` or `i` closes (the detail box first, then the feed) |
+| `d` | Align, Signal, Bands (full view) | radio details, read only, offered only when no prompt, review or staged SMS plan is open: the panels the tab leaves out at this size, the statistics of every window, this session's radio events, the samples by quality and where each field comes from; `j` `k` scroll, `d` or `Esc` closes. On Traffic, DNS and SMS `d` keeps its own meaning |
 | `Esc` | everywhere | close whatever is open: help, settings, event feed, band confirm, open message |
 
-While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
+While the radio details are open they own every key but `q`, so nothing typed there reaches
+the router. While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
 open it owns `j` `k` `PageUp` `PageDown`, so those keys stop moving the list
 underneath until you close it. `?` opens the help on the keys of the section in view,
-in the same order as the tab bar (Signal has no keys of its own, so it opens on the
-global keys); a section near the end opens with the rows above it filling the window,
+in the same order as the tab bar (Signal adds no section keys: `v`, `d` and `e` in its hint
+are the global view, details and report keys, so `?` opens on the global keys); a section near the end opens with the rows above it filling the window,
 and the first `k` moves from there. A section heading in
 the help is drawn as a filled band rather than coloured text, because a terminal
 theme can give the heading colour and the key colour the same value. On Clients and
-on the dashboard's client table `s` sorts, and on Bands `s` saves the ticked merge,
-so `Shift+S` (or `,`) is the way into settings from those sections.
+on the dashboard's client table `s` sorts, so `Shift+S` (or `,`) is the way into settings
+there. On Bands `s` and `Shift+S` both save the ticked merge, so `,` is the way in.
 
 ## Section keys
 
@@ -54,7 +57,7 @@ so `Shift+S` (or `,`) is the way into settings from those sections.
 | `h` | Align | strip scale: the window's own two reads, or the whole SINR range |
 | `space` | Bands | tick a band (in the event feed, the same key pauses) |
 | `a` then `y` | Bands | apply the ticked merge · `y` confirms, `n` or `Esc` cancels |
-| `u` | Bands | put the mask the last apply replaced back in the tick list (says so when there is nothing to undo) |
+| `u` then `y` | Bands | put the mask the last apply replaced back in the tick list and open a review of the revert; `y` writes it back, `n` or `Esc` sends nothing and keeps the undo point (says so when there is nothing to undo) |
 | `n` `s` `x` | Bands | next merge preset · save the ticked merge · delete it |
 | `m` `o` | Bands | network mode · NR option |
 | `j` `k` | SMS | move the cursor over the inbox rows; it wraps at both ends |
@@ -90,11 +93,16 @@ state (`● live`, `● recovering #3 8s`, `● disconnected`), `paused`, the ag
 the last sample (`stale 45s`) and, while a scan runs, the endpoint being read
 (`✓ plmn 3/10`); on a narrow terminal the state is the last thing dropped.
 
-The write keys (`a` on Bands, `d` on Traffic/DNS, `b`, `Shift+W`, `f` and `Shift+F` on
-Device, `d` and `m` on SMS) are the only ones that change the router; `b` on Traffic only moves
-the local budget baseline, which is why it asks for a `y` but dials nothing. All of
-them stay off unless the TUI is started with `--allow-write`; without it the key
-answers `writes are off: start with --allow-write` and sends nothing. The three
+The write keys (`a` and `u` on Bands, `d`, `z`, `Shift+d`, `Enter` and `a` on Traffic/DNS,
+`b`, `Shift+W`, `f` and `Shift+F` on Device, `d` and `m` on SMS) are the only ones that change
+the router; `b` on Traffic only moves the local budget baseline, which is why it asks for a `y`
+but dials nothing. All of them stay off unless the TUI is started with `--allow-write`;
+without it nothing is sent. `f`, `Shift+F` and `Shift+W` on Device and `d` and `m` on SMS answer
+`writes are off: start with --allow-write` at the key, and `u` on Bands gives the tick list back
+with the same words. The others still open their prompt, so the review can be read, and the `y`
+(or the typed confirmation for `b` on Device) closes it with that answer. The
+router thread holds the same rule on its own, so a write command that reaches it from a
+session without the flag is refused there too. The three
 rules that guard them are in the README's Safety list; what can go wrong during a
 write is in [limits.md](limits.md).
 
@@ -134,7 +142,7 @@ behind it. Only these keys answer there:
 | `.` | one frame forward while paused |
 | `q` / `Esc` | quit |
 
-The section keys (`Tab`, the digits), `?` and the Network navigation keys above
-also answer, except the ones that start or cancel a probe.
+The section keys (`Tab`, the digits), `?`, `d` for the radio details and the Network
+navigation keys above also answer, except the ones that start or cancel a probe.
 
 Back: [README](../README.md) · [all docs](README.md)

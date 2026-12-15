@@ -167,6 +167,34 @@ pub fn prune(path: &Path, keep: u64, now: u64) -> std::io::Result<usize> {
     Ok(kept.len())
 }
 
+/// The widest pace a recording may claim: a day. The radio windows multiply
+/// the pace, and the file is arbitrary input, so a stamp far in the future
+/// must not make the session's own arithmetic wrap.
+const CADENCE_MAX_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The pace a recording was sampled at, in milliseconds: the median spacing
+/// between frames that carry a later `at` than the one before. A recording is
+/// written every `--interval` seconds plus the time the read took, on a clock
+/// with whole seconds, so the spacings scatter around the interval and the
+/// median keeps a single long pause from setting the pace. `None` when fewer
+/// than two frames advance the clock.
+pub fn cadence_ms(frames: &[RecordFrame]) -> Option<u64> {
+    let mut steps: Vec<u64> = frames
+        .windows(2)
+        .filter_map(|w| w[1].at.checked_sub(w[0].at))
+        .filter(|&d| d > 0)
+        .collect();
+    if steps.is_empty() {
+        return None;
+    }
+    steps.sort_unstable();
+    Some(
+        steps[steps.len() / 2]
+            .saturating_mul(1000)
+            .min(CADENCE_MAX_MS),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +343,48 @@ mod tests {
             "the temp file is renamed, never left beside the recording"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_sets_its_own_pace() {
+        let frames = |ats: &[u64]| -> Vec<RecordFrame> {
+            ats.iter()
+                .map(|&at| RecordFrame::new(at, Snapshot::default()))
+                .collect()
+        };
+        // `record --interval 2` on a whole-second clock: the read time makes
+        // some steps 3 s, and one long pause does not set the pace.
+        assert_eq!(
+            cadence_ms(&frames(&[10, 12, 14, 17, 19, 21, 24, 26, 60, 62])),
+            Some(2_000)
+        );
+        assert_eq!(
+            cadence_ms(&frames(&[100, 100, 105, 105, 110])),
+            Some(5_000),
+            "frames on the same second carry no step"
+        );
+        assert_eq!(cadence_ms(&frames(&[7])), None);
+        assert_eq!(cadence_ms(&frames(&[7, 7])), None);
+        assert_eq!(cadence_ms(&frames(&[9, 4])), None, "a clock that runs back");
+    }
+
+    #[test]
+    fn a_wild_stamp_cannot_set_a_pace_that_overflows() {
+        let frames = |ats: &[u64]| -> Vec<RecordFrame> {
+            ats.iter()
+                .map(|&at| RecordFrame::new(at, Snapshot::default()))
+                .collect()
+        };
+        for ats in [
+            vec![0, 7_000_000_000_000_000],
+            vec![0, u64::MAX],
+            vec![0, 1 << 53, 1 << 54],
+        ] {
+            let got = cadence_ms(&frames(&ats)).expect("a pace");
+            assert_eq!(got, CADENCE_MAX_MS, "{ats:?}");
+            assert!(got.max(2_000).checked_mul(3).is_some());
+        }
+        // A real pace is untouched by the cap.
+        assert_eq!(cadence_ms(&frames(&[0, 300])), Some(300_000));
     }
 }

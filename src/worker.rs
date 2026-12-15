@@ -37,8 +37,8 @@ pub enum Cmd {
         payload: BandPayload,
         intent: WriteIntent,
         /// Send the write even when the device already reports the target mask.
-        /// The revert needs it: by the time `u` is pressed the apply it undoes
-        /// has landed, so the device matches the payload it must be sent.
+        /// The revert needs it: by the time its review is confirmed the apply it
+        /// undoes has landed, so the device matches the payload it must be sent.
         force: bool,
     },
     ApplyDns {
@@ -78,6 +78,71 @@ pub enum Cmd {
     SmsOp(crate::app::SmsPlan),
     /// Read one page of the inbox and hand it to the tab that asked for it.
     SmsList(u32),
+}
+
+/// Whether a command changes the device. The worker refuses every `Write`
+/// when the session was started without `--allow-write`, whatever key or path
+/// produced it, so a gate missed in the UI still sends nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritePolicy {
+    Read,
+    Write,
+}
+
+/// The policy of each command. The match names every variant and the lint
+/// forbids a catch-all arm, so a new command does not compile until someone
+/// decides whether it writes.
+#[deny(clippy::wildcard_enum_match_arm)]
+pub fn write_policy(cmd: &Cmd) -> WritePolicy {
+    match cmd {
+        Cmd::ApplyBands { .. }
+        | Cmd::ApplyDns { .. }
+        | Cmd::Renew { .. }
+        | Cmd::ApplyWifi { .. }
+        | Cmd::Restart
+        | Cmd::SmsOp(_) => WritePolicy::Write,
+        Cmd::Refresh
+        | Cmd::Pause(_)
+        | Cmd::SetInterval(_)
+        | Cmd::Stop(_)
+        | Cmd::Ping(..)
+        | Cmd::SpeedTest(..)
+        | Cmd::Extras
+        | Cmd::Dump(_)
+        | Cmd::SmsList(_) => WritePolicy::Read,
+    }
+}
+
+/// The text both gates answer with, so the UI and the worker say one thing.
+pub const WRITES_OFF: &str = "writes are off: start with --allow-write";
+
+/// The answer to a write the session may not make: a failed write for the
+/// commands that carry an intent, an error line for `Restart` and `SmsOp`,
+/// which carry no intent to echo back. A read never reaches it; the match
+/// still names every command so a new write cannot compile without its text.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn refuse_write(cmd: Cmd, ev_tx: &Sender<Ev>) {
+    let ev = match cmd {
+        Cmd::ApplyBands { intent, .. }
+        | Cmd::ApplyDns { intent, .. }
+        | Cmd::Renew { intent }
+        | Cmd::ApplyWifi { intent, .. } => Ev::Write(WriteState::Failed {
+            intent,
+            err: WRITES_OFF.into(),
+        }),
+        Cmd::Restart => Ev::Error(format!("restart refused: {WRITES_OFF}")),
+        Cmd::SmsOp(_) => Ev::Error(format!("sms not changed: {WRITES_OFF}")),
+        Cmd::Refresh
+        | Cmd::Pause(_)
+        | Cmd::SetInterval(_)
+        | Cmd::Stop(_)
+        | Cmd::Ping(..)
+        | Cmd::SpeedTest(..)
+        | Cmd::Extras
+        | Cmd::Dump(_)
+        | Cmd::SmsList(_) => Ev::Error(format!("read refused: {WRITES_OFF}")),
+    };
+    let _ = ev_tx.send(ev);
 }
 
 #[derive(Debug)]
@@ -770,8 +835,10 @@ fn collect_failed(
 /// Backoff ladder for a lost session (plan §4.1): 2/5/10/20s inside a 60s window.
 const BACKOFF: [u64; 4] = [2, 5, 10, 20];
 
-pub fn spawn(cfg: Config, password: String) -> (Sender<Cmd>, Receiver<Ev>) {
-    spawn_at(cfg, password, crate::events::path())
+/// `allow_write` is the session's `--allow-write`: without it the worker answers
+/// every write command with a refusal and sends nothing to the router.
+pub fn spawn(cfg: Config, password: String, allow_write: bool) -> (Sender<Cmd>, Receiver<Ev>) {
+    spawn_at(cfg, password, crate::events::path(), allow_write)
 }
 
 /// The log path is a parameter so a test can pass `None`: a suite that writes the
@@ -780,12 +847,13 @@ pub fn spawn_at(
     cfg: Config,
     password: String,
     log: Option<PathBuf>,
+    allow_write: bool,
 ) -> (Sender<Cmd>, Receiver<Ev>) {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ev_tx, ev_rx) = channel::<Ev>();
     std::thread::Builder::new()
         .name("routwatch-router".into())
-        .spawn(move || run(cfg, password, log, cmd_rx, ev_tx))
+        .spawn(move || run(cfg, password, log, allow_write, cmd_rx, ev_tx))
         .expect("spawn router thread");
     (cmd_tx, ev_rx)
 }
@@ -794,6 +862,7 @@ fn run(
     cfg: Config,
     password: String,
     log: Option<PathBuf>,
+    allow_write: bool,
     cmd_rx: Receiver<Cmd>,
     ev_tx: Sender<Ev>,
 ) {
@@ -846,7 +915,16 @@ fn run(
                 .expect("three deadlines")
                 .saturating_duration_since(Instant::now())
         };
-        match cmd_rx.recv_timeout(wait) {
+        let got = match cmd_rx.recv_timeout(wait) {
+            // The second gate: the UI refuses first, and this one holds for any
+            // path the UI missed.
+            Ok(cmd) if !allow_write && write_policy(&cmd) == WritePolicy::Write => {
+                refuse_write(cmd, &ev_tx);
+                continue;
+            }
+            other => other,
+        };
+        match got {
             Ok(Cmd::Stop(ack)) => {
                 if client.is_authed() {
                     client.logout();
@@ -1315,7 +1393,8 @@ mod tests {
     ) -> (Sender<Cmd>, Receiver<Ev>) {
         let cfg = cfg_for(mock);
         let password = cfg.router.password.clone();
-        spawn_at(cfg, password, log)
+        // The worker tests drive writes against the mock, so they hold the flag.
+        spawn_at(cfg, password, log, true)
     }
 
     #[test]
@@ -1615,7 +1694,7 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
         cfg.app.verify_secs = 6;
         let log = crate::events::path().expect("a log path under the isolated home");
         let password = cfg.router.password.clone();
-        let (tx, rx) = spawn_at(cfg, password, Some(log.clone()));
+        let (tx, rx) = spawn_at(cfg, password, Some(log.clone()), true);
 
         // The command is answered after the first login, and this test wants the
         // renew it asked for rather than a reconnect.
@@ -1726,5 +1805,182 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
             other => panic!("expected a failure, got {other:?}"),
         }
         assert!(body.contains("link down"), "{body}");
+    }
+
+    /// Every write command, one of each, sent to a worker started without
+    /// `--allow-write`: each is answered with a refusal and none reaches the
+    /// device, while a read on the same worker still answers.
+    #[test]
+    fn the_worker_refuses_a_write_it_was_not_allowed() {
+        let _home = crate::test_env::isolate_data_home("worker-read-only");
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::H122373);
+        let cfg = cfg_for(&mock);
+        let password = cfg.router.password.clone();
+        let (tx, rx) = spawn_at(cfg, password, None, false);
+        let mut waited = 0u32;
+        while mock.logins() == 0 && waited < 100 {
+            std::thread::sleep(Duration::from_millis(50));
+            waited += 1;
+        }
+        assert!(mock.logins() >= 1, "the worker never logged in");
+        let writes_seen = || mock.posts() - mock.logins();
+        let before = writes_seen();
+
+        let bands = WriteIntent::ApplyBands {
+            mode: "03".into(),
+            bands: vec![1, 3],
+            mask: "5".into(),
+            option: None,
+        };
+        let cmds = vec![
+            Cmd::ApplyBands {
+                payload: BandPayload {
+                    network_mode: "03".into(),
+                    network_band: "5".into(),
+                    lte_band: "5".into(),
+                    network_option: None,
+                },
+                intent: bands,
+                force: true,
+            },
+            Cmd::ApplyDns {
+                primary: "192.0.2.1".into(),
+                secondary: "192.0.2.2".into(),
+                reset: false,
+                intent: WriteIntent::SetDns {
+                    primary: "192.0.2.1".into(),
+                    secondary: "192.0.2.2".into(),
+                },
+            },
+            Cmd::Renew {
+                intent: WriteIntent::RenewIp,
+            },
+            Cmd::ApplyWifi {
+                index: "1".into(),
+                on: false,
+                intent: WriteIntent::SetWifi {
+                    index: "1".into(),
+                    on: false,
+                    last_on: false,
+                },
+            },
+            Cmd::Restart,
+            Cmd::SmsOp(crate::app::SmsPlan {
+                op: crate::write::SmsOp::Delete,
+                indices: vec!["40001".into()],
+            }),
+        ];
+        let sent = cmds.len();
+        for cmd in cmds {
+            assert_eq!(write_policy(&cmd), WritePolicy::Write, "{cmd:?}");
+            tx.send(cmd).unwrap();
+        }
+        let mut refusals = 0;
+        while refusals < sent {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("a refusal") {
+                Ev::Write(WriteState::Failed { err, .. }) => {
+                    assert_eq!(err, WRITES_OFF);
+                    refusals += 1;
+                }
+                Ev::Write(other) => panic!("a refused write moved on: {other:?}"),
+                Ev::Error(e) if e.contains(WRITES_OFF) => refusals += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(writes_seen(), before, "a refused write reached the device");
+        assert_eq!(mock.sms_writes(), 0, "the inbox was changed");
+        assert_eq!(mock.dhcp_posts(), 0, "dhcp settings were posted");
+        assert_eq!(mock.link_downs(), 0, "the link was switched off");
+
+        tx.send(Cmd::SmsList(1)).unwrap();
+        let answered = loop {
+            match rx.recv_timeout(Duration::from_secs(30)).expect("a page") {
+                Ev::SmsPage { .. } => break true,
+                Ev::Error(e) if e.contains(WRITES_OFF) => break false,
+                _ => {}
+            }
+        };
+        assert!(
+            answered,
+            "a read is not a write: the inbox list must answer"
+        );
+    }
+
+    /// The policy table: one command of each kind, and the side it falls on.
+    /// The match in `write_policy` already refuses to compile without a new
+    /// variant; this pins which side each existing one is on.
+    #[test]
+    fn every_worker_command_has_a_write_policy() {
+        let (ack, _ack_rx) = std::sync::mpsc::sync_channel(0);
+        let intent = WriteIntent::RenewIp;
+        let table = vec![
+            (Cmd::Refresh, WritePolicy::Read),
+            (Cmd::Pause(true), WritePolicy::Read),
+            (Cmd::SetInterval(1_000), WritePolicy::Read),
+            (Cmd::Stop(ack), WritePolicy::Read),
+            (
+                Cmd::Ping(crate::network::ProbeRunId(1), "192.0.2.1".into()),
+                WritePolicy::Read,
+            ),
+            (
+                Cmd::SpeedTest(
+                    crate::config::Speedtest::default(),
+                    "192.0.2.1".into(),
+                    1,
+                    Arc::new(AtomicBool::new(false)),
+                ),
+                WritePolicy::Read,
+            ),
+            (Cmd::Extras, WritePolicy::Read),
+            (Cmd::Dump(PathBuf::from("dump.json")), WritePolicy::Read),
+            (Cmd::SmsList(1), WritePolicy::Read),
+            (
+                Cmd::ApplyBands {
+                    payload: BandPayload {
+                        network_mode: "03".into(),
+                        network_band: "5".into(),
+                        lte_band: "5".into(),
+                        network_option: None,
+                    },
+                    intent: intent.clone(),
+                    force: false,
+                },
+                WritePolicy::Write,
+            ),
+            (
+                Cmd::ApplyDns {
+                    primary: String::new(),
+                    secondary: String::new(),
+                    reset: true,
+                    intent: intent.clone(),
+                },
+                WritePolicy::Write,
+            ),
+            (
+                Cmd::Renew {
+                    intent: intent.clone(),
+                },
+                WritePolicy::Write,
+            ),
+            (
+                Cmd::ApplyWifi {
+                    index: "1".into(),
+                    on: true,
+                    intent,
+                },
+                WritePolicy::Write,
+            ),
+            (Cmd::Restart, WritePolicy::Write),
+            (
+                Cmd::SmsOp(crate::app::SmsPlan {
+                    op: crate::write::SmsOp::MarkRead,
+                    indices: vec!["40001".into()],
+                }),
+                WritePolicy::Write,
+            ),
+        ];
+        for (cmd, want) in &table {
+            assert_eq!(write_policy(cmd), *want, "{cmd:?}");
+        }
     }
 }
