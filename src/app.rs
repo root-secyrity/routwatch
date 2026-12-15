@@ -173,6 +173,10 @@ pub enum View {
 }
 
 impl View {
+    /// Every view `v` cycles through, in that order: what `--view` offers and
+    /// what its usage error lists.
+    pub const ALL: [View; 4] = [View::Full, View::Gauges, View::Lite, View::Dense];
+
     pub fn name(&self) -> &'static str {
         match self {
             View::Full => "full",

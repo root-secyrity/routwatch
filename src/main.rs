@@ -64,7 +64,7 @@ struct Cli {
     #[arg(long, global = true)]
     theme: Option<String>,
 
-    /// View: full, lite, dense
+    /// View: full, gauges, lite, dense
     #[arg(long, global = true)]
     view: Option<String>,
 
@@ -2845,7 +2845,8 @@ fn build_app(cli: &Cli, cfg: &config::Config) -> Result<App, ApiError> {
     let theme = cli.theme.clone().unwrap_or_else(|| cfg.app.theme.clone());
     let view = match cli.view.as_deref() {
         Some(v) => View::parse(v).ok_or_else(|| {
-            ApiError::Usage(format!("unknown view {v:?}; use full, lite or dense"))
+            let names: Vec<&str> = View::ALL.iter().map(|view| view.name()).collect();
+            ApiError::Usage(format!("unknown view {v:?}; use {}", names.join(", ")))
         })?,
         None => View::parse(&cfg.app.view).unwrap_or(View::Full),
     };
@@ -7308,5 +7309,61 @@ mod cli_tests {
             app.allow_write,
             "--allow-write must reach the app gate every TUI write passes"
         );
+    }
+
+    /// `--view` promises a list and its usage error repeats it, so both must
+    /// name every view `View::parse` answers to and nothing else.
+    #[test]
+    fn the_view_help_names_every_view_it_accepts() {
+        use clap::CommandFactory;
+        use routwatch::app::View;
+
+        let cmd = Cli::command();
+        let help = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "view")
+            .and_then(|a| a.get_help())
+            .expect("--view carries a help line")
+            .to_string();
+        let listed: Vec<&str> = help
+            .split_once(": ")
+            .expect("the view help keeps its `View: <names>` shape")
+            .1
+            .split(", ")
+            .collect();
+        for view in View::ALL {
+            assert!(
+                listed.contains(&view.name()),
+                "--view help never names {:?}: {help}",
+                view.name()
+            );
+        }
+        for word in &listed {
+            assert!(
+                View::parse(word).is_some(),
+                "--view help advertises {word:?}, which is not a view"
+            );
+        }
+        assert_eq!(
+            listed.len(),
+            View::ALL.len(),
+            "the list repeats or misses one"
+        );
+
+        let cfg = routwatch::config::Config::default();
+        let cli = Cli::parse_from(["routwatch", "--view", "bogus"]);
+        match build_app(&cli, &cfg) {
+            Err(super::ApiError::Usage(msg)) => {
+                for view in View::ALL {
+                    assert!(
+                        msg.contains(view.name()),
+                        "the usage error hides {:?}: {msg}",
+                        view.name()
+                    );
+                }
+            }
+            Err(other) => panic!("an unknown view is a usage error: {other:?}"),
+            Ok(_) => panic!("an unknown view is refused"),
+        }
     }
 }
