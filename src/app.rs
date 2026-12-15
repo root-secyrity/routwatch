@@ -282,12 +282,7 @@ pub fn resolve_signal_panel(snap: Option<&Snapshot>) -> SignalPanel {
     let Some(s) = snap else {
         return SignalPanel::LteGauges;
     };
-    let has_nr_reading = s
-        .signal
-        .nr
-        .as_ref()
-        .map(|n| n.rsrp_dbm.is_some() || n.rsrq_db.is_some() || n.sinr_db.is_some())
-        .unwrap_or(false);
+    let has_nr_reading = s.signal.nr.as_ref().is_some_and(|n| n.has_reading());
     if has_nr_reading {
         return SignalPanel::NrGauges;
     }
@@ -308,7 +303,7 @@ pub enum PresetSaved {
 /// One align read from a snapshot's signal block: its PCI, its downlink
 /// carrier and its band number, so the engine keys a cell the way the catalog
 /// does.
-fn align_sample(signal: &crate::model::Signal, at_ms: u64, sinr_db: f64) -> AlignSample {
+pub(crate) fn align_sample(signal: &crate::model::Signal, at_ms: u64, sinr_db: f64) -> AlignSample {
     let (earfcn_dl, _) = signal
         .earfcn
         .as_deref()
@@ -1029,7 +1024,12 @@ impl App {
                 .net
                 .replay
                 .unwrap_or_else(|| self.started.elapsed().as_millis() as u64);
-            match snap.signal.sinr_db.map(f64::from).filter(|v| v.is_finite()) {
+            match snap
+                .signal
+                .sinr_db
+                .map(f64::from)
+                .filter(|v| crate::network::radio::plausible_sinr(*v))
+            {
                 Some(sinr) => {
                     self.align_samples
                         .push_back(align_sample(&snap.signal, at_ms, sinr));
@@ -1066,18 +1066,25 @@ impl App {
             self.speed_peak_dl = self.speed_peak_dl.max(snap.traffic.dl_rate_bytes);
             self.speed_peak_ul = self.speed_peak_ul.max(snap.traffic.ul_rate_bytes);
         }
-        let push = |q: &mut VecDeque<f64>, v: Option<f32>| {
-            if let Some(x) = v {
-                q.push_back(x as f64);
-                while q.len() > HISTORY {
-                    q.pop_front();
+        // A value outside the accept range is not a reading a chart may draw.
+        let push =
+            |q: &mut VecDeque<f64>, v: Option<f32>, range: crate::network::radio::MetricRange| {
+                if let Some(x) = v.filter(|x| range.holds(*x)) {
+                    q.push_back(x as f64);
+                    while q.len() > HISTORY {
+                        q.pop_front();
+                    }
                 }
-            }
-        };
+            };
         if new_sample {
-            push(&mut self.history_rsrp, snap.signal.rsrp_dbm);
-            push(&mut self.history_rsrq, snap.signal.rsrq_db);
-            push(&mut self.history_sinr, snap.signal.sinr_db);
+            let accept = crate::network::radio::RADIO_ACCEPT_RANGE;
+            push(
+                &mut self.history_rsrp,
+                snap.signal.rsrp_dbm,
+                accept.rsrp_dbm,
+            );
+            push(&mut self.history_rsrq, snap.signal.rsrq_db, accept.rsrq_db);
+            push(&mut self.history_sinr, snap.signal.sinr_db, accept.sinr_db);
         }
 
         if let Some(c) = snap.clients.len().checked_sub(1) {
@@ -2589,15 +2596,18 @@ impl App {
 
     fn radio_now(&self) -> Option<SpeedContext> {
         let s = self.snap.as_ref()?;
+        let accept = crate::network::radio::RADIO_ACCEPT_RANGE;
         Some(SpeedContext {
             net_type: s.connection.net_type.clone(),
             // `band` is the label ("LTE B3"); `earfcn` is the channel number and
             // would print a bare integer where a band belongs (`src/model.rs:35`).
             band_at_start: self.speed_band_at_start.clone(),
             band: s.signal.band.clone().unwrap_or_else(|| "-".into()),
-            rsrp_dbm: s.signal.rsrp_dbm,
-            rsrq_db: s.signal.rsrq_db,
-            sinr_db: s.signal.sinr_db,
+            // The context a speed row keeps for later comparison: a value no
+            // UE can report is left out like everywhere else.
+            rsrp_dbm: s.signal.rsrp_dbm.filter(|v| accept.rsrp_dbm.holds(*v)),
+            rsrq_db: s.signal.rsrq_db.filter(|v| accept.rsrq_db.holds(*v)),
+            sinr_db: s.signal.sinr_db.filter(|v| accept.sinr_db.holds(*v)),
             router_peak_dl: self.speed_peak_dl,
             router_peak_ul: self.speed_peak_ul,
         })
@@ -2853,6 +2863,30 @@ mod tests {
     /// arrives on such a read must still retire the old cell's verdict: the
     /// title names the new cell, and the direction and peak under it belonged
     /// to the one that was left.
+    #[test]
+    fn a_reading_outside_the_accept_range_reaches_no_chart() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        let mut s = fixture_snap();
+        s.signal.sinr_db = Some(55.0);
+        s.signal.rsrp_dbm = Some(-20.0);
+        s.signal.rsrq_db = Some(-9.0);
+        app.net.replay_frame(1_000, None);
+        app.on_snapshot(s, 10);
+        assert!(app.align_samples.is_empty(), "{:?}", app.align_samples);
+        assert!(app.history_sinr.is_empty() && app.history_rsrp.is_empty());
+        assert_eq!(app.history_rsrq.len(), 1, "an in-range metric still counts");
+        assert_eq!(
+            app.net.radio.samples().last().map(|r| r.out_of_range),
+            Some(2)
+        );
+    }
+
     #[test]
     fn a_new_cell_without_a_reading_hides_the_old_verdict() {
         let mut app = App::new(

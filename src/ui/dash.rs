@@ -397,7 +397,9 @@ fn radio(f: &mut Frame, area: Rect, app: &App) {
 /// "not exposed" is not worth a rectangle of the screen.
 fn nr_line(app: &App) -> Line<'static> {
     let t = &app.theme;
-    match app.snap.as_ref().and_then(|s| s.signal.nr.clone()) {
+    let nr = app.snap.as_ref().and_then(|s| s.signal.nr.clone());
+    let partial = nr.is_some();
+    match nr.filter(|n| n.has_figure()) {
         Some(nr) => Line::from(Span::styled(
             format!(
                 " 5G   n{} · RSRP {} dBm · SINR {} dB",
@@ -412,7 +414,11 @@ fn nr_line(app: &App) -> Line<'static> {
             Style::default().fg(t.fg),
         )),
         None => Line::from(Span::styled(
-            " 5G   not exposed by this firmware",
+            if partial {
+                " 5G   no NR figure in this read"
+            } else {
+                " 5G   not exposed by this firmware"
+            },
             Style::default().fg(t.dim),
         )),
     }

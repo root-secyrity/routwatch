@@ -1336,14 +1336,7 @@ fn ledger_table_rows(
         .as_deref()
         .map(crate::signal_history::parse_earfcn)
         .unwrap_or((None, None));
-    let pci = sample_pci.or(sig.pci).and_then(|p| u16::try_from(p).ok());
-    let serving = pci.and_then(|pci| match dl {
-        Some(earfcn_dl) => Some(crate::cells::CellKey::Carrier { earfcn_dl, pci }),
-        None => sig
-            .band
-            .clone()
-            .map(|band| crate::cells::CellKey::Unkeyed { band, pci }),
-    });
+    let serving = crate::cells::key_of_parts(sample_pci.or(sig.pci), dl, sig.band.as_deref());
     let mut out = vec![header];
     // One row of the table is the header and one is the line that says what was
     // left out, so the cells printed are what remains between them.
@@ -2216,7 +2209,8 @@ fn speed_lines(app: &App) -> Vec<Line<'static>> {
 
 fn nr_lines(app: &App) -> Vec<Line<'static>> {
     let t = &app.theme;
-    match app.snap.as_ref().and_then(|s| s.signal.nr.as_ref()) {
+    let nr = app.snap.as_ref().and_then(|s| s.signal.nr.as_ref());
+    match nr.filter(|n| n.has_figure()) {
         Some(nr) => vec![
             kv(
                 "RSRP",
@@ -2243,11 +2237,15 @@ fn nr_lines(app: &App) -> Vec<Line<'static>> {
                 .as_ref()
                 .map(|s| s.connection.endc)
                 .unwrap_or(false);
+            // A partial NR block (an MCS, a bandwidth) is no NR figure, and
+            // the ENDC line is then still the only NR fact worth a row.
+            let why = if nr.is_some() {
+                "no NR figure in this read"
+            } else {
+                "not exposed by this firmware"
+            };
             vec![
-                Line::from(Span::styled(
-                    "not exposed by this firmware",
-                    Style::default().fg(t.dim),
-                )),
+                Line::from(Span::styled(why, Style::default().fg(t.dim))),
                 Line::from(Span::styled(
                     format!(
                         "ENDC {} · NR bars {}",

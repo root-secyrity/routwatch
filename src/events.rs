@@ -395,7 +395,7 @@ impl Watch {
 }
 
 /// The cell this read names, through the same key the catalog stores.
-fn cell_key(snap: &crate::model::Snapshot) -> Option<crate::cells::CellKey> {
+pub(crate) fn cell_key(snap: &crate::model::Snapshot) -> Option<crate::cells::CellKey> {
     crate::signal_history::Row::from_snapshot(snap, 0)
         .as_ref()
         .and_then(crate::cells::key_from_row)

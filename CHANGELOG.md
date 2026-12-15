@@ -43,7 +43,25 @@ back, and the Align verdict waits for evidence**
   is rebuilt on each new read instead of staying on the first frame.
 - **Non-finite readings are not readings**: a signal figure that parses to infinity or NaN is
   dropped, and a sweep CSV (`preview --align-fixture`) refuses such a row with its line number.
-  Range limits are not part of this release.
+- **A value no UE can report enters no computation**: RSRP, RSRQ and SINR outside the union of
+  the LTE and NR reporting ranges (ETSI TS 136 133 and TS 138 133, V19.6.0) are counted in the
+  radio sample and kept out of the Align engine, the signal graphs, the cell catalog's best SINR,
+  the band advice medians, the `compare` verdict and the speed-test context, and a sweep CSV
+  refuses such a row with its line number. The snapshot and the signal log still show what the
+  firmware sent. `docs/limits.md` lists the reporting, observed, accepted and classification ranges.
+- **A partial NR reading is kept**: any one NR field with a value now keeps the NR block, so a
+  firmware that sends only an NR uplink MCS or frequency no longer loses it. Empty NR tags still
+  mean no NR block. A block with no NR RSRP, RSRQ, SINR or band reads `no NR figure in this
+  read` on the dashboard, the Signal tab and `routwatch status`.
+
+### Added
+
+- **Exact frequencies**: when the firmware reports a frequency in kHz, `snapshot --json` also
+  carries `dl_khz` and `ul_khz`, so a 100 kHz raster step such as 1812.5 MHz is not cut to
+  1812. `dl_mhz` and `ul_mhz` are unchanged.
+- **One cell and carrier identity for every radio view**: the radio samples carry the downlink
+  ARFCN, and the catalog, the event watcher and the radio views key a cell by one rule
+  (carrier and PCI, the band standing in for a missing carrier). A blank band is no longer a key.
 
 ### Compatibility
 

@@ -178,11 +178,11 @@ fn mean_of<'a>(reads: impl Iterator<Item = &'a AlignSample>) -> Option<f64> {
 /// The peak only covers the current serving cell: a cell change starts a new
 /// segment, and the best average of the old cell is not this cell's peak.
 pub fn align_engine(samples: &[AlignSample], now_ms: u64) -> AlignView {
-    // A value that is not finite is not a reading: one `inf` would make every
-    // average after it `inf`.
+    // A value outside the accept range is not a reading, and neither is one
+    // that is not finite: one `inf` would make every average after it `inf`.
     let mut sorted: Vec<AlignSample> = samples
         .iter()
-        .filter(|s| s.sinr_db.is_finite())
+        .filter(|s| crate::network::radio::plausible_sinr(s.sinr_db))
         .copied()
         .collect();
     sorted.sort_by_key(|s| s.at_ms);
@@ -357,7 +357,7 @@ fn last_cell_change(samples: &[AlignSample]) -> usize {
 /// The first three columns are required. `band` (`B3` or `3`) and `earfcn`
 /// (the downlink carrier) are read when present and feed the cell identity;
 /// `rsrp_dbm` keeps a row readable by hand and is ignored. A `sinr_db` that is
-/// not a finite number is a broken row. A first line whose first field is `at_ms` is a
+/// not a finite number, or that lies outside the accept range, is a broken row. A first line whose first field is `at_ms` is a
 /// header, blank lines are skipped, and every field is trimmed, so a file with
 /// CRLF endings parses. An empty `pci` is a read that carried no cell. Errors
 /// name the 1-based physical line, so a hand-edited sweep points at the row
@@ -388,6 +388,13 @@ pub fn sweep_from_csv(text: &str) -> Result<Vec<AlignSample>, String> {
             .ok()
             .filter(|v: &f64| v.is_finite())
             .ok_or_else(|| format!("line {n}: sinr_db is not a number: {:?}", cells[1]))?;
+        if !crate::network::radio::plausible_sinr(sinr_db) {
+            let r = crate::network::radio::RADIO_ACCEPT_RANGE.sinr_db;
+            return Err(format!(
+                "line {n}: sinr_db {sinr_db} is outside the accept range {} to {} dB",
+                r.lo, r.hi
+            ));
+        }
         let pci = if cells[2].is_empty() {
             None
         } else {
@@ -938,8 +945,8 @@ mod tests {
 
     /// A sweep row is a reading. A value that is not a finite number is a
     /// broken row, and the engine must never average it: one `inf` makes every
-    /// later average `inf`. Range checks on finite values are a separate rule
-    /// and are not made here.
+    /// later average `inf`. A finite value outside the accept range is broken
+    /// the same way; the range edges are readings.
     #[test]
     fn sweep_from_csv_rejects_a_reading_no_radio_reports() {
         for bad in ["NaN", "inf", "-inf", "infinity", "1e999"] {
@@ -949,10 +956,18 @@ mod tests {
             assert!(err.contains("line 2"), "{bad}: {err}");
             assert!(err.contains("sinr_db"), "{bad}: {err}");
         }
-        // The band the tab itself draws is a reading, edges included.
-        let ok =
-            sweep_from_csv("at_ms,sinr_db,pci\n0,30,1\n1000,-10,1\n").expect("the band itself");
-        assert_eq!(ok.len(), 2);
+        for far in ["55", "-30"] {
+            let err = sweep_from_csv(&format!("at_ms,sinr_db,pci\n0,1,1\n1000,{far},1\n"))
+                .expect_err(far);
+            assert!(
+                err.contains("line 3") && err.contains("accept range"),
+                "{far}: {err}"
+            );
+        }
+        // The band the tab itself draws is a reading, and so are the range edges.
+        let ok = sweep_from_csv("at_ms,sinr_db,pci\n0,30,1\n1000,-10,1\n2000,40,1\n3000,-23,1\n")
+            .expect("the band itself");
+        assert_eq!(ok.len(), 4);
     }
 
     /// A hold time is time the direction was being measured. A stretch with no

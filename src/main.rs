@@ -5122,13 +5122,15 @@ fn print_human(s: &Snapshot) {
             c.freq.as_deref().unwrap_or("")
         );
     }
-    if let Some(nr) = &sig.nr {
+    if let Some(nr) = sig.nr.as_ref().filter(|n| n.has_figure()) {
         println!(
             "5g       RSRP {} · SINR {} · {}",
             opt(nr.rsrp_dbm, "dBm"),
             opt(nr.sinr_db, "dB"),
             nr.band.as_deref().unwrap_or("-")
         );
+    } else if sig.nr.is_some() {
+        println!("5g       no NR figure in this read");
     } else {
         println!("5g       not exposed by this firmware");
     }

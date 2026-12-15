@@ -83,6 +83,33 @@ why each one is stated instead of hidden.
   not), the LTE anchor's gauges stay in view instead of the NR view hiding them:
   beside the NR gauges or the list of NR fields in even halves, and with the bars
   alone the bars sit on the LTE heading, which gives the LTE gauges the full width.
+- **A partial NR reading is kept**: any one NR tag with a value (an uplink MCS or
+  an uplink frequency is enough) keeps the `nr` block, and every tag the firmware
+  left empty stays empty. A read whose NR tags are all empty, as in the H122-373
+  capture the parser tests pin, still has no NR block.
+- **A frequency keeps its 100 kHz step**: `dl_mhz` and `ul_mhz` stay whole MHz, and
+  when the firmware sends kHz (`1812500kHz`) the snapshot also carries `dl_khz` and
+  `ul_khz` with the exact value. A frequency sent without a unit has no kHz field.
+- **Four ranges, four jobs**: a SINR, RSRP or RSRQ value is judged against these,
+  and they are not interchangeable.
+  1. *Reporting range of the standard*, the widest value a UE can signal:
+     LTE RSRP -156 to -44 dBm, RSRQ -34 to 2.5 dB (extended range), RS-SINR -23 to
+     40 dB (ETSI TS 136 133 V19.6.0, clauses 9.1.4, 9.1.7, 9.1.17.1); NR SS-RSRP
+     -156 to -31 dBm (L3), SS-RSRQ -43 to 20 dB, SS-SINR -23 to 40 dB (ETSI TS 138 133
+     V19.6.0, clauses 10.1.6, 10.1.11.1, 10.1.16.1). RSSI has no reporting range on a
+     licensed carrier, so routwatch applies none to it.
+  2. *What the reference router sent*: on the H122-373 (11.0.2.21), 4320 minute rows
+     from 2026-11-21 to 2026-12-15 spanned RSRP -113 to -95 dBm, RSRQ -14 to -3 dB and
+     SINR -5 to 10 dB, all LTE.
+  3. *What routwatch accepts* (`RADIO_ACCEPT_RANGE`): the union of both reporting
+     ranges, RSRP -156 to -31 dBm, RSRQ -43 to 20 dB, SINR -23 to 40 dB, so no value a
+     UE may report is refused. A value outside is counted in the radio sample
+     (`out_of_range`) and enters no average, peak, median, chart, `compare` verdict or
+     speed-test context, and a sweep CSV refuses it with its line number; the snapshot
+     and the signal log still show what the firmware sent.
+  4. *Classification bounds*, the good, fair and poor cuts of the gauges: RSRP -80 and
+     -100 dBm, RSRQ -10 and -15 dB, SINR 20 and 10 dB. These are display bands, not
+     limits, and say nothing about whether a value is valid.
 - **LINK · PHY bars show a spec domain, not a verdict**: the Signal tab draws MCS
   over 0 to 28, CQI over 0 to 15 and UE transmit power over -40 to 23 dBm (power
   class 3) for each leg it has, when the screen leaves the signal graphs their

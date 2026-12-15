@@ -9,6 +9,11 @@ pub struct Nr {
     pub band: Option<String>,
     pub dl_mhz: Option<u32>,
     pub ul_mhz: Option<u32>,
+    /// The kHz form, as on `Signal::dl_khz`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dl_khz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ul_khz: Option<u32>,
     pub dl_mcs: Option<u8>,
     pub ul_mcs: Option<u8>,
     /// `nrearfcn`, kept as the firmware writes it: `DL:528980 UL:528980`.
@@ -26,6 +31,19 @@ pub struct Nr {
     pub txpower_dbm: Option<f32>,
 }
 
+impl Nr {
+    /// An NR RSRP, RSRQ or SINR. The other NR fields describe the carrier and
+    /// are kept, but they are no measurement of the NR leg.
+    pub fn has_reading(&self) -> bool {
+        self.rsrp_dbm.is_some() || self.rsrq_db.is_some() || self.sinr_db.is_some()
+    }
+
+    /// Enough to print an NR line: a reading, or the band the frequency names.
+    pub fn has_figure(&self) -> bool {
+        self.has_reading() || self.band.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Signal {
     pub rsrp_dbm: Option<f32>,
@@ -35,6 +53,12 @@ pub struct Signal {
     pub band: Option<String>,
     pub dl_mhz: Option<u32>,
     pub ul_mhz: Option<u32>,
+    /// The same frequency in kHz when the firmware sends kHz, so a 100 kHz
+    /// raster step such as 1812.5 MHz is not cut to 1812.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dl_khz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ul_khz: Option<u32>,
     pub dl_bw: Option<String>,
     pub ul_bw: Option<String>,
     pub earfcn: Option<String>,

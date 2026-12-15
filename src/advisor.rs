@@ -250,8 +250,18 @@ pub fn advise(input: &Input) -> Advice {
 
     let mut served: Vec<Served> = Vec::new();
     for (band, rows) in &by_band {
-        let rsrp: Vec<f32> = rows.iter().filter_map(|r| r.rsrp_dbm).collect();
-        let sinr: Vec<f32> = rows.iter().filter_map(|r| r.sinr_db).collect();
+        // A recorded value outside the accept range is no reading for a median.
+        let accept = crate::network::radio::RADIO_ACCEPT_RANGE;
+        let rsrp: Vec<f32> = rows
+            .iter()
+            .filter_map(|r| r.rsrp_dbm)
+            .filter(|v| accept.rsrp_dbm.holds(*v))
+            .collect();
+        let sinr: Vec<f32> = rows
+            .iter()
+            .filter_map(|r| r.sinr_db)
+            .filter(|v| accept.sinr_db.holds(*v))
+            .collect();
         let numbers: Vec<u8> = vec![band.parse().unwrap_or(0)];
         let (downs, measurements) = speed_for(input.speed, &numbers, since, input.now_unix);
         served.push(Served {
@@ -483,12 +493,15 @@ fn local_day(unix: u64) -> String {
 }
 
 fn best_sinr(rows: &[&crate::signal_history::Row]) -> Option<f32> {
-    rows.iter().filter_map(|r| r.sinr_db).fold(None, |acc, v| {
-        Some(match acc {
-            Some(a) => a.max(v),
-            None => v,
+    rows.iter()
+        .filter_map(|r| r.sinr_db)
+        .filter(|v| crate::network::radio::RADIO_ACCEPT_RANGE.sinr_db.holds(*v))
+        .fold(None, |acc, v| {
+            Some(match acc {
+                Some(a) => a.max(v),
+                None => v,
+            })
         })
-    })
 }
 
 /// The seconds a day was actually read: each distinct sample slot counted once.
@@ -755,6 +768,23 @@ mod tests {
         let mut input = input(rows, 0);
         input.smear_ms = None;
         input
+    }
+
+    /// A recorded value outside the accept range stays a row but moves no median.
+    #[test]
+    fn a_recorded_value_outside_the_accept_range_moves_no_median() {
+        let mut rows = vec![
+            row(9_900, "3", -100.0),
+            row(9_950, "3", -100.0),
+            row(9_970, "3", -20.0),
+            row(9_990, "3", -20.0),
+        ];
+        rows[2].sinr_db = Some(99.0);
+        rows[3].sinr_db = Some(99.0);
+        let advice = advise(&input_without_a_smear(&rows));
+        let b3 = advice.served.iter().find(|s| s.band == "3").unwrap();
+        assert_eq!(b3.rows, 4);
+        assert_eq!((b3.rsrp_median, b3.sinr_median), (Some(-100.0), Some(10.0)));
     }
 
     #[test]

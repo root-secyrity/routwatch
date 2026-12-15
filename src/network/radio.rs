@@ -13,6 +13,93 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::speed::PhaseSpan;
 use super::{NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId, ProbeTarget, TargetKind};
 
+/// The closed range one metric may take, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MetricRange {
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl MetricRange {
+    const fn union(&self, o: &MetricRange) -> MetricRange {
+        MetricRange {
+            lo: self.lo.min(o.lo),
+            hi: self.hi.max(o.hi),
+        }
+    }
+
+    pub fn holds(&self, v: f32) -> bool {
+        v.is_finite() && v >= self.lo && v <= self.hi
+    }
+}
+
+/// One range for each metric a radio sample averages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadioRange {
+    pub rsrp_dbm: MetricRange,
+    pub rsrq_db: MetricRange,
+    pub sinr_db: MetricRange,
+}
+
+impl RadioRange {
+    const fn union(&self, o: &RadioRange) -> RadioRange {
+        RadioRange {
+            rsrp_dbm: self.rsrp_dbm.union(&o.rsrp_dbm),
+            rsrq_db: self.rsrq_db.union(&o.rsrq_db),
+            sinr_db: self.sinr_db.union(&o.sinr_db),
+        }
+    }
+}
+
+/// The reporting ranges of the standards, LTE first, then NR, each the widest
+/// range a UE may report (ETSI texts V19.6.0, 2026-10):
+/// TS 36.133 9.1.4 RSRP, 9.1.7 RSRQ (extended range) and 9.1.17.1 RS-SINR;
+/// TS 38.133 10.1.6 SS-RSRP (L3), 10.1.11.1 SS-RSRQ and 10.1.16.1 SS-SINR.
+/// A reporting range is a signalling range, not a physical limit. RSSI has no
+/// reporting range for a licensed carrier, so no range is applied to it.
+pub const RADIO_REPORT_RANGE: [RadioRange; 2] = [
+    RadioRange {
+        rsrp_dbm: MetricRange {
+            lo: -156.0,
+            hi: -44.0,
+        },
+        rsrq_db: MetricRange { lo: -34.0, hi: 2.5 },
+        sinr_db: MetricRange {
+            lo: -23.0,
+            hi: 40.0,
+        },
+    },
+    RadioRange {
+        rsrp_dbm: MetricRange {
+            lo: -156.0,
+            hi: -31.0,
+        },
+        rsrq_db: MetricRange {
+            lo: -43.0,
+            hi: 20.0,
+        },
+        sinr_db: MetricRange {
+            lo: -23.0,
+            hi: 40.0,
+        },
+    },
+];
+
+/// What routwatch accepts as a reading: the union of both reporting ranges,
+/// so no value a UE may report is refused. A value outside is counted in the
+/// sample and kept out of every average, peak and percentile; the snapshot
+/// still shows what the firmware sent.
+pub const RADIO_ACCEPT_RANGE: RadioRange = RADIO_REPORT_RANGE[0].union(&RADIO_REPORT_RANGE[1]);
+
+/// Whether a SINR reading may enter a computation.
+pub fn plausible_sinr(v: f64) -> bool {
+    RADIO_ACCEPT_RANGE.sinr_db.holds(v as f32)
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
 /// The radio state at one instant, from one snapshot. A field the snapshot
 /// did not carry stays `None`; nothing is defaulted to zero.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -24,6 +111,9 @@ pub struct RadioSample {
     pub nr_band: Option<String>,
     pub cell_id: Option<String>,
     pub pci: Option<u32>,
+    /// The LTE downlink carrier. A PCI is unique only inside its carrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earfcn_dl: Option<u32>,
     pub rsrp_dbm: Option<f32>,
     pub rsrq_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +124,9 @@ pub struct RadioSample {
     /// Unverified: the legacy status bool cannot distinguish an omitted
     /// field from false and does not establish an active NR link.
     pub endc: Option<bool>,
+    /// Metrics the read carried outside `RADIO_ACCEPT_RANGE`, left `None` above.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub out_of_range: u8,
 }
 
 impl RadioSample {
@@ -42,6 +135,26 @@ impl RadioSample {
         let net_type = Some(s.connection.net_type.clone())
             .filter(|t| !matches!(t.as_str(), "" | "none" | "other"));
         let nr = s.signal.nr.as_ref();
+        let mut out_of_range = 0u8;
+        let mut accept = |v: Option<f32>, range: MetricRange| match v {
+            Some(x) if !range.holds(x) => {
+                out_of_range += 1;
+                None
+            }
+            v => v,
+        };
+        let r = RADIO_ACCEPT_RANGE;
+        let rsrp_dbm = accept(s.signal.rsrp_dbm, r.rsrp_dbm);
+        let rsrq_db = accept(s.signal.rsrq_db, r.rsrq_db);
+        let sinr_db = accept(s.signal.sinr_db, r.sinr_db);
+        let nr_rsrp_dbm = accept(nr.and_then(|n| n.rsrp_dbm), r.rsrp_dbm);
+        let nr_sinr_db = accept(nr.and_then(|n| n.sinr_db), r.sinr_db);
+        let (earfcn_dl, _) = s
+            .signal
+            .earfcn
+            .as_deref()
+            .map(crate::signal_history::parse_earfcn)
+            .unwrap_or((None, None));
         RadioSample {
             at_ms,
             endc: None,
@@ -50,12 +163,14 @@ impl RadioSample {
             nr_band: nr.and_then(|n| text(&n.band)),
             cell_id: text(&s.signal.cell_id),
             pci: s.signal.pci,
-            rsrp_dbm: s.signal.rsrp_dbm,
-            rsrq_db: s.signal.rsrq_db,
+            earfcn_dl,
+            rsrp_dbm,
+            rsrq_db,
             rssi_dbm: s.signal.rssi_dbm,
-            sinr_db: s.signal.sinr_db,
-            nr_rsrp_dbm: nr.and_then(|n| n.rsrp_dbm),
-            nr_sinr_db: nr.and_then(|n| n.sinr_db),
+            sinr_db,
+            nr_rsrp_dbm,
+            nr_sinr_db,
+            out_of_range,
         }
     }
 }
@@ -744,6 +859,47 @@ mod tests {
         assert_eq!(r.samples[0].target.host, "192.168.8.1");
         assert_eq!(r.samples[0].detail, "(hidden)");
         assert_eq!(r.samples[0].addr.as_deref(), Some("(hidden)"));
+    }
+
+    /// A sample names its downlink carrier, and a value outside the accept
+    /// range is counted, not kept.
+    #[test]
+    fn radio_sample_keys_the_carrier() {
+        let mut s = crate::model::Snapshot::default();
+        s.connection.net_type = "LTE".into();
+        s.signal.earfcn = Some("DL:1650 UL:19650".into());
+        s.signal.pci = Some(7);
+        s.signal.rsrp_dbm = Some(-101.0);
+        s.signal.rsrq_db = Some(-11.5);
+        s.signal.sinr_db = Some(55.0);
+        let r = RadioSample::from_snapshot(&s, 1);
+        assert_eq!((r.earfcn_dl, r.pci), (Some(1650), Some(7)));
+        assert_eq!((r.rsrp_dbm, r.rsrq_db), (Some(-101.0), Some(-11.5)));
+        assert_eq!(r.sinr_db, None, "55 dB is outside every reporting range");
+        assert_eq!(r.out_of_range, 1);
+        assert!(!plausible_sinr(55.0) && !plausible_sinr(f64::NAN));
+        assert!(plausible_sinr(-23.0) && plausible_sinr(40.0));
+
+        // The accept range holds both reporting ranges end to end.
+        let a = RADIO_ACCEPT_RANGE;
+        for r in RADIO_REPORT_RANGE {
+            for (m, acc) in [
+                (r.rsrp_dbm, a.rsrp_dbm),
+                (r.rsrq_db, a.rsrq_db),
+                (r.sinr_db, a.sinr_db),
+            ] {
+                assert!(acc.holds(m.lo) && acc.holds(m.hi), "{m:?} inside {acc:?}");
+            }
+        }
+
+        // A sample written before the carrier field existed still reads.
+        let old: RadioSample = serde_json::from_str(
+            r#"{"at_ms":1,"net_type":"LTE","band":null,"nr_band":null,"cell_id":null,"pci":7,"rsrp_dbm":null,"rsrq_db":null,"sinr_db":null,"nr_rsrp_dbm":null,"nr_sinr_db":null,"endc":null}"#,
+        )
+        .unwrap();
+        assert_eq!((old.earfcn_dl, old.out_of_range), (None, 0));
+        let line = serde_json::to_string(&old).unwrap();
+        assert!(!line.contains("earfcn_dl") && !line.contains("out_of_range"));
     }
 
     #[test]
