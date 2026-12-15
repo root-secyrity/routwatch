@@ -87,6 +87,15 @@ back, and the Align verdict waits for evidence**
 - **One quality scale**: the good, fair and poor cuts of RSRP, RSRQ, SINR and RSSI live in one
   module that the theme paints and the advisor and antenna class read; no colour changes.
 
+### Changed
+
+- **The Align tab is laid out as one structured page at every size**: the verdict sits in a thick
+  box beside the evidence it rests on (reads and cover against the rule, same cell, gaps, the age
+  of the newest read), then one card each for SINR, RSRP and RSRQ, the SINR history of the two
+  windows, the signal's spread over the last 30 s beside the serving cell, and the cells seen.
+  A short terminal drops whole zones in a fixed order, the cells first; the page no longer splits
+  into two columns on a wide terminal.
+
 ### Compatibility
 
 - MSRV stays 1.88, no dependency changed. Config files, speed history, recordings and sweep CSV
