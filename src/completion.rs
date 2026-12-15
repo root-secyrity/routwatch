@@ -52,9 +52,9 @@ pub const GLOBAL_FLAGS: &[&str] = &[
     "--version",
 ];
 
-/// The sizes the radio tabs are laid out for, plus the one the
-/// screenshots in `docs/screenshots` are rendered at. `--size` takes any
-/// `WxH`, so this list is a suggestion, not a limit.
+/// The sizes the radio tabs are laid out for, plus 120x34, the size of the
+/// Network overview frame in `docs/screenshots`. `--size` takes any `WxH`,
+/// so this list is a suggestion, not a limit.
 const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34", "120x40", "160x45", "200x55"];
 
 /// The names `--theme` validates against, so a typo is completed
