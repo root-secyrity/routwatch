@@ -60,6 +60,15 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   radio history instead of a list of values spaced by the refresh, so
   a silence draws as a blank of its own length and the title states the time the graphs actually
   hold. The dashboard tiles are unchanged.
+- **`--view` names every view**: the help and the usage error list `full, gauges, lite, dense`;
+  `gauges` was accepted but missing from both.
+- **Shell completion offers the values it knows**: zsh completes `preview --size`, and fish
+  offers the `--size`, `--theme` and `bands --mode` values after a space as well as after `=`.
+- **The key reference matches the key handlers**: on Bands `s` and `Shift+S` both save the ticked
+  merge, so `,` is the way into settings there; the settings row names the report identity
+  toggle `i` and no longer offers a graph control; Bands `a` and the DNS keys refuse on `y`
+  rather than at the key when writes are off; replay answers `d`; the help names `m` on the
+  Network Correlation page.
 
 ### Performance
 
@@ -134,6 +143,8 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   write log move to the radio details overlay on `d`; every key keeps its meaning. On a tall
   terminal the band history takes only the rows it fills, thickening each band strip up to three
   rows, and the serving carrier gives its EARFCN its own line.
+- **Every screenshot is a capture of this release in a real Kitty window**, from synthetic
+  inputs only; `docs/screenshots/README.md` lists how each frame was taken and at what size.
 
 ### Compatibility
 
