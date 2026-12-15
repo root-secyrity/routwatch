@@ -57,7 +57,7 @@ pub const GLOBAL_FLAGS: &[&str] = &[
 /// `WxH`, so this list is a suggestion, not a limit.
 const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34", "120x40", "160x45", "200x55"];
 
-/// The same eight names `--theme` validates against, so a typo is completed
+/// The names `--theme` validates against, so a typo is completed
 /// away instead of ending in `Invalid theme. Use: …`.
 const THEMES: &[&str] = crate::theme::THEME_NAMES;
 
@@ -143,6 +143,10 @@ pub fn zsh() -> String {
         "    '--theme[color theme]:theme:({})' \\\n",
         THEMES.join(" ")
     ));
+    out.push_str(&format!(
+        "    '--size[preview size WxH]:size:({})' \\\n",
+        PREVIEW_SIZES.join(" ")
+    ));
     out.push_str("    '*: :->args'\n");
     out.push_str("  case $state in\n");
     out.push_str("    cmd) _describe 'command' subcommands ;;\n");
@@ -202,9 +206,17 @@ mod tests {
     }
 
     #[test]
-    fn the_size_completion_offers_the_five_approved_sizes() {
-        for (name, script) in [("fish", fish()), ("bash", bash())] {
-            for size in ["80x24", "100x30", "120x40", "160x45", "200x55"] {
+    fn every_shell_completes_the_preview_sizes() {
+        // The radio tabs are laid out for these sizes, so the list may grow
+        // but never lose one of them.
+        for approved in ["80x24", "100x30", "120x40", "160x45", "200x55"] {
+            assert!(
+                PREVIEW_SIZES.contains(&approved),
+                "{approved} left the list"
+            );
+        }
+        for (name, script) in [("fish", fish()), ("bash", bash()), ("zsh", zsh())] {
+            for size in PREVIEW_SIZES {
                 assert!(script.contains(size), "{name} cannot complete {size}");
             }
         }
