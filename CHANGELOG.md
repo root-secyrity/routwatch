@@ -4,10 +4,13 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
-## 0.12.1
+## 0.13.0
 
-**Radio Safety & Correctness: every TUI write needs `--allow-write`, `u` asks before it writes
-back, and the Align verdict waits for evidence**
+**Radio Intelligence Foundation: one radio history and one cell identity behind Align, Signal
+and Bands, every TUI write needs `--allow-write`, `u` asks before it writes back, and the Align
+verdict waits for evidence**
+
+No 0.12.1 was published: its write gate and Align fixes ship here, in the sections below.
 
 ### Security
 
@@ -77,7 +80,9 @@ back, and the Align verdict waits for evidence**
 - **Shared radio statistics**: the radio history keeps, per figure (LTE and NR apart) and per
   window of 30 s, 2, 5 and 15 minutes and one hour once the history covers it, the current value,
   minimum, maximum, P10, median and P90, the read count against the reads the refresh promises,
-  and the missed reads. They are computed at most once per new read, never per frame.
+  and the missed reads. They are computed at most once per new read, never per frame. A replay
+  counts reads and missed reads against the pace the recording was taken at (the median spacing
+  of its frames), not against the refresh in the config that plays it.
 - **Radio events**: one list, held in memory for the session or the loaded recording, records each
   edge once: a cell, carrier or band change, a missed-read gap (stamped when the reads resume), a
   read with a value outside the accept range, and a confirmed Align direction. Replaying the same
@@ -116,7 +121,8 @@ back, and the Align verdict waits for evidence**
 
 - MSRV stays 1.88, no dependency changed. Config files, speed history, recordings and sweep CSV
   files from 0.12.0 load unchanged; the sweep CSV may now carry `band` and `earfcn` in columns 5
-  and 6 and reads them when present.
+  and 6 and reads them when present. A synthetic recording in the 0.12 format
+  (`fixtures/legacy-recording-v0.12.jsonl`) replays through all three radio tabs in the tests.
 
 ## 0.12.0
 

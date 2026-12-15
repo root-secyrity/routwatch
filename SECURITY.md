@@ -11,7 +11,7 @@ is published.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.12.1 (current stable) | yes |
+| 0.13.0 (current stable) | yes |
 | Older releases | no, please upgrade |
 
 See [the latest release](https://github.com/root-secyrity/routwatch/releases/latest)
