@@ -52,7 +52,10 @@ pub const GLOBAL_FLAGS: &[&str] = &[
     "--version",
 ];
 
-const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34"];
+/// The five sizes the radio tabs are laid out for, plus the one the
+/// screenshots in `docs/screenshots` are rendered at. `--size` takes any
+/// `WxH`, so this list is a suggestion, not a limit.
+const PREVIEW_SIZES: &[&str] = &["80x24", "100x30", "120x34", "120x40", "160x45", "200x55"];
 
 /// The same eight names `--theme` validates against, so a typo is completed
 /// away instead of ending in `Invalid theme. Use: …`.
@@ -195,6 +198,15 @@ mod tests {
         let fish = fish();
         for flag in PREVIEW_FLAGS {
             assert!(fish.contains(flag), "fish cannot complete {flag}");
+        }
+    }
+
+    #[test]
+    fn the_size_completion_offers_the_five_approved_sizes() {
+        for (name, script) in [("fish", fish()), ("bash", bash())] {
+            for size in ["80x24", "100x30", "120x40", "160x45", "200x55"] {
+                assert!(script.contains(size), "{name} cannot complete {size}");
+            }
         }
     }
 

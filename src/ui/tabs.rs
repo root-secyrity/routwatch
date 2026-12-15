@@ -9232,6 +9232,59 @@ mod tests {
 
     // ------------------------------------------------------------- align tab
 
+    /// Every radio tab at every approved size fills the frame exactly, opens
+    /// no box it does not close on the same row and below it, and keeps its
+    /// lead and its last word: a zone that does not fit is dropped whole,
+    /// never cut through its border.
+    #[test]
+    fn the_radio_tabs_fit_the_five_approved_sizes() {
+        let tabs = [
+            (
+                Tab::Align,
+                "SINR",
+                "IMPROVING|DEGRADING|HOLD HERE|NOT COMPARABLE",
+            ),
+            (Tab::Signal, "SINR · now", "RF CONTEXT"),
+            (Tab::Bands, "BAND MATRIX", "[a] apply"),
+        ];
+        for (tab, lead, last) in tabs {
+            let mut app = fixture_app();
+            app.tab = tab;
+            app.demo_history(480);
+            for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+                let screen = crate::ui::render_to_string(&app, w, h);
+                let rows: Vec<Vec<char>> = screen.lines().map(|l| l.chars().collect()).collect();
+                let at = format!("{tab:?} at {w}x{h}\n{screen}");
+                assert_eq!(rows.len(), h as usize, "{at}");
+                for row in &rows {
+                    assert_eq!(row.len(), w as usize, "{at}");
+                }
+                for (y, row) in rows.iter().enumerate() {
+                    for (x, &c) in row.iter().enumerate() {
+                        let (right, bottom) = match c {
+                            '┌' => ('┐', '└'),
+                            '┏' => ('┓', '┗'),
+                            _ => continue,
+                        };
+                        assert!(
+                            row[x + 1..].contains(&right),
+                            "a box opened at {x},{y} never closes on its row: {at}"
+                        );
+                        assert!(
+                            rows[y + 1..].iter().any(|r| r[x] == bottom),
+                            "a box opened at {x},{y} has no bottom: {at}"
+                        );
+                    }
+                }
+                assert!(screen.contains(lead), "the lead is kept: {at}");
+                assert!(
+                    last.split('|').any(|word| screen.contains(word)),
+                    "the last word is kept: {at}"
+                );
+            }
+        }
+    }
+
     /// The tab over a synthetic session: `demo_history` fills the ring the tab
     /// reads, and its newest read is the right edge of the strip.
     fn align_screen(w: u16, h: u16, samples: usize) -> Vec<String> {
