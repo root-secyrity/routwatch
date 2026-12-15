@@ -20,11 +20,11 @@ pub const SINR_DEADBAND_DB: f64 = 3.6;
 const WINDOW_MS: u64 = ALIGN_WINDOW_SECS * 1000;
 
 /// The least evidence a window needs before its average may set a direction or
-/// a peak: two reads, at least this many milliseconds apart. One read is a
-/// value, not an average, and two reads on the same instant cover no time.
-/// Both numbers are an operational floor chosen for v0.12.1, not a field
-/// calibration: they keep a single read from deciding anything and leave
-/// every comparison the 4 s designed sweeps already make.
+/// a peak: `ALIGN_MIN_READS` reads spanning at least `ALIGN_MIN_COVER_MS`. One
+/// read is a value, not an average, and reads on the same instant cover no
+/// time. Both numbers are an operational floor, not a field calibration: they
+/// keep a single read from deciding anything and leave every comparison the
+/// 4 s designed sweeps already make.
 pub const ALIGN_MIN_READS: usize = 2;
 pub const ALIGN_MIN_COVER_MS: u64 = 1000;
 
