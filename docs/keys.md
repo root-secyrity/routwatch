@@ -34,7 +34,7 @@ handler no longer answers to, so a key added without a row here fails nothing.
 | `t` `v` `[` `]` | settings | theme · view · refresh period, the same keys as outside; `Esc` or `S` closes |
 | `?` | everywhere | this help, grouped by section; a long description wraps onto the next line, and `j` `k` or `PageUp` / `PageDown` scroll it when the list is taller than the screen |
 | `i` | everywhere | event feed: `j`/`k` read back, `Enter` opens the selected entry in full, `space` pauses, `Esc` or `i` closes (the detail box first, then the feed) |
-| `d` | Align, Signal, Bands | radio details, read only: the panels the tab leaves out at this size, the statistics of every window, this session's radio events, the samples by quality and where each field comes from; `j` `k` scroll, `d` or `Esc` closes. On Traffic, DNS and SMS `d` keeps its own meaning |
+| `d` | Align, Signal, Bands (full view) | radio details, read only, offered only when no prompt, review or staged SMS plan is open: the panels the tab leaves out at this size, the statistics of every window, this session's radio events, the samples by quality and where each field comes from; `j` `k` scroll, `d` or `Esc` closes. On Traffic, DNS and SMS `d` keeps its own meaning |
 | `Esc` | everywhere | close whatever is open: help, settings, event feed, band confirm, open message |
 
 While the radio details are open they own every key but `q`, so nothing typed there reaches

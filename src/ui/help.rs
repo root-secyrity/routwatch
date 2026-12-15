@@ -133,7 +133,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "d",
             short: "radio details, read only",
-            full: "radio details on Align, Signal, Bands (read only)",
+            full: "radio details on Align, Signal, Bands, full view, read only",
         }),
         Key(KeyRow {
             keys: "r",

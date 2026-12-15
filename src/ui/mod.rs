@@ -877,16 +877,24 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let available = (area.width as usize)
         .saturating_sub(used + tail.chars().count())
         .saturating_sub(1);
-    let hint = if app.radio_details && app.on_radio_tab() {
-        crate::app::Tab::RADIO_DETAILS_HINTS
+    let hint: std::borrow::Cow<str> = if app.radio_details && app.on_radio_tab() {
+        crate::app::Tab::RADIO_DETAILS_HINTS.into()
+    } else if app.on_radio_tab() && !app.radio_details_ready() {
+        app.tab
+            .hints()
+            .split(" · ")
+            .filter(|seg| *seg != "d details")
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into()
     } else {
-        app.tab.hints()
+        app.tab.hints().into()
     };
     if !hint.is_empty() && available >= 20 {
         // " · " costs three columns; the hint gets what is left, no more.
         let room = available.saturating_sub(3);
         spans.push(Span::styled(
-            format!(" · {}", hint_fit(hint, room)),
+            format!(" · {}", hint_fit(&hint, room)),
             Style::default().fg(t.accent),
         ));
     }
@@ -3913,6 +3921,40 @@ mod tests {
             !status.contains("a apply"),
             "hints must yield before globals: {status}"
         );
+    }
+
+    #[test]
+    fn the_summary_views_do_not_promise_the_details_key() {
+        let mut app = fixture_app();
+        let status = |app: &App| {
+            render_to_string(app, 200, 40)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_string()
+        };
+        for tab in [Tab::Align, Tab::Signal, Tab::Bands] {
+            app.select_tab(tab);
+            app.view = View::Full;
+            let full = status(&app);
+            assert!(full.contains("d details"), "{tab:?} full view: {full}");
+            for view in [View::Lite, View::Dense, View::Gauges] {
+                app.view = view;
+                let bar = status(&app);
+                assert!(
+                    !bar.contains("d details") && bar.contains("q quit"),
+                    "{tab:?} {view:?} offers a key that does nothing: {bar}"
+                );
+            }
+            app.view = View::Full;
+            app.write = crate::write::WriteState::Confirming(app.band_intent());
+            let review = status(&app);
+            assert!(
+                !review.contains("d details"),
+                "{tab:?} under a write review: {review}"
+            );
+            app.write = crate::write::WriteState::Idle;
+        }
     }
 
     fn help_frame(w: u16, h: u16, allow_write: bool) -> String {

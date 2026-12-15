@@ -835,6 +835,21 @@ impl App {
         matches!(self.tab, Tab::Align | Tab::Signal | Tab::Bands)
     }
 
+    /// Whether `d` opens the radio details overlay now: a radio tab in the
+    /// full view, with no other overlay, prompt, staged SMS plan or write
+    /// review on screen. The key handler and the status hint ask the same
+    /// question, so the bar never offers a key that would do nothing.
+    pub fn radio_details_ready(&self) -> bool {
+        self.on_radio_tab()
+            && self.view == View::Full
+            && !self.help
+            && !self.events_open
+            && !self.settings_open
+            && self.input.is_none()
+            && self.sms.confirm.is_none()
+            && matches!(self.write, WriteState::Idle)
+    }
+
     /// Choosing a section leaves a stripped view: Lite, Dense and Gauges are
     /// single-screen summaries that ignore `tab`, so a digit there must still
     /// select one.

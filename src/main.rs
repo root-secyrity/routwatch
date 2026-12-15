@@ -4221,14 +4221,7 @@ fn drain(app: &mut App, rx: &Receiver<Ev>) {
 /// Returns whether the key was spent here.
 fn radio_details_key(app: &mut App, code: KeyCode) -> bool {
     if !app.radio_details {
-        let free = app.on_radio_tab()
-            && app.view == View::Full
-            && !app.help
-            && !app.events_open
-            && !app.settings_open
-            && app.input.is_none()
-            && matches!(app.write, WriteState::Idle);
-        if code == KeyCode::Char('d') && free {
+        if code == KeyCode::Char('d') && app.radio_details_ready() {
             app.radio_details = true;
             app.radio_details_off = 0;
             return true;
@@ -5938,6 +5931,39 @@ mod key_tests {
         assert!(rx.try_recv().is_err(), "no d reached the worker");
     }
 
+    #[test]
+    fn the_radio_details_overlay_never_opens_over_a_confirmation() {
+        let (tx, rx) = channel();
+        let mut app = bare_app();
+        app.allow_write = true;
+        app.select_tab(Tab::Sms);
+        app.on_extras(routwatch::model::DeviceExtras {
+            sms_inbox: vec![routwatch::model::SmsMessage {
+                index: Some("101".into()),
+                phone: None,
+                content: Some("body".into()),
+                date: None,
+                unread: true,
+            }],
+            ..Default::default()
+        });
+        handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+        assert!(app.sms.confirm.is_some(), "d staged the delete plan");
+        // The plan is still staged on a radio tab: the overlay would paint
+        // under its question, so `d` stays shut there.
+        app.select_tab(Tab::Bands);
+        app.sms.confirm = Some(routwatch::app::SmsPlan {
+            op: routwatch::write::SmsOp::Delete,
+            indices: vec!["101".into()],
+        });
+        handle_key(&mut app, key(KeyCode::Char('d')), &tx);
+        assert!(
+            !app.radio_details,
+            "d must not open the overlay over a live SMS confirmation"
+        );
+        assert!(rx.try_recv().is_err(), "no worker command was sent");
+    }
+
     use super::drain_events;
     use super::frame_due;
     use ratatui::crossterm::event::Event;
@@ -6232,6 +6258,11 @@ mod key_tests {
             "Device b then the restart word",
             &|app: &mut App| app.select_tab(Tab::Device),
             &restart,
+        );
+        check(
+            "Device Shift+W then y",
+            &|app: &mut App| app.select_tab(Tab::Device),
+            &[shift_key('w'), key(KeyCode::Char('y'))],
         );
 
         assert!(
