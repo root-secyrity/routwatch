@@ -1,7 +1,7 @@
 //! Application state for the TUI. Pure data + transitions: no I/O here, so a
 //! test can build an `App` from a fixture and render it.
 
-use crate::align::{align_engine, AlignSample, AlignView};
+use crate::align::{align_engine, same_cell, AlignSample, AlignView, Direction};
 use crate::config::BandPreset;
 use crate::headless::{Phase, PhaseState};
 use crate::model::{Client, DeviceExtras, SmsMessage, Snapshot};
@@ -305,12 +305,31 @@ pub enum PresetSaved {
     Empty,
 }
 
-/// The alignment view, kept between frames. The key is the radio read's stamp,
-/// not the frame time: the loop redraws far more often than the radio is read,
-/// so a redraw of the same read reuses the view instead of averaging again.
+/// One align read from a snapshot's signal block: its PCI, its downlink
+/// carrier and its band number, so the engine keys a cell the way the catalog
+/// does.
+fn align_sample(signal: &crate::model::Signal, at_ms: u64, sinr_db: f64) -> AlignSample {
+    let (earfcn_dl, _) = signal
+        .earfcn
+        .as_deref()
+        .map(crate::signal_history::parse_earfcn)
+        .unwrap_or((None, None));
+    AlignSample {
+        at_ms,
+        sinr_db,
+        pci: signal.pci,
+        earfcn_dl,
+        band: signal.band.as_deref().and_then(crate::align::band_number),
+    }
+}
+
+/// The alignment view, kept between frames. The key counts the changes made to
+/// the sample ring, not the frame time and not a tier stamp (a replay sets no
+/// stamp): the loop redraws far more often than the radio is read, so a redraw
+/// of the same ring reuses the view instead of averaging again.
 #[derive(Debug, Default)]
 pub struct AlignCache {
-    key: Option<u128>,
+    key: Option<u64>,
     view: Option<AlignView>,
     /// Builds since boot, and the frames that reused one. Read by the tests.
     pub rebuilds: usize,
@@ -320,7 +339,7 @@ pub struct AlignCache {
 impl AlignCache {
     fn get_or_build(
         &mut self,
-        key: u128,
+        key: u64,
         samples: &VecDeque<AlignSample>,
         now_ms: u64,
     ) -> &AlignView {
@@ -606,6 +625,13 @@ pub struct App {
     /// averages over. Capped like the other rings.
     pub align_samples: VecDeque<AlignSample>,
     align_cache: std::cell::RefCell<AlignCache>,
+    /// Bumped on every change to `align_samples` or `align_cell_gap`; the key
+    /// the align view is cached under.
+    align_seq: u64,
+    /// The serving cell moved and no read with a SINR has arrived from the new
+    /// one yet. The old cell's verdict must not stand under the new cell's
+    /// name, so the view says the cell changed and holds no direction or peak.
+    pub align_cell_gap: bool,
     pub stamps: crate::worker::TierStamp,
     /// Set by anything that changes what a frame would draw, cleared when the
     /// frame is drawn. The loop repaints on this instead of on every iteration.
@@ -840,6 +866,8 @@ impl App {
             last_poll_ms: 0,
             align_samples: VecDeque::new(),
             align_cache: std::cell::RefCell::new(AlignCache::default()),
+            align_seq: 0,
+            align_cell_gap: false,
             stamps: crate::worker::TierStamp::default(),
             needs_draw: true,
             last_sample_at: None,
@@ -990,15 +1018,33 @@ impl App {
             }
             // The alignment tab averages on its own time base, so the sample
             // carries the read's stamp and the cell it came from; a read with
-            // no SINR is not a sample the average can use.
-            if let Some(sinr) = snap.signal.sinr_db {
-                self.align_samples.push_back(AlignSample {
-                    at_ms: self.started.elapsed().as_millis() as u64,
-                    sinr_db: f64::from(sinr),
-                    pci: snap.signal.pci,
-                });
-                while self.align_samples.len() > HISTORY {
-                    self.align_samples.pop_front();
+            // no SINR is not a sample the average can use. A replayed frame
+            // carries its recorded time, so the windows measure the recording
+            // and not how fast it is played back.
+            let at_ms = self
+                .net
+                .replay
+                .unwrap_or_else(|| self.started.elapsed().as_millis() as u64);
+            match snap.signal.sinr_db.map(f64::from).filter(|v| v.is_finite()) {
+                Some(sinr) => {
+                    self.align_samples
+                        .push_back(align_sample(&snap.signal, at_ms, sinr));
+                    while self.align_samples.len() > HISTORY {
+                        self.align_samples.pop_front();
+                    }
+                    self.align_cell_gap = false;
+                    self.align_seq += 1;
+                }
+                None => {
+                    let read = align_sample(&snap.signal, at_ms, 0.0);
+                    let gap = self
+                        .align_samples
+                        .back()
+                        .is_some_and(|newest| !same_cell(newest, &read));
+                    if gap != self.align_cell_gap {
+                        self.align_cell_gap = gap;
+                        self.align_seq += 1;
+                    }
                 }
             }
             self.history_dl.push_back(snap.traffic.dl_rate_bytes as f64);
@@ -1705,21 +1751,27 @@ impl App {
         for i in 0..samples.min(HISTORY) {
             let phase = i as f64 * 0.17;
             let at = now.saturating_sub((samples as u64 - 1 - i as u64) * 1000);
-            self.align_samples.push_back(AlignSample {
-                at_ms: at,
-                sinr_db: (sinr + 10.0 * (phase * 0.8).sin()).clamp(-9.0, 29.0),
-                pci,
-            });
+            let mut sample = match self.snap.as_ref() {
+                Some(snap) => align_sample(&snap.signal, at, 0.0),
+                None => AlignSample {
+                    at_ms: at,
+                    sinr_db: 0.0,
+                    pci,
+                    earfcn_dl: None,
+                    band: None,
+                },
+            };
+            sample.sinr_db = (sinr + 10.0 * (phase * 0.8).sin()).clamp(-9.0, 29.0);
+            self.align_samples.push_back(sample);
         }
+        self.align_cell_gap = false;
+        self.align_seq += 1;
     }
 
     /// The alignment tab's numbers for the latest radio read, owned: the
     /// renderer never holds a borrow into the sample ring or the cache.
     pub fn align_view(&self) -> AlignView {
-        let key = self
-            .last_sample_at
-            .map(|at| at.saturating_duration_since(self.started).as_nanos())
-            .unwrap_or(0);
+        let key = self.align_seq;
         // The tab's clock is the newest radio read, not the frame clock: the
         // average is over reads, and a slow poll must not turn a full window
         // into an empty one. SIGNAL MAP's right edge means the same thing.
@@ -1728,18 +1780,25 @@ impl App {
             .back()
             .map(|s| s.at_ms)
             .unwrap_or_else(|| self.started.elapsed().as_millis() as u64);
-        self.align_cache
+        let mut view = self
+            .align_cache
             .borrow_mut()
             .get_or_build(key, &self.align_samples, now_ms)
-            .clone()
+            .clone();
+        if self.align_cell_gap {
+            view.direction = Direction::NotComparable;
+            view.peak = None;
+            view.held_ms = 0;
+            view.cleared_at = Some(view.newest_ms);
+        }
+        view
     }
 
     /// Replaces the sample ring with rows read from a file, so a frame can be
     /// rendered from a designed sweep instead of a live radio. The ring is
     /// emptied first: a read the preview took before the file belongs to a
-    /// different cell and would date a peak the sweep never held. The cache
-    /// key is dropped for the same reason, because an installed prefix does
-    /// not move the radio stamp the key is built from.
+    /// different cell and would date a peak the sweep never held. The rows
+    /// are the whole story, so no cell change seen before them stands.
     pub fn set_align_samples(&mut self, samples: Vec<AlignSample>) {
         self.align_samples.clear();
         for sample in samples {
@@ -1748,7 +1807,8 @@ impl App {
         while self.align_samples.len() > HISTORY {
             self.align_samples.pop_front();
         }
-        self.align_cache.borrow_mut().key = None;
+        self.align_cell_gap = false;
+        self.align_seq += 1;
     }
 
     /// Builds and reuses of the align view since boot, in that order: the two
@@ -2712,6 +2772,127 @@ mod tests {
             "later frames reuse it: {} hits",
             cache.hits
         );
+    }
+
+    /// A replayed frame is a radio read: the tab must follow its SINR, and the
+    /// sample must be stamped with the frame's own time. The player has no
+    /// tier stamp, so a view keyed on one never notices the next frame, and a
+    /// stopwatch stamp dates a 20 s recording as 50 ms of reads.
+    #[test]
+    fn a_replayed_frame_moves_the_align_view_and_carries_the_frame_time() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        let mut snap = fixture_snap();
+        snap.signal.sinr_db = Some(1.0);
+        app.net.replay_frame(1_000, None);
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(
+            app.align_view().average,
+            Some(1.0),
+            "the first frame is the only read there is"
+        );
+
+        snap.signal.sinr_db = Some(9.0);
+        app.net.replay_frame(1_005, None);
+        app.on_snapshot(snap.clone(), 0);
+        let view = app.align_view();
+        assert_eq!(
+            view.window_reads, 2,
+            "both frames are five seconds apart, inside one window: {view:?}"
+        );
+        assert_eq!(
+            view.average,
+            Some(5.0),
+            "the second frame's 9 dB is averaged in: {view:?}"
+        );
+        assert_eq!(
+            app.align_samples.back().map(|s| s.at_ms),
+            Some(1_005_000),
+            "the sample carries the frame's time, not the player's stopwatch"
+        );
+        assert_eq!(
+            app.align_counters().0,
+            2,
+            "a new read rebuilds the view: {:?}",
+            app.align_counters()
+        );
+    }
+
+    /// A read without a SINR pushes no align sample, so a cell change that
+    /// arrives on such a read must still retire the old cell's verdict: the
+    /// title names the new cell, and the direction and peak under it belonged
+    /// to the one that was left.
+    #[test]
+    fn a_new_cell_without_a_reading_hides_the_old_verdict() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        let on_old = |at_ms: u64, sinr_db: f64| AlignSample {
+            at_ms,
+            sinr_db,
+            pci: Some(42),
+            earfcn_dl: Some(100),
+            band: Some(1),
+        };
+        // Stamped on the replay clock, so the reads the snapshots add below
+        // land after the ring and not on the app's own stopwatch.
+        let mut ring: Vec<AlignSample> =
+            (0..3).map(|k| on_old(1_000_000 + k * 1000, 5.0)).collect();
+        ring.extend((20..23).map(|k| on_old(1_000_000 + k * 1000, 12.0)));
+        app.set_align_samples(ring);
+        let before = app.align_view();
+        assert_eq!(before.direction, Direction::Rising, "{before:?}");
+        assert!(before.peak.is_some(), "{before:?}");
+
+        app.net.replay_frame(1_030, None);
+        let mut moved = fixture_snap();
+        moved.signal.sinr_db = None;
+        moved.signal.band = Some("B3".into());
+        moved.signal.earfcn = Some("DL:1650 UL:19650".into());
+        moved.signal.pci = Some(11);
+        app.on_snapshot(moved.clone(), 0);
+        let gap = app.align_view();
+        assert!(app.align_cell_gap);
+        assert_eq!(gap.direction, Direction::NotComparable, "{gap:?}");
+        assert_eq!(
+            gap.peak, None,
+            "the old cell's peak is not this cell's: {gap:?}"
+        );
+        assert_eq!(gap.held_ms, 0, "{gap:?}");
+        assert_eq!(gap.cleared_at, Some(gap.newest_ms), "{gap:?}");
+
+        // A read without a SINR from the cell the ring is on retires nothing.
+        let mut back = moved.clone();
+        back.signal.band = Some("B1".into());
+        back.signal.earfcn = Some("DL:100 UL:18100".into());
+        back.signal.pci = Some(42);
+        app.on_snapshot(back, 0);
+        assert!(!app.align_cell_gap);
+        assert_eq!(app.align_view().direction, Direction::Rising);
+
+        // The first read with a SINR on the new cell is a sample of its own.
+        app.on_snapshot(moved.clone(), 0);
+        moved.signal.sinr_db = Some(3.0);
+        app.on_snapshot(moved, 0);
+        assert!(!app.align_cell_gap, "a pushed read ends the gap");
+        let fresh = app.align_view();
+        assert_eq!(
+            app.align_samples
+                .back()
+                .map(|s| (s.earfcn_dl, s.band, s.pci)),
+            Some((Some(1650), Some(3), Some(11)))
+        );
+        assert_eq!(fresh.direction, Direction::NotComparable, "{fresh:?}");
+        assert_eq!(fresh.cleared_at, Some(1_030_000), "{fresh:?}");
     }
 
     /// One radio read as the TUI receives it: the worker records the read, then

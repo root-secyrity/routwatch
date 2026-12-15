@@ -16,7 +16,9 @@ fn f32_of(n: &Node, key: &str) -> Option<f32> {
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '.')
         .collect();
-    cleaned.parse().ok()
+    // A run of digits too long for an f32 parses to infinity, and infinity is
+    // not a reading: it would poison every average after it.
+    cleaned.parse().ok().filter(|v: &f32| v.is_finite())
 }
 
 fn u32_of(n: &Node, key: &str) -> Option<u32> {
@@ -554,6 +556,34 @@ mod tests {
 
     /// The radio document of `mock_cpe::RADIOS`, with the second radio off.
     const RADIOS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>0</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios></response>";
+
+    /// A signal figure is a finite measurement. A digit run too long for an
+    /// f32 parses to infinity, and a spelled-out `nan` or `inf` is not a
+    /// figure at all: none may reach the rings. A lower bound such as `>=30dB`
+    /// is still a reading and keeps its value. Range checks on finite values
+    /// are a separate rule and are not made here.
+    #[test]
+    fn a_signal_figure_no_radio_reports_is_not_a_reading() {
+        let huge = "9".repeat(60);
+        let negative = format!("-{huge}");
+        for bad in [huge.as_str(), negative.as_str(), "nan", "inf", "-inf"] {
+            let n = parse(&format!("<response><sinr>{bad}</sinr></response>")).expect("xml");
+            assert_eq!(parse_signal(&n).sinr_db, None, "sinr {bad}");
+            let n = parse(&format!("<response><rsrp>{bad}</rsrp></response>")).expect("xml");
+            assert_eq!(parse_signal(&n).rsrp_dbm, None, "rsrp {bad}");
+        }
+        let floor = parse("<response><sinr>&gt;=30dB</sinr></response>").expect("xml");
+        assert_eq!(
+            parse_signal(&floor).sinr_db,
+            Some(30.0),
+            "a lower bound is a reading"
+        );
+        let real =
+            parse("<response><sinr>-10dB</sinr><rsrp>-95dBm</rsrp></response>").expect("xml");
+        let sig = parse_signal(&real);
+        assert_eq!(sig.sinr_db, Some(-10.0));
+        assert_eq!(sig.rsrp_dbm, Some(-95.0));
+    }
 
     #[test]
     fn parse_wifi_switch_reads_both_radios() {
