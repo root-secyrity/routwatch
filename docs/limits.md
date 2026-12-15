@@ -87,6 +87,10 @@ why each one is stated instead of hidden.
   an uplink frequency is enough) keeps the `nr` block, and every tag the firmware
   left empty stays empty. A read whose NR tags are all empty, as in the H122-373
   capture the parser tests pin, still has no NR block.
+- **The radio history keeps NR RSRP and NR SINR, not NR RSRQ**: the snapshot and the NR gauges
+  show an NR RSRQ the firmware sends, but the timestamped radio history the
+  shared statistics, the events and the charts read holds the LTE RSRP, RSRQ, SINR and RSSI and
+  the NR RSRP and SINR only, so no window statistic or chart exists for NR RSRQ.
 - **A frequency keeps its 100 kHz step**: `dl_mhz` and `ul_mhz` stay whole MHz, and
   when the firmware sends kHz (`1812500kHz`) the snapshot also carries `dl_khz` and
   `ul_khz` with the exact value. A frequency sent without a unit has no kHz field.
@@ -683,7 +687,9 @@ why each one is stated instead of hidden.
   the serving cell is marked. When the cells do not fit, the last row says how many more
   are on file, and an empty store says the catalog fills as reads arrive. The store is
   memory read once at start-up, never while a frame is drawn, so the rows can be older
-  than the session and no keystroke costs a file read.
+  than the session and no keystroke costs a file read. A replay lists only the cells of the
+  frames played so far, built in memory from the recording: it neither reads nor writes the
+  live catalog, and `preview` shows an empty list.
 - **The build is named in the header from 70 columns up, and in the help title always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
@@ -717,7 +723,11 @@ why each one is stated instead of hidden.
   and one row per source (supported, allowed, draft, seen, serving), so an allowed band is never
   drawn as a carrier and a band a read carried is never drawn as allowed. The history takes only
   the rows the other zones leave and is gone below its floor; rows it has to spare list the
-  band and carrier changes of the session, newest first, and say so when there was none; a shorter terminal then drops the
+  band and carrier changes of the session, newest first, and say so when there was none, then
+  thicken each band strip up to three rows. It takes no row past what it fills: on a tall
+  terminal with few bands and changes, the rest stays blank under the write safety rather than
+  inside a box. The serving cell gives its EARFCN its own line when the panel has a fourth
+  row. A shorter terminal then drops the
   monitor whole, then the matrix, and a squeezed matrix keeps its class, band and allowed rows.
 
 ![routwatch align](screenshots/more/10-align.png)
@@ -754,8 +764,14 @@ why each one is stated instead of hidden.
   `--interval` seconds (2 by default) plus the time the read took, stamped in whole seconds.
   A replay takes the median spacing of its frames as the poll period, so the read counts,
   missed-read gaps and data integrity of Align and Signal measure the recording and not the
-  refresh of the config that plays it. One long pause does not set the pace, and a recording
-  whose frames never advance the clock keeps the config's refresh.
+  refresh of the config that plays it. One long pause does not set the pace, a recording
+  whose frames never advance the clock keeps the config's refresh, and a pace longer than one
+  day is held to one day, so a frame with a wild stamp cannot set a period no arithmetic holds.
+- **A refresh change re-judges the gaps already in the history**: whether a stretch between two
+  reads is a missed read is decided against the refresh in force when the view is drawn, not
+  the one in force when the reads arrived. Changing the refresh in the settings during a session
+  can therefore add or remove a gap in minutes already shown, and the read counts against the
+  expected reads change with it.
 - **The Align strip is blocks on its own window scale, not the graph style**: the last
   30 s are drawn as block glyphs, one glyph per two time slots of that
   window and the higher read of the two. The strip's height is the SINR HISTORY box less

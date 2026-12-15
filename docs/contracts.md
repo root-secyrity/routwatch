@@ -70,6 +70,12 @@ unattended.
 | A replay is paced by the median spacing of its frames, not by the config's refresh | `a_recording_sets_its_own_pace` | `src/record.rs` |
 | A recording in the 0.12 format loads every frame and drops an appendix it cannot read | `a_legacy_recording_still_replays_every_frame` | `tests/cli.rs` |
 | A recording in the 0.12 format draws Align, Signal and Bands, its gaps judged at its own pace | `a_legacy_recording_draws_every_radio_tab` | `src/ui/tabs.rs` |
+| The replay a user runs takes its pace from the recording, not from the config's refresh | `a_replay_paces_by_the_recording_not_the_refresh` | `tests/pty_hangup.rs` |
+| A frame with a wild stamp cannot set a pace that overflows the read counts | `a_wild_stamp_cannot_set_a_pace_that_overflows` | `src/record.rs` |
+| A replay never writes the live cell catalog | `a_replay_never_writes_the_live_cell_catalog` | `tests/pty_hangup.rs` |
+| A replay lists only the cells of the frames played so far | `a_replay_rebuilds_cells_seen_up_to_its_frame` | `src/app.rs` |
+| A read that lost a carrier or PCI moves no cell edge | `a_read_that_drops_the_arfcn_moves_no_identity_edge` | `src/radio.rs` |
+| The radio details overlay never opens over a confirmation | `the_radio_details_overlay_never_opens_over_a_confirmation` | `src/main.rs` |
 
 ## Adding a contract
 

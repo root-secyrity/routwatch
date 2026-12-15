@@ -56,8 +56,8 @@ fn freq_mhz(n: &Node, key: &str) -> Option<u32> {
 }
 
 /// MCS values arrive packed, one number per carrier:
-/// "mcsDownCarrier1Code0:15 mcsDownCarrier1Code1:0" -> [15, 0]
-/// "mcsUpCarrier1:17"                             -> [17]
+/// "mcsDownCarrier1Code0:15 mcsDownCarrier1Code1:0" -> \[15, 0\]
+/// "mcsUpCarrier1:17"                             -> \[17\]
 /// Values are kept in carrier order: index 0 is the primary carrier, which is
 /// what the router's own page shows as "DL MCS".
 fn mcs_values(n: &Node, keys: &[&str]) -> Vec<u8> {

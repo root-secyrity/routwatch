@@ -30,6 +30,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/align.rs", include_str!("align.rs")),
     ("src/record.rs", include_str!("record.rs")),
     ("src/network/radio.rs", include_str!("network/radio.rs")),
+    ("src/radio.rs", include_str!("radio.rs")),
     ("tests/cli.rs", include_str!("../tests/cli.rs")),
     (
         "tests/pty_hangup.rs",

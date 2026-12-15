@@ -82,18 +82,25 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   minimum, maximum, P10, median and P90, the read count against the reads the refresh promises,
   and the missed reads. They are computed at most once per new read, never per frame. A replay
   counts reads and missed reads against the pace the recording was taken at (the median spacing
-  of its frames), not against the refresh in the config that plays it.
+  of its frames), not against the refresh in the config that plays it; a pace longer than one day
+  is held to one day, so a frame with a wild stamp cannot overflow the read counts.
 - **Radio events**: one list, held in memory for the session or the loaded recording, records each
   edge once: a cell, carrier or band change, a missed-read gap (stamped when the reads resume), a
   read with a value outside the accept range, and a confirmed Align direction. Replaying the same
   recording gives the same list. An ENDC flag that flips on its own is not an event. A cell
   change here is a new carrier or PCI; the Network correlation keeps marking a change of the
-  reported cell id, so a handover can show on one timeline and not the other.
+  reported cell id, so a handover can show on one timeline and not the other. A read that lacks a
+  field the previous one had (a carrier, a PCI) is no change: only a field known on both sides
+  that moved makes an edge.
 - **A read-only radio details overlay on `d`**: on Align, Signal and Bands, `d` opens the rest
   of what the tab leaves out (the cells seen, the presets, the band mask and the write log, the
   speed panel, the statistics of every window, the radio events, the reads per quality class and
   the router fields each figure comes from). While it is open it owns every key but `q`, so
-  nothing typed there reaches the router. Traffic, DNS and SMS keep their own `d`.
+  nothing typed there reaches the router. It opens in the full view only, never over a prompt, a
+  write review or a staged SMS plan, and the status bar offers `d details` only where it opens.
+  Traffic, DNS and SMS keep their own `d`.
+- **A replay lists the cells it has played**: the CELLS SEEN panel of a replay is built in memory
+  from the frames played so far. It neither reads nor writes the live cell catalog.
 - **One quality scale**: the good, fair and poor cuts of RSRP, RSRQ, SINR and RSSI live in one
   module that the theme paints and the advisor and antenna class read; no colour changes.
 
@@ -115,7 +122,9 @@ No 0.12.1 was published: its write gate and Align fixes ship here, in the sectio
   carrier aggregation report, a band matrix with one row per source (supported, allowed, draft,
   seen this session, serving), the band history, then the current and proposed configuration and
   the write safety under a rule that says everything below writes. The presets, the mask and the
-  write log move to the radio details overlay on `d`; every key keeps its meaning.
+  write log move to the radio details overlay on `d`; every key keeps its meaning. On a tall
+  terminal the band history takes only the rows it fills, thickening each band strip up to three
+  rows, and the serving carrier gives its EARFCN its own line.
 
 ### Compatibility
 
