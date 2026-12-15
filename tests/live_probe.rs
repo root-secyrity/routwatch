@@ -507,7 +507,6 @@ fn a_ten_minute_quota_at_the_new_cadence_is_clean() {
         secs / 3 * FAST_TIER.len() as u64
     );
 
-    // A read-only probe: the worker refuses any write it is handed.
     let (tx, rx) = worker::spawn(cfg.clone(), pass, false);
     let deadline = Instant::now() + Duration::from_secs(secs + 30);
     let mut snapshots = 0usize;

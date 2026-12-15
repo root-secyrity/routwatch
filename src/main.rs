@@ -4369,10 +4369,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // `u` belongs to the verdict it undoes, so it is read before the banner that
     // swallows every other key while a write is settled.
     if app.tab == Tab::Bands && matches!(normalise_key(k.code), KeyCode::Char('u')) {
-        // The revert is a write like any other: `u` stages the four values the
+        // The revert is a write like any other: `u` stages the payload the
         // device carried before the apply and opens the same confirmation `a`
-        // does; only `y` sends them. They go out forced, because the apply they
-        // undo has already landed and the device therefore matches the payload.
+        // does; only `y` sends it. It goes out forced, because the apply it
+        // undoes has already landed and the device therefore matches the payload.
         // A failed write says nothing about what the device carries now, so it
         // offers no revert: the point would be written blind. A read-only
         // session gets the tick list back and no review, since `y` could not

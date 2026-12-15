@@ -2381,8 +2381,6 @@ mod tests {
         assert!(matches!(app.write, crate::write::WriteState::Idle));
     }
 
-    /// The revert review shows both masks and the difference between them, so
-    /// `y` answers a write the screen has fully described.
     #[test]
     fn the_undo_review_names_both_masks() {
         let mut app = fixture_app();

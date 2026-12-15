@@ -117,7 +117,8 @@ pub fn write_policy(cmd: &Cmd) -> WritePolicy {
 pub const WRITES_OFF: &str = "writes are off: start with --allow-write";
 
 /// The answer to a write the session may not make: a failed write for the
-/// commands that carry an intent, an error line for the two that do not.
+/// commands that carry an intent, an error line for `Restart` and `SmsOp`,
+/// which carry no intent to echo back.
 fn refuse_write(cmd: Cmd, ev_tx: &Sender<Ev>) {
     let ev = match cmd {
         Cmd::ApplyBands { intent, .. }
