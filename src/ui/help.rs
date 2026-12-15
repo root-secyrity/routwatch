@@ -108,7 +108,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "S / ,",
             short: "settings overlay",
-            full: "settings: theme, view, refresh, budget; w saves",
+            full: "settings: theme, view, refresh, budget, identity; w saves",
         }),
         Key(KeyRow {
             keys: "[ / ]",
@@ -218,7 +218,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "L/R / c",
             short: "pages / Classic",
-            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window",
+            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window, m metric",
         }),
         Heading("CLIENTS (Tab 5)"),
         Key(KeyRow {

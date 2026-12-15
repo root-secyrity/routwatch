@@ -4199,6 +4199,17 @@ mod tests {
             "the row under the network heading must be T: {:?}",
             lines[net + 1]
         );
+        let pages = crate::ui::help::rows()
+            .into_iter()
+            .find_map(|row| match row {
+                crate::ui::help::HelpRow::Key(k) if k.keys == "L/R / c" => Some(k.full),
+                _ => None,
+            })
+            .expect("the network pages row");
+        assert!(
+            pages.contains("m metric"),
+            "the Correlation key `m` answers on Network, so its row names it: {pages}"
+        );
     }
 
     /// A description that does not fit wraps, it is never cut to an ellipsis.

@@ -6168,7 +6168,7 @@ mod key_tests {
         assert!(rx.try_recv().is_err(), "nothing reaches the worker");
     }
 
-    /// README.md:159-161 and docs/keys.md:94-97 promise that without
+    /// README.md and docs/keys.md promise that without
     /// `--allow-write` the write keys send nothing. The gate is per key, so
     /// every key that can reach `WorkerCmd` is asked here, and the failure
     /// names the keys that got through rather than stopping at the first.
@@ -7085,7 +7085,7 @@ mod key_tests {
     }
 
     /// The list the help advertises and the list `Tab::parse` accepts must be
-    /// the same list: nine sections, `dns` and `signal` included.
+    /// the same list, every section in `Tab::ALL` included.
     #[test]
     fn the_tab_help_names_every_section_it_accepts() {
         let listed: Vec<&str> = TAB_HELP
