@@ -75,17 +75,19 @@ pub fn fish() -> String {
         let name = flag.trim_start_matches("--");
         out.push_str(&format!("complete -c routwatch -l {name}\n"));
     }
-    out.push_str("complete -c routwatch -n '__fish_seen_subcommand_from preview' -l size -a '");
+    // `-x` marks a flag that takes a value, so fish offers the values after
+    // `--size ` as well as after `--size=`.
+    out.push_str("complete -c routwatch -n '__fish_seen_subcommand_from preview' -l size -x -a '");
     out.push_str(&PREVIEW_SIZES.join(" "));
     out.push_str("'\n");
     out.push_str(
-        "complete -c routwatch -n '__fish_seen_subcommand_from bands' -l mode -a 'auto 4g 5g'\n",
+        "complete -c routwatch -n '__fish_seen_subcommand_from bands' -l mode -x -a 'auto 4g 5g'\n",
     );
     out.push_str(
         "complete -c routwatch -n '__fish_seen_subcommand_from --completion' -a 'bash zsh fish'\n",
     );
     out.push_str(&format!(
-        "complete -c routwatch -l theme -a '{}'\n",
+        "complete -c routwatch -l theme -x -a '{}'\n",
         THEMES.join(" ")
     ));
     out.push_str(&format!(
@@ -219,6 +221,22 @@ mod tests {
             for size in PREVIEW_SIZES {
                 assert!(script.contains(size), "{name} cannot complete {size}");
             }
+        }
+    }
+
+    #[test]
+    fn fish_offers_a_flag_value_after_a_space() {
+        let script = fish();
+        let valued: Vec<&str> = script
+            .lines()
+            .filter(|l| l.contains(" -l ") && l.contains(" -a "))
+            .collect();
+        assert!(!valued.is_empty(), "no fish flag offers values");
+        for line in valued {
+            assert!(
+                line.contains(" -x "),
+                "without -x fish offers these values only after `=`: {line}"
+            );
         }
     }
 
