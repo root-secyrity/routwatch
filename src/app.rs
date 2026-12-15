@@ -1803,7 +1803,7 @@ impl App {
         self.write_sent = false;
     }
 
-    /// `u` with a revert to send: the four values go to the same confirmation
+    /// Stage a revert for review: the payload goes to the same confirmation
     /// every other write passes, and nothing leaves until `y`.
     pub fn stage_undo_write(
         &mut self,
