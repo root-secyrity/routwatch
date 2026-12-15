@@ -1403,7 +1403,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 if !allow_write {
                     client.logout();
                     return Err(ApiError::Config(
-                        "refusing to write: pass --allow-write (or run the TUI and confirm with y)"
+                        "refusing to write: pass --allow-write (the TUI needs it too, then y)"
                             .into(),
                     ));
                 }
@@ -1796,8 +1796,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             if !allow_write {
                 client.logout();
                 return Err(ApiError::Config(
-                    "refusing to write: pass --allow-write (or run the TUI and confirm with y)"
-                        .into(),
+                    "refusing to write: pass --allow-write (the TUI needs it too, then y)".into(),
                 ));
             }
             let intent = if reset {
@@ -2860,8 +2859,9 @@ fn build_app(cli: &Cli, cfg: &config::Config) -> Result<App, ApiError> {
         app.band_presets = presets.clone();
     }
     app.report_identity = cli.report_identity || cfg.app.report_identity;
-    // Writes in the TUI are gated on this flag alone: the help footer says so,
-    // and every write still confirms and reads the router back.
+    // Every TUI write passes two gates on this flag: the key handler refuses
+    // first, and the router thread refuses any write command it was not
+    // allowed. A write that passes both still confirms and reads the router back.
     app.allow_write = cli.allow_write;
     // One clamp, read by both the confirmation modal and the run itself.
     app.set_speed_cfg(cfg.app.speedtest.clone());
@@ -3679,7 +3679,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     // The ledger lives beside the recordings, under the user's data dir. One
     // writer at a time: a second window runs read-only rather than racing.
     let usage_path = routwatch::usage::path();
-    let (tx, rx) = worker::spawn(cfg, password);
+    let (tx, rx) = worker::spawn(cfg, password, app.allow_write);
 
     install_stop_handler();
     install_restore_hook();
@@ -4248,7 +4248,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                             }
                         }
                         InputKind::RestartConfirm => {
-                            if routwatch::app::restart_allowed(&value) {
+                            if !app.allow_write {
+                                app.note(format!("restart not sent: {}", worker::WRITES_OFF));
+                            } else if routwatch::app::restart_allowed(&value) {
                                 let _ = tx.send(WorkerCmd::Restart);
                                 app.note("restart sent - waiting for the router");
                             } else {
@@ -4367,13 +4369,17 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // `u` belongs to the verdict it undoes, so it is read before the banner that
     // swallows every other key while a write is settled.
     if app.tab == Tab::Bands && matches!(normalise_key(k.code), KeyCode::Char('u')) {
-        // The revert is a write like any other: the four values the device
-        // carried before the apply go back out on the worker's path, forced,
-        // because the apply it undoes has already landed and the device
-        // therefore matches the payload it is being sent.
+        // The revert is a write like any other: `u` stages the four values the
+        // device carried before the apply and opens the same confirmation `a`
+        // does; only `y` sends them. They go out forced, because the apply they
+        // undo has already landed and the device therefore matches the payload.
         // A failed write says nothing about what the device carries now, so it
-        // offers no revert: the point would be written blind.
-        let blocked = app.write.is_busy() || matches!(app.write, WriteState::Failed { .. });
+        // offers no revert: the point would be written blind. A read-only
+        // session gets the tick list back and no review, since `y` could not
+        // send it.
+        let blocked = !app.allow_write
+            || app.write.is_busy()
+            || matches!(app.write, WriteState::Failed { .. });
         let write_back = if blocked {
             None
         } else {
@@ -4381,16 +4387,14 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         };
         match (write_back, app.band_undo()) {
             (Some((payload, intent)), Some(label)) => {
-                let _ = tx.send(WorkerCmd::ApplyBands {
-                    payload,
-                    intent: intent.clone(),
-                    force: true,
-                });
-                app.note(format!("{label} · writing"));
-                app.settle_write(WriteState::Pending {
-                    intent,
-                    since: Instant::now(),
-                });
+                app.stage_undo_write(payload, intent);
+                app.note(format!("{label} · review, then y to write it back"));
+            }
+            (_, Some(label)) if !app.allow_write && app.undo_full.is_some() => {
+                app.note(format!("{label} · {}", worker::WRITES_OFF));
+                if app.write.is_settled() {
+                    app.settle_write(WriteState::Idle);
+                }
             }
             // The point exists but the write cannot go out: say which of the two
             // stopped it rather than pretend the revert happened.
@@ -4979,7 +4983,24 @@ fn send_apply(app: &mut App, tx: &Sender<WorkerCmd>) {
     let Some(intent) = app.write.intent().cloned() else {
         return;
     };
+    // The first gate: a read-only session closes the confirmation and sends
+    // nothing. The worker holds the same rule for any path that misses this one.
+    if !app.allow_write {
+        app.cancel_confirm();
+        app.note(worker::WRITES_OFF);
+        return;
+    }
     match intent.clone() {
+        WriteIntent::ApplyBands { .. } if app.undo_staged.is_some() => {
+            // The staged revert, exactly as the review showed it.
+            if let Some(payload) = app.undo_staged.take() {
+                let _ = tx.send(WorkerCmd::ApplyBands {
+                    payload,
+                    intent: intent.clone(),
+                    force: true,
+                });
+            }
+        }
         WriteIntent::ApplyBands { .. } => {
             let Some(snap) = &app.snap else { return };
             let payload = bands::resolve(
@@ -5853,6 +5874,113 @@ mod key_tests {
         assert!(rx.try_recv().is_err(), "nothing reaches the worker");
     }
 
+    /// README.md:159-161 and docs/keys.md:94-97 promise that without
+    /// `--allow-write` the write keys send nothing. The gate is per key, so
+    /// every key that can reach `WorkerCmd` is asked here, and the failure
+    /// names the keys that got through rather than stopping at the first.
+    #[test]
+    fn no_write_key_reaches_the_worker_without_allow_write() {
+        use super::WorkerCmd;
+        use routwatch::app::UndoPoint;
+        let mut leaked: Vec<String> = Vec::new();
+
+        let mut check = |name: &str, setup: &dyn Fn(&mut App), keys: &[KeyEvent]| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut app = bare_app();
+            assert!(!app.allow_write, "the default session is read only");
+            setup(&mut app);
+            for k in keys {
+                handle_key(&mut app, *k, &tx);
+            }
+            while let Ok(cmd) = rx.try_recv() {
+                // Pause, Dump and Ping are not router writes.
+                if matches!(
+                    cmd,
+                    WorkerCmd::ApplyBands { .. }
+                        | WorkerCmd::ApplyDns { .. }
+                        | WorkerCmd::Restart
+                        | WorkerCmd::ApplyWifi { .. }
+                        | WorkerCmd::Renew { .. }
+                ) {
+                    leaked.push(name.to_string());
+                    break;
+                }
+            }
+        };
+
+        let bands = |app: &mut App| {
+            app.select_tab(Tab::Bands);
+            app.snap = Some(routwatch::model::Snapshot::default());
+            app.bands_supported = vec![1, 3, 5];
+            app.bands_selected = vec![1];
+            app.band_mode = "03".into();
+        };
+        check(
+            "Bands a then y",
+            &bands,
+            &[key(KeyCode::Char('a')), key(KeyCode::Char('y'))],
+        );
+        check(
+            "Bands u",
+            &|app: &mut App| {
+                bands(app);
+                app.undo_full = Some(UndoPoint {
+                    net_mode: "00".into(),
+                    bands: vec![1, 3],
+                    mask: "80000009".into(),
+                    option: None,
+                });
+                app.undo_mask = Some(vec![1, 3]);
+            },
+            &[key(KeyCode::Char('u'))],
+        );
+
+        let dns = |app: &mut App| {
+            app.select_tab(Tab::Dns);
+            app.snap = Some(routwatch::model::Snapshot::default());
+            // The Custom row opens a text prompt instead of a confirmation.
+            let mut guard = 0;
+            while app.dns_preset_is_custom() && guard < 16 {
+                app.dns_preset_move(1);
+                guard += 1;
+            }
+        };
+        check(
+            "Dns z then y",
+            &dns,
+            &[key(KeyCode::Char('z')), key(KeyCode::Char('y'))],
+        );
+        check(
+            "Dns Shift+D then y",
+            &dns,
+            &[shift_key('d'), key(KeyCode::Char('y'))],
+        );
+        check(
+            "Dns enter then y",
+            &dns,
+            &[key(KeyCode::Enter), key(KeyCode::Char('y'))],
+        );
+        check(
+            "Dns a then y",
+            &dns,
+            &[key(KeyCode::Char('a')), key(KeyCode::Char('y'))],
+        );
+
+        let mut restart: Vec<KeyEvent> = vec![key(KeyCode::Char('b'))];
+        restart.extend(App::restart_word().chars().map(|c| key(KeyCode::Char(c))));
+        restart.push(key(KeyCode::Enter));
+        check(
+            "Device b then the restart word",
+            &|app: &mut App| app.select_tab(Tab::Device),
+            &restart,
+        );
+
+        assert!(
+            leaked.is_empty(),
+            "these keys wrote to the router in a read-only session: {leaked:?}"
+        );
+    }
+
     #[test]
     fn the_wifi_key_opens_the_confirm_modal() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -6361,6 +6489,7 @@ mod key_tests {
             2000,
         );
         app.select_tab(Tab::Bands);
+        app.allow_write = true;
         app.bands_supported = vec![1, 3, 5];
         app.bands_selected = vec![1];
         app.band_mode = "03".into();
@@ -6378,7 +6507,14 @@ mod key_tests {
         });
         assert!(matches!(app.write, WriteState::Success { .. }));
 
+        // `u` stages the revert for review; `y` is the key that sends it.
         handle_key(&mut app, key(KeyCode::Char('u')), &tx);
+        assert!(rx.try_recv().is_err(), "u alone sends nothing");
+        assert!(
+            matches!(app.write, WriteState::Confirming(_)),
+            "u opens the review"
+        );
+        handle_key(&mut app, key(KeyCode::Char('y')), &tx);
         match rx.try_recv() {
             Ok(WorkerCmd::ApplyBands {
                 payload,
@@ -6403,8 +6539,9 @@ mod key_tests {
                     other => panic!("{other:?}"),
                 }
             }
-            _ => panic!("u must send one apply, and only one"),
+            _ => panic!("y after u must send one apply, and only one"),
         }
+        assert!(rx.try_recv().is_err(), "one apply, not two");
         assert!(
             matches!(app.write, WriteState::Pending { .. }),
             "the revert is a write in flight, not a note"
@@ -6414,6 +6551,135 @@ mod key_tests {
             vec![1, 3],
             "the tick list follows the point being written"
         );
+    }
+
+    /// `u` is a revert, and a revert is a write: no command may reach the
+    /// worker until its review is answered.
+    #[test]
+    fn the_undo_key_asks_before_it_writes() {
+        use routwatch::app::UndoPoint;
+        use routwatch::write::WriteState;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(
+            routwatch::theme::by_name("dark"),
+            routwatch::theme::GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        app.select_tab(Tab::Bands);
+        app.allow_write = true;
+        app.bands_supported = vec![1, 3, 5];
+        app.bands_selected = vec![1];
+        app.band_mode = "03".into();
+        app.undo_full = Some(UndoPoint {
+            net_mode: "00".into(),
+            bands: vec![1, 3],
+            mask: "80000009".into(),
+            option: None,
+        });
+        app.undo_mask = Some(vec![1, 3]);
+        app.settle_write(WriteState::Success {
+            intent: app.band_intent(),
+            note: "verified".into(),
+        });
+
+        handle_key(&mut app, key(KeyCode::Char('u')), &tx);
+        assert!(
+            rx.try_recv().is_err(),
+            "u reaches the device only through a confirmation, like every other write"
+        );
+        assert_eq!(
+            app.bands_selected,
+            vec![1, 3],
+            "the restore lands in the draft the next confirmation would carry"
+        );
+
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(rx.try_recv().is_err(), "Esc sends nothing");
+    }
+
+    /// A cancelled review keeps the undo point: the revert can still be staged
+    /// again, and neither `n` nor `Esc` sends anything.
+    #[test]
+    fn a_cancelled_undo_review_sends_nothing() {
+        use routwatch::app::UndoPoint;
+        use routwatch::write::WriteState;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(
+            routwatch::theme::by_name("dark"),
+            routwatch::theme::GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        app.select_tab(Tab::Bands);
+        app.allow_write = true;
+        app.bands_supported = vec![1, 3, 5];
+        app.bands_selected = vec![1];
+        app.undo_full = Some(UndoPoint {
+            net_mode: "00".into(),
+            bands: vec![1, 3],
+            mask: "80000009".into(),
+            option: None,
+        });
+        app.undo_mask = Some(vec![1, 3]);
+        for answer in [KeyCode::Char('n'), KeyCode::Esc] {
+            handle_key(&mut app, key(KeyCode::Char('u')), &tx);
+            assert!(
+                matches!(app.write, WriteState::Confirming(_)),
+                "u opens the review before {answer:?}"
+            );
+            assert!(app.undo_staged.is_some(), "the review holds the revert");
+            handle_key(&mut app, key(answer), &tx);
+            assert!(rx.try_recv().is_err(), "{answer:?} sends nothing");
+            assert!(
+                matches!(app.write, WriteState::Idle),
+                "{answer:?} closes it"
+            );
+            assert!(
+                app.undo_staged.is_none(),
+                "{answer:?} drops the staged revert"
+            );
+            assert!(
+                app.undo_payload().is_some(),
+                "{answer:?} keeps the undo point for another try"
+            );
+        }
+    }
+
+    /// A replay session has no worker to send to, and its keys must not open a
+    /// write either: every key the replay loop hands on, on every tab, leaves
+    /// the write state idle.
+    #[test]
+    fn no_replay_key_starts_a_write() {
+        let mut keys: Vec<KeyCode> = (' '..='~').map(KeyCode::Char).collect();
+        keys.extend([
+            KeyCode::Enter,
+            KeyCode::Backspace,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ]);
+        for tab in Tab::ALL {
+            let mut app = bare_app();
+            app.allow_write = true;
+            app.select_tab(tab);
+            for code in &keys {
+                super::network_key(&mut app, *code);
+                assert!(
+                    matches!(app.write, WriteState::Idle),
+                    "{tab:?} {code:?} opened a write in replay"
+                );
+                assert!(
+                    app.undo_staged.is_none(),
+                    "{tab:?} {code:?} staged a revert"
+                );
+            }
+        }
     }
 
     #[test]
@@ -6742,7 +7008,7 @@ mod cli_tests {
         let app = build_app(&on, &cfg).expect("the gated frame builds");
         assert!(
             app.allow_write,
-            "--allow-write must open the gate the SMS and Bands keys check"
+            "--allow-write must reach the app gate every TUI write passes"
         );
     }
 }

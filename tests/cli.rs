@@ -2015,6 +2015,47 @@ budget_gb = 100
     TempConfig(path)
 }
 
+/// Every CLI write answers the flag before it connects: without
+/// `--allow-write` each one exits 3 naming the flag, and with it the same
+/// command passes that gate and fails on the dead address instead. The second
+/// half is what makes the first one mean something: a refusal the flag cannot
+/// lift would pass the first half too.
+#[test]
+fn scan_renew_wifi_restart_and_sms_delete_refuse_without_the_flag() {
+    let cfg = dead_config("write-gates");
+    let path = cfg.to_str().expect("utf-8 path");
+    let writes: [&[&str]; 5] = [
+        &["scan", "--set", "1,3", "--allow-data"],
+        &["ip", "renew"],
+        &["wifi", "--radio", "0", "--on"],
+        &["restart"],
+        &["sms", "delete", "--all", "--yes"],
+    ];
+    for write in writes {
+        let mut args = vec!["--config", path];
+        args.extend_from_slice(write);
+        let out = run(&args, &[]);
+        let text = stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{write:?}: {text}");
+        assert!(
+            text.contains("--allow-write"),
+            "{write:?} must name the flag: {text}"
+        );
+
+        args.push("--allow-write");
+        let out = run(&args, &[]);
+        let text = stderr(&out);
+        assert!(
+            !out.status.success(),
+            "{write:?} reached a dead address: {text}"
+        );
+        assert!(
+            !text.contains("pass --allow-write"),
+            "{write:?} still refused with the flag: {text}"
+        );
+    }
+}
+
 /// A delete with no index and no --all is refused before the device is touched:
 /// the short spelling must never mean the whole inbox.
 #[test]

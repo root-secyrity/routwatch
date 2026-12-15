@@ -691,6 +691,9 @@ pub struct App {
     pub undo_mask: Option<Vec<u8>>,
     /// The same point with its mode and option, which is what `u` writes back.
     pub undo_full: Option<UndoPoint>,
+    /// The revert `u` staged for review: `y` sends exactly this payload, and
+    /// `n` or `Esc` drops it while the undo point stays for another try.
+    pub undo_staged: Option<crate::router::bands::BandPayload>,
     pub last_apply: Option<LastApply>,
     /// Newest first, capped at `BAND_LOG_CAP`, memory only.
     pub band_log: VecDeque<BandLog>,
@@ -884,6 +887,7 @@ impl App {
             band_log: VecDeque::new(),
             sms: SmsState::default(),
             undo_full: None,
+            undo_staged: None,
             watch_until: None,
             bands_initialised: false,
             input: None,
@@ -1782,6 +1786,7 @@ impl App {
             bands,
         });
         self.write_sent = false;
+        self.undo_staged = None;
         self.write = WriteState::Confirming(self.band_intent());
         true
     }
@@ -1794,7 +1799,20 @@ impl App {
         // remember and nothing to put back.
         self.pending_undo = None;
         self.pending_undo_full = None;
+        self.undo_staged = None;
         self.write_sent = false;
+    }
+
+    /// `u` with a revert to send: the four values go to the same confirmation
+    /// every other write passes, and nothing leaves until `y`.
+    pub fn stage_undo_write(
+        &mut self,
+        payload: crate::router::bands::BandPayload,
+        intent: WriteIntent,
+    ) {
+        self.undo_staged = Some(payload);
+        self.write_sent = false;
+        self.write = WriteState::Confirming(intent);
     }
 
     /// Record one settled band write for the session log. Ring, not file: the
@@ -1879,7 +1897,8 @@ impl App {
     }
 
     /// Put the mask the device carried before the last apply back into the tick
-    /// list. Never writes: `a` still goes through the confirmation.
+    /// list. This edits the draft only; the key handler decides whether a
+    /// revert is staged for review on top of it.
     pub fn band_undo(&mut self) -> Option<String> {
         if self.write.is_busy() || matches!(self.write, WriteState::Confirming(_)) {
             return None;
