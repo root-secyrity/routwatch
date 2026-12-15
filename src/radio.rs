@@ -153,6 +153,19 @@ impl RadioEvent {
         }
     }
 
+    /// The same mark in one ASCII cell, for the ascii graph style.
+    pub fn ascii_glyph(&self) -> char {
+        match self.kind {
+            RadioEventKind::CellChanged
+            | RadioEventKind::CarrierChanged
+            | RadioEventKind::BandChanged => 'v',
+            RadioEventKind::MeasurementGap { .. } => 'x',
+            RadioEventKind::InvalidReadings { .. } => '!',
+            RadioEventKind::AlignImproving => '^',
+            RadioEventKind::AlignDegrading => '_',
+        }
+    }
+
     /// One line naming what changed, with both sides of an identity edge. A
     /// side the reads did not carry prints as `?`, never as a guess.
     pub fn describe(&self) -> String {

@@ -1292,37 +1292,35 @@ mod tests {
     use crate::app::View;
     use crate::theme::GraphStyle;
 
+    /// A block of the eighths family: the glyphs the Signal history fills.
+    fn eighths(c: char) -> bool {
+        ('\u{2581}'..='\u{2588}').contains(&c)
+    }
+
     #[test]
     fn the_signal_graphs_reach_the_panel_edge() {
         let mut app = fixture_app();
         app.tab = crate::app::Tab::Signal;
         let reads: Vec<f64> = (0..60).map(|i| -80.0 - (i as f64 % 20.0)).collect();
         app.radio_rsrp_series(2000, &reads);
-        // Two widths: the trace must follow the panel, not a fixed gutter.
-        for width in [130u16, 100, 80] {
+        // The trace follows the panel, not a fixed gutter: without the figure
+        // columns it ends in the panel's last cell, with them just before.
+        for (width, figures) in [(130u16, 18usize), (100, 0), (80, 0)] {
             let text = render_to_string(&app, width, 40);
-            let lines: Vec<&str> = text.lines().collect();
+            let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
             let start = lines
                 .iter()
-                .position(|l| l.contains("SIGNAL GRAPHS"))
-                .expect("graphs panel");
-            // The baseline row of the first series is always inked, so one of the
-            // trace rows must carry ink in the panel's very last cell.
+                .position(|l| l.iter().collect::<String>().contains("RF HISTORY"))
+                .expect("history panel");
+            let last = width as usize - 2 - figures;
             let reaches_edge = lines
                 .iter()
                 .skip(start + 1)
-                .take(16)
-                .filter_map(|l| l.strip_prefix('│').and_then(|x| x.strip_suffix('│')))
-                .any(|inner| {
-                    inner
-                        .chars()
-                        .next_back()
-                        .map(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
-                        .unwrap_or(false)
-                });
+                .take(30)
+                .any(|l| l.get(last).copied().is_some_and(eighths));
             assert!(
                 reaches_edge,
-                "the newest sample must paint the last cell at {width}"
+                "the newest read must paint column {last} at {width}\n{text}"
             );
         }
     }
@@ -2017,26 +2015,43 @@ mod tests {
 
     #[test]
     fn the_signal_graphs_keep_their_vertical_range() {
-        let ink = |app: &App| -> usize {
+        // The scale of a band is the range its reads cover, widened to a
+        // floor span, so a flat line sits inside a labelled range instead of
+        // on an edge that hides it.
+        let scale = |app: &App| -> (f64, f64) {
             let text = render_to_string(app, 130, 40);
-            let tail = text
-                .split_once("SIGNAL GRAPHS")
-                .map(|(_, rest)| rest.to_string())
-                .unwrap_or_default();
-            tail.chars()
-                .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
-                .count()
+            let num = |l: &str, key: &str| -> f64 {
+                let rest = l.split_once(key).expect("label").1;
+                rest.split('┤')
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .expect("scale number")
+            };
+            let hi = text
+                .lines()
+                .find(|l| l.contains("RSRP") && l.contains('┤'))
+                .map(|l| num(l, "RSRP"))
+                .expect("RSRP top label");
+            let lo = text
+                .lines()
+                .find(|l| l.contains("│ dBm") && l.contains('┤'))
+                .map(|l| num(l, "dBm"))
+                .expect("RSRP bottom label");
+            (lo, hi)
         };
-        let mut floor = fixture_app();
-        floor.tab = crate::app::Tab::Signal;
-        floor.radio_rsrp_series(2000, &[-140.0; 60]);
-        let mut middle = fixture_app();
-        middle.tab = crate::app::Tab::Signal;
-        middle.radio_rsrp_series(2000, &[-92.0; 60]);
-        assert!(
-            ink(&middle) > ink(&floor),
-            "a mid-domain RSRP must paint more rows than the floor"
-        );
+        for read in [-140.0, -92.0] {
+            let mut app = fixture_app();
+            app.tab = crate::app::Tab::Signal;
+            app.radio_rsrp_series(2000, &[read; 60]);
+            let (lo, hi) = scale(&app);
+            assert!(lo < read && read < hi, "{read} sits inside {lo}..{hi}");
+            assert!(
+                hi - lo >= 8.0,
+                "a flat RSRP keeps an 8 dB range: {lo}..{hi}"
+            );
+        }
     }
 
     #[test]
@@ -3053,37 +3068,32 @@ mod tests {
             assert!(text.contains(label), "{label} label missing");
         }
         let graph_block = text
-            .split("SIGNAL GRAPHS")
+            .split("RF HISTORY")
             .nth(1)
-            .expect("graphs panel missing");
-        let painted = graph_block
-            .chars()
-            .filter(|c| ('\u{2800}'..='\u{28ff}').contains(c) && *c != '\u{2800}')
-            .count();
-        println!("painted braille dots in graphs: {painted}");
+            .and_then(|rest| rest.split("RF CONTEXT").next())
+            .expect("history panel missing");
+        let painted = graph_block.chars().filter(|c| eighths(*c)).count();
+        println!("painted blocks in the history: {painted}");
         println!("{graph_block}");
         assert!(painted > 30, "expected three traces, painted={painted}");
     }
 
     #[test]
-    fn signal_tab_shows_gauges_in_full_but_yields_to_other_views() {
+    fn signal_tab_draws_design_a_in_full_but_yields_to_other_views() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
 
         app.view = View::Full;
         let full = render_to_string(&app, 120, 32);
-        assert!(
-            full.contains("SIGNAL · 4G") || full.contains("SIGNAL · 5G"),
-            "\n{full}"
-        );
-        assert!(full.contains("SIGNAL GRAPHS"));
+        assert!(full.contains("SINR · now"), "\n{full}");
+        assert!(full.contains("RF HISTORY"), "\n{full}");
 
         // Light and dense views must be able to take the screen over, otherwise
         // `v` looks dead while tab 9 is open.
         app.view = View::Lite;
         let lite = render_to_string(&app, 120, 32);
         assert!(
-            !lite.contains("SIGNAL GRAPHS"),
+            !lite.contains("RF HISTORY"),
             "lite must replace the dashboard\n{lite}"
         );
         assert_ne!(lite, full);
@@ -3091,7 +3101,7 @@ mod tests {
         app.view = View::Dense;
         let dense = render_to_string(&app, 120, 32);
         assert!(
-            !dense.contains("SIGNAL GRAPHS"),
+            !dense.contains("RF HISTORY"),
             "dense must replace the dashboard"
         );
         assert_ne!(dense, lite);
@@ -4537,12 +4547,14 @@ mod tests {
     }
 
     /// The Speed section is a trend, not two dials: the header line and a plot
-    /// with real braille cells in it. Sliced at the next panel border so the
-    /// Signal graphs below (also braille) cannot pass the test for it.
+    /// with real braille cells in it. Sliced at its own bottom border so no
+    /// other section of the details can pass the test for it.
     #[test]
     fn the_speed_section_is_a_mirrored_plot_not_two_dials() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
+        // Throughput is not a radio reading: the plot lives in the details.
+        app.radio_details = true;
         for v in 1..=40 {
             app.history_dl.push_back(v as f64 * 1_000_000.0);
             app.history_ul.push_back(v as f64 * 120_000.0);
@@ -4555,7 +4567,7 @@ mod tests {
             .expect("the SPEED panel is drawn");
         let end = lines[start + 1..]
             .iter()
-            .position(|l| l.trim_start().starts_with('┌'))
+            .position(|l| l.contains('└'))
             .map(|i| start + 1 + i)
             .unwrap_or(lines.len());
         let panel = lines[start..end].join("\n");
@@ -4575,6 +4587,7 @@ mod tests {
     fn a_speed_panel_with_no_samples_says_so() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
+        app.radio_details = true;
         app.history_dl.clear();
         app.history_ul.clear();
         let text = render_to_string(&app, 120, 34);

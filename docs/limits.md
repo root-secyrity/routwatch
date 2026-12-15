@@ -778,6 +778,16 @@ why each one is stated instead of hidden.
   of time. A window whose readings move less than 0.2 dB draws one level instead of
   amplifying noise into a curve. The strip stays blocks under either `graph_style` value,
   because the plots above it are scaled to a value and this one is not.
+- **The Signal history is blocks on one five-minute time axis, drawn outside `ui::chart`**:
+  each column holds the lowest read whose time falls in it, so a dip shorter than a column
+  survives and a peak can hide inside one. A column with no read inside covered history
+  holds the read before it; a column inside a missed-read silence stays empty and the
+  coverage row under the bands marks it. Each band is scaled to the range its reads cover,
+  widened to a minimum span per reading, and prints that
+  range at its two ends, so equal heights in two bands are not equal values. Under the
+  `ascii` graph style the bands, the coverage row and the event markers use single-width
+  glyphs. The coverage counter reads `N of M reads`, where M never falls below N: a run of
+  reads faster than the cadence is not reported as more than whole coverage.
 - **The strip samples its window into 30 data columns at most, one per second**: finer
   columns would be columns no poll can fill: the fastest refresh the session runs at is
   600 ms and the default soak above uses 2 s, so at 150 columns a column would stand for

@@ -84,6 +84,11 @@ back, and the Align verdict waits for evidence**
   recording gives the same list. An ENDC flag that flips on its own is not an event. A cell
   change here is a new carrier or PCI; the Network correlation keeps marking a change of the
   reported cell id, so a handover can show on one timeline and not the other.
+- **A read-only radio details overlay on `d`**: on Align, Signal and Bands, `d` opens the rest
+  of what the tab leaves out (the cells seen, the presets, the band mask and the write log, the
+  speed panel, the statistics of every window, the radio events, the reads per quality class and
+  the router fields each figure comes from). While it is open it owns every key but `q`, so
+  nothing typed there reaches the router. Traffic, DNS and SMS keep their own `d`.
 - **One quality scale**: the good, fair and poor cuts of RSRP, RSRQ, SINR and RSSI live in one
   module that the theme paints and the advisor and antenna class read; no colour changes.
 
@@ -95,6 +100,12 @@ back, and the Align verdict waits for evidence**
   windows, the signal's spread over the last 30 s beside the serving cell, and the cells seen.
   A short terminal drops whole zones in a fixed order, the cells first; the page no longer splits
   into two columns on a wide terminal.
+- **The Signal tab is laid out as one structured page at every size**: one card each for SINR,
+  RSRP, RSRQ and RSSI with the 5-minute median, then the four figures on one five-minute time
+  axis (the lowest read in each column, a coverage row that marks missed-read silences, and the
+  radio events above it), then the serving carrier as the router reports it, the data integrity
+  of the window and the radio events. The Gauges view keeps the dials and graphs, and the speed
+  panel moves to the radio details overlay.
 
 ### Compatibility
 

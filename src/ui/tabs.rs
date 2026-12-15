@@ -276,14 +276,13 @@ pub(crate) fn collecting(f: &mut Frame, area: Rect, title: &str, theme: &Theme) 
 }
 
 pub fn body(f: &mut Frame, area: Rect, app: &App) {
-    // Every view owns the body, including on tab 9: the Signal tab's Full layout
-    // IS the gauge dashboard, but Lite/Dense must still be able to take over  -
-    // otherwise `v` looked dead there.
+    // Every view owns the body on every tab, the Signal tab included: its Full
+    // layout is its own body, and Lite, Dense and Gauges still take over so
+    // `v` does something there.
     match app.view {
         View::Lite => lite(f, area, app),
         View::Dense => dense(f, area, app),
         View::Gauges => gauges(f, area, app),
-        View::Full if app.tab == crate::app::Tab::Signal => gauges(f, area, app),
         View::Full => match app.tab {
             crate::app::Tab::Dashboard => dashboard(f, area, app),
             crate::app::Tab::Bands => bands_tab(f, area, app),
@@ -293,7 +292,7 @@ pub fn body(f: &mut Frame, area: Rect, app: &App) {
             crate::app::Tab::Sms => sms_tab(f, area, app),
             crate::app::Tab::Device => device_tab(f, area, app),
             crate::app::Tab::Dns => dns_tab(f, area, app),
-            crate::app::Tab::Signal => gauges(f, area, app),
+            crate::app::Tab::Signal => signal_body(f, area, app),
             crate::app::Tab::Align => align_body(f, area, app),
         },
     }
@@ -1044,7 +1043,11 @@ fn align_stability_rows(
     if let (Some(lo), Some(hi)) = (m.min, m.max) {
         out.push(format!(" min..max    {lo:.1}..{hi:.1} dB"));
     }
-    out.push(format!(" reads       {} of {}", m.count, w.expected));
+    out.push(format!(
+        " reads       {} of {}",
+        m.count,
+        w.expected.max(w.reads)
+    ));
     out.truncate(rows);
     out
 }
@@ -3357,7 +3360,7 @@ pub(crate) fn radio_details(app: &App, width: usize) -> RadioDetails {
                 " {} · reads {} of {} · gaps {} · refused {}{}",
                 crate::antenna::window_label(w.secs),
                 w.reads,
-                w.expected,
+                w.expected.max(w.reads),
                 w.gaps,
                 w.out_of_range,
                 if w.full {
@@ -5425,6 +5428,751 @@ pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+// ------------------------------------------------------------------ signal
+
+/// The window the Signal tab reads its history, cards and integrity over.
+const SIGNAL_WINDOW_SECS: u64 = crate::network::radio::RADIO_STATS_WINDOWS[2];
+
+/// Columns the metric labels of the history take: a name or unit, the scale
+/// value and the axis tick.
+const SIGNAL_LABEL_W: usize = 11;
+
+/// Columns the current and median figures take on the right of the history.
+const SIGNAL_FIGURES_W: usize = 18;
+
+/// The Signal tab's zones top to bottom: the cards, the guard's line, the
+/// shared history and the context row. The history never goes; the context
+/// row goes before the cards, and the guard's line before both.
+const SIGNAL_ZONES: [RadioZone; 4] = [
+    RadioZone {
+        min: 4,
+        want: 4,
+        drop: 1,
+        grow: false,
+    },
+    RadioZone {
+        min: 1,
+        want: 1,
+        drop: 3,
+        grow: false,
+    },
+    RadioZone {
+        min: 5,
+        want: 10,
+        drop: 0,
+        grow: true,
+    },
+    RadioZone {
+        min: 5,
+        want: 9,
+        drop: 2,
+        grow: false,
+    },
+];
+
+/// One figure of the Signal tab: what the sample carries, how it is named,
+/// how it is classed and the narrowest scale its band is drawn on.
+#[derive(Clone, Copy)]
+struct SignalFigure {
+    name: &'static str,
+    unit: &'static str,
+    metric: crate::network::radio::RadioMetric,
+    read: fn(&crate::network::radio::RadioSample) -> Option<f32>,
+    class: fn(f32) -> crate::radio::QualityClass,
+    /// The smallest span the band's scale shows, so a flat run is drawn flat
+    /// instead of its rounding being stretched over the whole band.
+    min_span: f64,
+    decimals: usize,
+}
+
+const SIGNAL_FIGURES: [SignalFigure; 4] = [
+    SignalFigure {
+        name: "SINR",
+        unit: "dB",
+        metric: crate::network::radio::RadioMetric::Sinr,
+        read: |s| s.sinr_db,
+        class: crate::radio::classify_sinr,
+        min_span: 6.0,
+        decimals: 1,
+    },
+    SignalFigure {
+        name: "RSRP",
+        unit: "dBm",
+        metric: crate::network::radio::RadioMetric::Rsrp,
+        read: |s| s.rsrp_dbm,
+        class: crate::radio::classify_rsrp,
+        min_span: 8.0,
+        decimals: 0,
+    },
+    SignalFigure {
+        name: "RSRQ",
+        unit: "dB",
+        metric: crate::network::radio::RadioMetric::Rsrq,
+        read: |s| s.rsrq_db,
+        class: crate::radio::classify_rsrq,
+        min_span: 4.0,
+        decimals: 0,
+    },
+    SignalFigure {
+        name: "RSSI",
+        unit: "dBm",
+        metric: crate::network::radio::RadioMetric::Rssi,
+        read: |s| s.rssi_dbm,
+        class: crate::radio::classify_rssi,
+        min_span: 6.0,
+        decimals: 0,
+    },
+];
+
+fn signal_figure_text(v: Option<f64>, decimals: usize) -> String {
+    v.map_or_else(|| "-".to_string(), |v| format!("{v:.decimals$}"))
+}
+
+/// The Signal tab in its full view: the four readings now, one history on a
+/// shared time axis, and what the router reports beside the data's integrity
+/// and the radio events. The gauge layout stays one `v` away.
+pub fn signal_body(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(s) = &app.snap else {
+        collecting(f, area, "SIGNAL", t);
+        return;
+    };
+    if area.height < 12 || area.width < 40 {
+        f.render_widget(
+            Paragraph::new(size_notice("signal", area.width as usize)),
+            area,
+        );
+        return;
+    }
+    let guard = guard_line(app);
+    let mut zones = SIGNAL_ZONES;
+    if guard.is_none() {
+        zones[1].min = 0;
+        zones[1].want = 0;
+    }
+    let heights = radio_zones(&zones, area.height);
+    let areas = zone_areas(area, &heights);
+    let stats = app.net.radio.stats(app.radio_cadence_ms());
+    let window = stats.windows.iter().find(|w| w.secs == SIGNAL_WINDOW_SECS);
+    if let Some(r) = areas[0] {
+        signal_cards(f, r, app, window);
+    }
+    if let (Some(r), Some((text, style))) = (areas[1], guard) {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate(&text, r.width as usize),
+                style,
+            ))),
+            r,
+        );
+    }
+    if let Some(r) = areas[2] {
+        signal_history(f, r, app, window);
+    }
+    if let Some(r) = areas[3] {
+        signal_lower(f, r, app, s, window);
+    }
+}
+
+/// One card per reading: the newest value with its class in a word, and the
+/// median over the window under it.
+fn signal_cards(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let cells = zone_row(area, &[1, 1, 1, 1]);
+    let newest = app.net.radio.samples().next_back();
+    for (fig, r) in SIGNAL_FIGURES.iter().zip(cells) {
+        let inner = r.width.saturating_sub(2) as usize;
+        let now = newest.and_then(fig.read).filter(|v| v.is_finite());
+        let first = match now {
+            Some(v) => {
+                let class = (fig.class)(v);
+                Line::from(vec![
+                    Span::styled(
+                        format!(
+                            " {} {}",
+                            signal_figure_text(Some(f64::from(v)), fig.decimals),
+                            fig.unit
+                        ),
+                        Style::default()
+                            .fg(t.step_color(class.step()))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(format!("  {}", class.word())),
+                ])
+            }
+            None => Line::from(Span::styled(
+                " -  not in the last read",
+                Style::default().fg(t.dim),
+            )),
+        };
+        let median = window.map(|w| w.metric(fig.metric)).and_then(|m| m.p50);
+        let span = match window {
+            Some(w) if w.full => crate::antenna::window_label(w.secs),
+            Some(_) => "so far".to_string(),
+            None => "no history".to_string(),
+        };
+        let med = signal_figure_text(median, fig.decimals);
+        let second = fit_form(
+            inner,
+            &[format!(" median {med} · {span}"), format!(" med {med}")],
+        );
+        f.render_widget(
+            Paragraph::new(vec![
+                first,
+                Line::from(Span::styled(second, Style::default().fg(t.dim))),
+            ])
+            .block(panel(format!("{} · now", fig.name), t)),
+            r,
+        );
+    }
+}
+
+/// The span a band is drawn on: the reads in the window, widened to the
+/// figure's narrowest span and rounded out to whole units.
+fn signal_scale(values: impl Iterator<Item = f64>, min_span: f64) -> Option<(f64, f64)> {
+    let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    });
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let widen = (min_span - (hi - lo)).max(0.0) / 2.0;
+    Some(((lo - widen).floor(), (hi + widen).ceil()))
+}
+
+/// The reads of a window spread over `cols` columns, oldest left, each
+/// column holding the reads whose time falls in it.
+struct SignalColumns<'a> {
+    start: u64,
+    end: u64,
+    cols: usize,
+    /// `end - start`: the window, or less while the clock is younger than it.
+    span: u64,
+    reads: Vec<Vec<&'a crate::network::radio::RadioSample>>,
+    /// Per column: 0 before the history begins, 1 covered by reads, 2 partly
+    /// inside a missed-read silence, 3 wholly inside one.
+    cover: Vec<u8>,
+}
+
+impl<'a> SignalColumns<'a> {
+    fn new(app: &'a App, end: u64, cols: usize) -> SignalColumns<'a> {
+        use crate::network::radio::is_missed_read;
+        let start = end.saturating_sub(SIGNAL_WINDOW_SECS * 1000);
+        let span = (end - start).max(1);
+        let cadence = app.radio_cadence_ms();
+        let col_of = |at: u64| {
+            ((at.saturating_sub(start) as u128 * cols as u128 / span as u128) as usize)
+                .min(cols.saturating_sub(1))
+        };
+        let mut reads: Vec<Vec<&crate::network::radio::RadioSample>> = vec![Vec::new(); cols];
+        let mut silences: Vec<(u64, u64)> = Vec::new();
+        let mut prev: Option<u64> = None;
+        let mut oldest: Option<u64> = None;
+        for s in app.net.radio.samples() {
+            if let Some(p) = prev {
+                if is_missed_read(s.at_ms.saturating_sub(p), cadence) && s.at_ms > start {
+                    silences.push((p, s.at_ms));
+                }
+            }
+            prev = Some(s.at_ms);
+            if s.at_ms < start || s.at_ms > end {
+                continue;
+            }
+            oldest.get_or_insert(s.at_ms);
+            reads[col_of(s.at_ms)].push(s);
+        }
+        // A link that stopped answering is a silence up to the right edge.
+        if let Some(p) = prev {
+            if is_missed_read(end.saturating_sub(p), cadence) {
+                silences.push((p, end));
+            }
+        }
+        let first = match (oldest, app.net.radio.samples().next()) {
+            (_, Some(s)) if s.at_ms <= start => start,
+            (Some(o), _) => o,
+            _ => end,
+        };
+        let cover = (0..cols)
+            .map(|c| {
+                let cs = start + (c as u128 * span as u128 / cols as u128) as u64;
+                let ce = start + ((c as u128 + 1) * span as u128 / cols as u128) as u64;
+                if ce <= first && reads[c].is_empty() {
+                    return 0;
+                }
+                let mut state = 1;
+                for (a, b) in &silences {
+                    if *a <= cs && *b >= ce && reads[c].is_empty() {
+                        return 3;
+                    }
+                    if *a < ce && *b > cs {
+                        state = 2;
+                    }
+                }
+                state
+            })
+            .collect();
+        SignalColumns {
+            start,
+            end,
+            cols,
+            span,
+            reads,
+            cover,
+        }
+    }
+
+    /// The column a time falls in, or `None` outside the window.
+    fn col(&self, at: u64) -> Option<usize> {
+        if at < self.start || at > self.end || self.cols == 0 {
+            return None;
+        }
+        Some(((at - self.start) as u128 * self.cols as u128 / self.span as u128) as usize)
+            .map(|c| c.min(self.cols - 1))
+    }
+
+    /// One figure per column: the lowest read in it, so a dip shorter than a
+    /// column survives. A column without a read inside covered history holds
+    /// the read before it, which is still the newest the router gave; inside
+    /// a silence it stays empty.
+    fn values(&self, fig: &SignalFigure) -> Vec<Option<f64>> {
+        let mut held: Option<f64> = None;
+        (0..self.cols)
+            .map(|c| {
+                let low = self.reads[c]
+                    .iter()
+                    .filter_map(|s| (fig.read)(s))
+                    .filter(|v| v.is_finite())
+                    .map(f64::from)
+                    .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v))));
+                match (low, self.cover[c]) {
+                    (Some(v), _) => {
+                        held = self.reads[c]
+                            .last()
+                            .and_then(|s| (fig.read)(s))
+                            .filter(|v| v.is_finite())
+                            .map(f64::from)
+                            .or(Some(v));
+                        Some(v)
+                    }
+                    (None, 1) => held,
+                    _ => {
+                        held = None;
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+/// Inner rows a history needs before it draws its time axis.
+const SIGNAL_AXIS_MIN_H: usize = 9;
+
+/// The history: one band per reading on one time axis, the events above it,
+/// the read coverage under it and the axis last.
+fn signal_history(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let figures_w = if inner_w >= SIGNAL_LABEL_W + 70 + SIGNAL_FIGURES_W {
+        SIGNAL_FIGURES_W
+    } else {
+        0
+    };
+    let cols = inner_w.saturating_sub(SIGNAL_LABEL_W + figures_w);
+    let window_text = crate::antenna::window_label(SIGNAL_WINDOW_SECS);
+    let mut forms = vec![
+        format!("SYNCHRONIZED RF HISTORY · last {window_text} · lowest read per column"),
+        format!("SYNCHRONIZED RF HISTORY · last {window_text}"),
+        "RF HISTORY".to_string(),
+    ];
+    // The title names the time axis only on a panel tall enough to draw it.
+    if inner_h >= SIGNAL_AXIS_MIN_H {
+        forms.insert(
+            0,
+            format!(
+                "SYNCHRONIZED RF HISTORY · last {window_text} · one time axis · lowest read per column"
+            ),
+        );
+    }
+    let title = fit_form(inner_w, &forms);
+    let block = panel(title, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let Some(end) = app.radio_clock() else {
+        f.render_widget(
+            Paragraph::new(Span::styled(" no radio read yet", dim)),
+            inner,
+        );
+        return;
+    };
+    if cols < 10 || inner_h < 3 {
+        return;
+    }
+    let grid = SignalColumns::new(app, end, cols);
+    let ascii = app.graph.is_ascii();
+    // The coverage row says where reads are missing, so it outlasts the
+    // axis; the event markers go first.
+    let cover_row = usize::from(inner_h >= 8);
+    let axis_rows = if inner_h >= 14 {
+        2
+    } else if inner_h >= SIGNAL_AXIS_MIN_H {
+        1
+    } else {
+        0
+    };
+    // The marker row carries the event marks and the figure heads; with
+    // neither in the window it would be a blank row taken from the bands.
+    let events: Vec<(usize, char)> = app
+        .radio_events()
+        .iter()
+        .filter_map(|e| {
+            let glyph = if ascii {
+                e.ascii_glyph()
+            } else {
+                e.glyph().chars().next().unwrap_or(' ')
+            };
+            grid.col(e.at_ms).map(|c| (c, glyph))
+        })
+        .collect();
+    let marker_row = usize::from(inner_h >= 12 && (figures_w > 0 || !events.is_empty()));
+    let rest = inner_h - axis_rows - cover_row - marker_row;
+    let shown = if rest >= 8 { 4 } else { 3.min(rest.max(1)) };
+    // The rows a band count does not divide go to the first bands, so the
+    // panel has no idle rows above its coverage row.
+    let bands: Vec<usize> = (0..shown)
+        .map(|i| rest / shown + usize::from(i < rest % shown))
+        .collect();
+    let pad = " ".repeat(SIGNAL_LABEL_W);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    if marker_row == 1 {
+        let mut row = vec![' '; cols];
+        for (c, glyph) in &events {
+            row[*c] = *glyph;
+        }
+        let mut spans = vec![
+            Span::raw(pad.clone()),
+            Span::styled(
+                row.into_iter().collect::<String>(),
+                Style::default().fg(t.warn),
+            ),
+        ];
+        if figures_w > 0 {
+            spans.push(Span::styled(format!("{:>8}{:>8}  ", "now", "median"), dim));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    for (i, (fig, band)) in SIGNAL_FIGURES.iter().zip(&bands).enumerate() {
+        let gap = usize::from(*band >= 4 && i + 1 < shown);
+        let draw = band - gap;
+        let values = grid.values(fig);
+        let scale = signal_scale(values.iter().flatten().copied(), fig.min_span);
+        let levels = draw * 8;
+        for r in 0..draw {
+            let from_bottom = draw - 1 - r;
+            let (lo, hi) = scale.unwrap_or((0.0, 0.0));
+            let label = if r == 0 {
+                let v = scale.map_or_else(|| "-".to_string(), |_| format!("{hi:.0}"));
+                format!(" {:<4}{v:>4} ┤", fig.name)
+            } else if r + 1 == draw {
+                let v = scale.map_or_else(|| "-".to_string(), |_| format!("{lo:.0}"));
+                format!(" {:<4}{v:>4} ┤", fig.unit)
+            } else {
+                format!("{}│", " ".repeat(SIGNAL_LABEL_W - 1))
+            };
+            let label = if draw == 1 {
+                format!(" {:<4}{:>4} ┤", fig.name, fig.unit)
+            } else {
+                label
+            };
+            let mut spans = vec![Span::styled(label, dim)];
+            for v in &values {
+                let (glyph, style) = match v {
+                    Some(v) => {
+                        let span = (hi - lo).max(f64::EPSILON);
+                        let level = (((v - lo) / span) * levels as f64)
+                            .round()
+                            .clamp(1.0, levels as f64) as usize;
+                        let fill = level.saturating_sub(from_bottom * 8).min(8);
+                        let glyph = match fill {
+                            0 => ' ',
+                            n if ascii => ASCII_EIGHTHS[n - 1],
+                            n => EIGHTHS[n - 1],
+                        };
+                        let class = (fig.class)(*v as f32);
+                        (glyph, Style::default().fg(t.step_color(class.step())))
+                    }
+                    None => (' ', dim),
+                };
+                push_run(&mut spans, glyph, style);
+            }
+            if figures_w > 0 && r == 0 {
+                let m = window.map(|w| w.metric(fig.metric));
+                spans.push(Span::styled(
+                    format!(
+                        "{:>8}{:>8}  ",
+                        signal_figure_text(m.and_then(|m| m.current), fig.decimals),
+                        signal_figure_text(m.and_then(|m| m.p50), fig.decimals)
+                    ),
+                    Style::default().fg(t.value),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        if gap == 1 {
+            lines.push(Line::default());
+        }
+    }
+
+    if cover_row == 1 {
+        let mut spans = vec![Span::styled(
+            format!(" {:<w$}", "covered", w = SIGNAL_LABEL_W - 1),
+            dim,
+        )];
+        for c in &grid.cover {
+            let (glyph, style) = match c {
+                0 => (' ', dim),
+                1 => (if ascii { '=' } else { '▀' }, Style::default().fg(t.ok)),
+                2 => (if ascii { '-' } else { '▄' }, Style::default().fg(t.warn)),
+                _ => (if ascii { 'x' } else { '×' }, Style::default().fg(t.danger)),
+            };
+            push_run(&mut spans, glyph, style);
+        }
+        if figures_w > 0 {
+            if let Some(w) = window {
+                spans.push(Span::styled(
+                    truncate(
+                        &format!("  {} of {} reads", w.reads, w.expected.max(w.reads)),
+                        figures_w,
+                    ),
+                    dim,
+                ));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    if axis_rows > 0 {
+        let minutes = SIGNAL_WINDOW_SECS / 60;
+        // A clock younger than the window has no tick before its first minute.
+        let ticks: Vec<(usize, String)> = (0..=minutes)
+            .filter_map(|k| {
+                let at = end.checked_sub((minutes - k) * 60_000)?;
+                let col = grid.col(at)?;
+                let text = if k == minutes {
+                    "now".to_string()
+                } else {
+                    format!("-{} m", minutes - k)
+                };
+                Some((col, text))
+            })
+            .collect();
+        let (tick, rule_glyph) = if ascii { ('+', '-') } else { ('┴', '─') };
+        let mut rule: Vec<char> = vec![rule_glyph; cols];
+        for (c, _) in &ticks {
+            rule[*c] = tick;
+        }
+        lines.push(Line::from(vec![
+            Span::raw(pad.clone()),
+            Span::styled(rule.into_iter().collect::<String>(), dim),
+        ]));
+        if axis_rows == 2 {
+            let mut row = vec![' '; cols];
+            let mut free_from = 0usize;
+            for (c, text) in &ticks {
+                let n = text.chars().count();
+                let at = (c + 1).saturating_sub(n).max(free_from);
+                if at + n > cols {
+                    continue;
+                }
+                for (k, ch) in text.chars().enumerate() {
+                    row[at + k] = ch;
+                }
+                free_from = at + n + 1;
+            }
+            lines.push(Line::from(vec![
+                Span::raw(pad.clone()),
+                Span::styled(row.into_iter().collect::<String>(), dim),
+            ]));
+        }
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The bottom row: what the router reports about the carrier, the data's
+/// integrity over the window and the radio events, as wide as the row allows.
+fn signal_lower(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    s: &Snapshot,
+    window: Option<&crate::network::radio::WindowStats>,
+) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let weights: &[u16] = if area.width >= 120 {
+        &[34, 34, 44]
+    } else if area.width >= 80 {
+        &[1, 1]
+    } else {
+        &[1]
+    };
+    let cells = zone_row(area, weights);
+    let ctx = cells[0];
+    let lock = (app.extras.as_ref().and_then(|x| x.cell_lock) == Some(false))
+        .then_some(" cell lock: not offered by this firmware");
+    let ctx_w = ctx.width.saturating_sub(2) as usize;
+    let ctx_h = ctx.height.saturating_sub(2) as usize;
+    let mut rows = align_context_rows(&s.signal, s.connection.endc, lock, ctx_w, ctx_h);
+    // The modulation the scheduler chose is Signal's own row: it reads the
+    // link, not the aim, so Align leaves it out.
+    let mcs = |v: Option<u8>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+    if rows.len() < ctx_h && (s.signal.dl_mcs.is_some() || s.signal.ul_mcs.is_some()) {
+        rows.push(truncate(
+            &format!(
+                " MCS  DL {} / UL {}",
+                mcs(s.signal.dl_mcs),
+                mcs(s.signal.ul_mcs)
+            ),
+            ctx_w,
+        ));
+    }
+    let title = if ctx.width >= 46 {
+        "RF CONTEXT · what the router reports"
+    } else {
+        "RF CONTEXT"
+    };
+    f.render_widget(
+        Paragraph::new(rows.into_iter().map(Line::from).collect::<Vec<_>>())
+            .block(panel(title.into(), t)),
+        ctx,
+    );
+    if cells.len() == 3 {
+        let r = cells[1];
+        let inner = r.width.saturating_sub(2) as usize;
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let cadence = app.radio_cadence_ms() as f64 / 1000.0;
+        match window {
+            Some(w) => {
+                // A poll faster than the cadence lands more reads than the
+                // window expects; the count then is its own denominator.
+                let expected = w.expected.max(w.reads);
+                let pct = (w.reads * 100)
+                    .checked_div(expected)
+                    .map_or_else(String::new, |p| format!("  {p} %"));
+                lines.push(Line::from(format!(
+                    " reads    {} of {expected}{pct}",
+                    w.reads
+                )));
+                lines.push(Line::from(if w.gaps == 0 {
+                    " gaps     none".to_string()
+                } else {
+                    format!(
+                        " gaps     {} · longest {} s",
+                        w.gaps,
+                        w.longest_gap_ms / 1000
+                    )
+                }));
+                lines.push(Line::from(format!(" cadence  every {cadence:.1} s")));
+                lines.push(Line::from(format!(
+                    " refused  {} out of range",
+                    w.out_of_range
+                )));
+                if !w.full {
+                    lines.push(Line::from(Span::styled(
+                        " history  shorter than the window",
+                        Style::default().fg(t.warn),
+                    )));
+                }
+                lines.push(Line::from(Span::styled(
+                    " clock    each read time-stamped",
+                    dim,
+                )));
+            }
+            None => lines.push(Line::from(Span::styled(" no radio read yet", dim))),
+        }
+        let lines = lines
+            .into_iter()
+            .map(|l| {
+                let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                let style = l.spans.first().map(|s| s.style).unwrap_or_default();
+                Line::from(Span::styled(truncate(&text, inner), style))
+            })
+            .collect::<Vec<_>>();
+        f.render_widget(
+            Paragraph::new(lines).block(panel(
+                format!(
+                    "DATA INTEGRITY · {}",
+                    crate::antenna::window_label(SIGNAL_WINDOW_SECS)
+                ),
+                t,
+            )),
+            r,
+        );
+    }
+    if let Some(r) = cells.get(1..).and_then(|rest| rest.last()).copied() {
+        let inner = r.width.saturating_sub(2) as usize;
+        let events = app.radio_events();
+        let newest = app.radio_clock().unwrap_or(0);
+        let lines: Vec<Line<'static>> = if events.is_empty() {
+            vec![Line::from(Span::styled(
+                " no radio event in this session",
+                dim,
+            ))]
+        } else {
+            events
+                .iter()
+                .rev()
+                .take(r.height.saturating_sub(2) as usize)
+                .map(|e| {
+                    Line::from(truncate(
+                        &format!(
+                            " {:>9} ago  {} {}",
+                            age_text(newest, e.at_ms),
+                            e.glyph(),
+                            e.describe()
+                        ),
+                        inner,
+                    ))
+                })
+                .collect()
+        };
+        f.render_widget(
+            Paragraph::new(lines).block(panel("RADIO EVENTS · newest first".into(), t)),
+            r,
+        );
+    }
+}
+
+/// Append one glyph to a row, extending the last span when the style is the
+/// same, so a row costs one allocation per colour run and not one per cell.
+fn push_run(spans: &mut Vec<Span<'static>>, glyph: char, style: Style) {
+    if let Some(last) = spans.last_mut() {
+        if last.style == style {
+            last.content.to_mut().push(glyph);
+            return;
+        }
+    }
+    spans.push(Span::styled(glyph.to_string(), style));
+}
+
+/// Eight heights of a block, from one eighth to a full cell.
+const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// The same eight levels in single-width glyphs, for the `ascii` graph style.
+const ASCII_EIGHTHS: [char; 8] = ['.', '.', ':', ':', '=', '=', '#', '#'];
+
 // -------------------------------------------------------------------- gauges
 
 pub fn gauges(f: &mut Frame, area: Rect, app: &App) {
@@ -6679,6 +7427,7 @@ mod tests {
         phy_bar, phy_fits, split, throughput_panel, visible_rows, wrap_to_cells, AlignRow,
         PathForm, GAUGE_SPAN, MCS_TOP, PHY_H, PHY_H_NSA,
     };
+    use super::{signal_history, SIGNAL_FIGURES_W, SIGNAL_LABEL_W, SIGNAL_WINDOW_SECS};
     use crate::align::{AlignView, Direction};
     use crate::app::{App, Tab};
     use crate::cells::CellRecord;
@@ -6884,13 +7633,14 @@ mod tests {
     }
 
     #[test]
-    fn the_signal_panel_shows_tm_and_cqi_on_one_line() {
+    fn the_signal_context_shows_tm_and_cqi() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
         if let Some(snap) = app.snap.as_mut() {
             snap.signal.cqi = Some(7);
         }
         let screen = crate::ui::render_to_string(&app, 120, 34);
+        assert!(screen.contains("RF CONTEXT"), "{screen}");
         let line = screen
             .lines()
             .find(|l| l.contains("TM[4]"))
@@ -7648,26 +8398,31 @@ mod tests {
         );
     }
 
+    /// The rows of the history panel that carry a band: between the title
+    /// row and the coverage row.
+    fn history_band_rows(rows: &[String]) -> usize {
+        rows.iter()
+            .position(|l| l.contains("│ covered"))
+            .expect("coverage row")
+    }
+
     #[test]
     fn the_signal_graphs_span_the_window() {
         for (w, h) in [(120u16, 34u16), (220, 50)] {
             let mut app = fixture_app();
             let step = app.radio_cadence_ms();
-            // The oldest read is the top of the domain, so the left edge is
-            // inked when the trace reaches it; a floor read draws nothing.
-            let reads: Vec<f64> = (0..120)
+            // A whole window of reads: the oldest sits at the left edge of the
+            // plot, one border and the label column in.
+            let reads: Vec<f64> = (0..(SIGNAL_WINDOW_SECS * 1000 / step + 1))
                 .map(|i| if i % 2 == 0 { -44.0 } else { -140.0 })
                 .collect();
             app.radio_rsrp_series(step, &reads);
-            let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
-            let inner_h = h as usize - 2;
-            let traces = ((inner_h - 3) / 3).min(4);
-            // Row 1 is the RSRP label; the traces follow; the last of them is
-            // the baseline, which is inked even with no data.
-            let (lo, _) = ink_span(&rows, 2, traces + 1).expect("trace ink");
-            assert!(
-                lo <= 2,
-                "the trace fills the window from its left edge at {w}x{h}: {lo}"
+            let rows = panel_rows(w, h, |f, a| signal_history(f, a, &app, None));
+            let (lo, _) = ink_span(&rows, 1, history_band_rows(&rows)).expect("trace ink");
+            assert_eq!(
+                lo,
+                1 + SIGNAL_LABEL_W,
+                "the trace fills the window from its left edge at {w}x{h}"
             );
         }
     }
@@ -7681,19 +8436,179 @@ mod tests {
             .map(|i| if i % 2 == 0 { -140.0 } else { -44.0 })
             .collect();
         app.radio_rsrp_series(step, &reads);
-        let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
-        let inner_h = h as usize - 2;
-        let traces = ((inner_h - 3) / 3).min(4);
-        let (lo, hi) = ink_span(&rows, 2, traces + 1).expect("trace ink");
+        let rows = panel_rows(w, h, |f, a| signal_history(f, a, &app, None));
+        let (lo, hi) = ink_span(&rows, 1, history_band_rows(&rows)).expect("trace ink");
+        let cols = w as usize - 2 - SIGNAL_LABEL_W - SIGNAL_FIGURES_W;
+        let left = 1 + SIGNAL_LABEL_W;
+        let age = 29 * step;
+        let window = SIGNAL_WINDOW_SECS * 1000;
+        let expect = left + (cols as u64 * (window - age) / window) as usize;
         assert!(
-            lo >= w as usize / 2,
-            "60s of a 240s window starts on the right half: ink starts at {lo}"
+            lo.abs_diff(expect) <= 1,
+            "{age} ms of a {window} ms window starts at its true age: {lo}, not {expect}"
+        );
+        assert_eq!(hi, left + cols - 1, "the newest read sits at now");
+    }
+
+    /// A history whose reads stop for a minute inside the window, then
+    /// resume: the window ends at the newest read.
+    fn silent_minute_app() -> App {
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        let base = 1_000_000_000u64;
+        let mut at = base;
+        for i in 0..(SIGNAL_WINDOW_SECS * 1000 / step) {
+            // Reads from 120 s to 180 s into the window never arrived.
+            let t = i * step;
+            if (120_000..180_000).contains(&t) {
+                continue;
+            }
+            at = base + t;
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: at,
+                rsrp_dbm: Some(-90.0),
+                sinr_db: Some(10.0),
+                ..Default::default()
+            });
+        }
+        assert!(at > base);
+        app
+    }
+
+    #[test]
+    fn the_signal_history_marks_a_missed_read_silence() {
+        let app = silent_minute_app();
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let cover_at = history_band_rows(&rows);
+        let cover: Vec<char> = rows[cover_at]
+            .chars()
+            .skip(1 + SIGNAL_LABEL_W)
+            .take(120 - 2 - SIGNAL_LABEL_W - SIGNAL_FIGURES_W)
+            .collect();
+        let silent: Vec<usize> = (0..cover.len()).filter(|c| cover[*c] == '×').collect();
+        // The silence runs from the last read before the minute to the first
+        // after it, and its two edge columns are only partly silent.
+        let step = app.radio_cadence_ms() as f64;
+        let col_ms = SIGNAL_WINDOW_SECS as f64 * 1000.0 / cover.len() as f64;
+        let expect = (60_000.0 + step) / col_ms - 1.0;
+        assert!(
+            (silent.len() as f64 - expect).abs() <= 1.5,
+            "{expect:.1} silent columns, drew {}: {}",
+            silent.len(),
+            rows[cover_at]
         );
         assert!(
-            lo <= w as usize * 4 / 5,
-            "the record keeps its true age instead of hugging the right edge: ink starts at {lo}"
+            cover.contains(&'▄'),
+            "the edges are partly silent: {}",
+            rows[cover_at]
         );
-        assert!(hi >= w as usize - 3, "the newest sample sits at now: {hi}");
+        assert!(
+            cover.contains(&'▀'),
+            "the rest is covered: {}",
+            rows[cover_at]
+        );
+        // No band holds a value across the silence: every band row is blank
+        // in the wholly silent columns.
+        for row in &rows[1..cover_at] {
+            let plot: Vec<char> = row.chars().skip(1 + SIGNAL_LABEL_W).collect();
+            for c in &silent {
+                assert!(
+                    plot.get(*c).is_none_or(|g| *g == ' ' || *g == '×'),
+                    "a value held through the silence at column {c}: {row}"
+                );
+            }
+        }
+    }
+
+    /// A radio clock younger than the window: the axis names only the
+    /// minutes the clock has lived, and every one of them in order.
+    #[test]
+    fn a_clock_younger_than_the_window_draws_its_axis() {
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        for i in 0..(150_000 / step) {
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: i * step,
+                rsrp_dbm: Some(-90.0),
+                ..Default::default()
+            });
+        }
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let axis = rows
+            .iter()
+            .rev()
+            .find(|r| r.contains("now"))
+            .unwrap_or_else(|| panic!("no axis labels:\n{}", rows.join("\n")));
+        assert!(axis.contains("-2 m") && axis.contains("-1 m"), "{axis}");
+        assert!(!axis.contains("-3 m"), "no minute before the clock: {axis}");
+        let at = |l: &str| axis.find(l).expect(l);
+        assert!(at("-2 m") < at("-1 m") && at("-1 m") < at("now"), "{axis}");
+    }
+
+    #[test]
+    fn the_ascii_signal_history_draws_single_width_glyphs() {
+        let mut app = silent_minute_app();
+        app.graph = GraphStyle::Ascii;
+        assert!(
+            !app.radio_events().is_empty(),
+            "the silence is an event, so the marker row is drawn"
+        );
+        let rows = panel_rows(120, 30, |f, a| signal_history(f, a, &app, None));
+        let bands = history_band_rows(&rows);
+        let plot: String = rows[1..=bands]
+            .iter()
+            .map(|l| l.chars().skip(1 + SIGNAL_LABEL_W).collect::<String>())
+            .collect();
+        assert!(plot.contains('#'), "the bands are inked: {plot}");
+        assert!(
+            plot.chars().all(|c| c.is_ascii() || c == '│'),
+            "only single-width glyphs: {plot}"
+        );
+    }
+
+    #[test]
+    fn the_signal_tab_keeps_design_a_at_every_size() {
+        let mut app = fixture_app();
+        app.tab = Tab::Signal;
+        app.demo_history(480);
+        for (w, h) in [(80u16, 24u16), (100, 30), (120, 40), (160, 45), (200, 55)] {
+            let screen = crate::ui::render_to_string(&app, w, h);
+            let row = |needle: &str| screen.lines().position(|l| l.contains(needle));
+            let cards = row("SINR · now").expect("the readings lead");
+            let history = row("RF HISTORY").expect("the history follows");
+            let coverage = row("│ covered").expect("the coverage row");
+            let context = row("RF CONTEXT").expect("the context closes");
+            assert!(
+                cards < history && history < coverage && coverage < context,
+                "readings, history, coverage, context at {w}x{h}\n{screen}"
+            );
+            assert_eq!(
+                row("RADIO EVENTS"),
+                Some(context),
+                "events beside the context"
+            );
+            for card in ["RSRP · now", "RSRQ · now", "RSSI · now"] {
+                assert_eq!(row(card), Some(cards), "{card} at {w}x{h}");
+            }
+            // The integrity panel and the fourth band are the first to go.
+            let wide = w >= 100;
+            assert_eq!(
+                row("DATA INTEGRITY").is_some(),
+                w >= 120,
+                "integrity at {w}x{h}"
+            );
+            assert_eq!(
+                screen
+                    .lines()
+                    .any(|l| l.contains("RSSI") && l.contains('┤')),
+                wide,
+                "RSSI band at {w}x{h}\n{screen}"
+            );
+        }
     }
 
     /// Two runs of reads with 30 s of silence between them draw 30 s of
