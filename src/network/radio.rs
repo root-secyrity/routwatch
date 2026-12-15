@@ -409,7 +409,7 @@ impl RadioStats {
             };
         };
         let (oldest, anchor) = (oldest.at_ms, anchor.at_ms);
-        let held_ms = anchor - oldest + cadence_ms;
+        let held_ms = (anchor - oldest).saturating_add(cadence_ms);
         let mut windows = Vec::new();
         for secs in RADIO_STATS_WINDOWS {
             let window_ms = secs * 1000;

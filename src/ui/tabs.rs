@@ -1116,7 +1116,7 @@ const ALIGN_GAP_GLYPH: char = '·';
 /// floor of two seconds is the same floor the stall notice uses, so a fast
 /// refresh cannot turn one late answer into a gap.
 fn align_held_max_ms(app: &App) -> u64 {
-    app.refresh_ms.max(2_000) * 3
+    app.refresh_ms.max(2_000).saturating_mul(3)
 }
 
 /// The last half minute at the strip's own resolution: a column holds two slots
