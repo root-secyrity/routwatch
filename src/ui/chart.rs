@@ -411,6 +411,78 @@ pub fn resample_scaled_to_window(
         .collect()
 }
 
+/// Place timed readings `(at_ms, value)`, oldest first, on one time window of
+/// `slots` columns that ends at `now_ms`, keeping the smallest reading in each
+/// column.
+///
+/// A reading stands for the poll interval it closes: back to the reading
+/// before it when that one is at most one and a half `cadence_ms` older,
+/// otherwise one `cadence_ms`. A longer silence is a missed read and stays
+/// blank, so a 30 s outage draws as 30 s of nothing instead of two adjacent
+/// columns. A slot no reading reached holds `min`, which draws nothing above
+/// the baseline.
+///
+/// The second half of the pair says which slots no reading reached, so a
+/// renderer can leave them unlit ([`blank_unread`]) instead of drawing the
+/// floor of the domain where nothing was measured.
+pub fn resample_timed_to_window(
+    points: &[(u64, f64)],
+    min: f64,
+    now_ms: u64,
+    cadence_ms: u64,
+    window_secs: u64,
+    slots: usize,
+) -> (VecDeque<f64>, Vec<bool>) {
+    let mut out: Vec<Option<f64>> = vec![None; slots];
+    let window_ms = window_secs.saturating_mul(1000);
+    if slots == 0 || window_ms == 0 {
+        return (out.iter().map(|_| min).collect(), vec![false; slots]);
+    }
+    let cadence_ms = cadence_ms.max(1);
+    let mut prev: Option<u64> = None;
+    for &(at, v) in points {
+        let gap = prev.map(|p| at.saturating_sub(p));
+        prev = Some(at);
+        if at > now_ms || !v.is_finite() {
+            continue;
+        }
+        let v = v.max(min);
+        let age = now_ms - at;
+        if age >= window_ms {
+            continue;
+        }
+        let span = match gap {
+            Some(g) if g > 0 && !crate::network::radio::is_missed_read(g, cadence_ms) => g,
+            _ => cadence_ms,
+        };
+        let newest = window_ms - age - 1;
+        let oldest = newest.saturating_sub(span - 1);
+        let first = slot_of(oldest, window_ms, slots);
+        let last = slot_of(newest, window_ms, slots);
+        for slot in out.iter_mut().take(last + 1).skip(first) {
+            *slot = Some(slot.map_or(v, |c: f64| c.min(v)));
+        }
+    }
+    let read = out.iter().map(Option::is_some).collect();
+    (out.into_iter().map(|s| s.unwrap_or(min)).collect(), read)
+}
+
+/// Clear every cell of a chart that no reading reached: a cell holds
+/// `per_cell` slots (two in a braille plot), and it is blanked only when none
+/// of them was read, so a silence is drawn as nothing at all rather than as a
+/// baseline at the floor of the domain.
+pub fn blank_unread(lines: &mut [Line<'static>], read: &[bool], per_cell: usize) {
+    let per_cell = per_cell.max(1);
+    for line in lines.iter_mut() {
+        for (x, span) in line.spans.iter_mut().enumerate() {
+            let slots = read.get(x * per_cell..((x + 1) * per_cell).min(read.len()));
+            if slots.is_some_and(|s| !s.is_empty() && s.iter().all(|r| !r)) {
+                span.content = " ".into();
+            }
+        }
+    }
+}
+
 /// A ceiling one outlier cannot dominate: the 95th percentile, raised to half
 /// again above the median so a steady series does not sit at the ceiling.
 pub fn robust_max(data: &[u64], percentile: f64) -> u64 {

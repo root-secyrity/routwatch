@@ -180,11 +180,13 @@ fn mean_of<'a>(reads: impl Iterator<Item = &'a AlignSample>) -> Option<f64> {
 pub fn align_engine(samples: &[AlignSample], now_ms: u64) -> AlignView {
     // A value outside the accept range is not a reading, and neither is one
     // that is not finite: one `inf` would make every average after it `inf`.
-    let mut sorted: Vec<AlignSample> = samples
-        .iter()
-        .filter(|s| crate::network::radio::plausible_sinr(s.sinr_db))
-        .copied()
-        .collect();
+    let mut sorted: Vec<AlignSample> = Vec::with_capacity(samples.len());
+    sorted.extend(
+        samples
+            .iter()
+            .filter(|s| crate::network::radio::plausible_sinr(s.sinr_db))
+            .copied(),
+    );
     sorted.sort_by_key(|s| s.at_ms);
 
     let seg_start = last_cell_change(&sorted);
@@ -261,21 +263,27 @@ fn reads_in(segment: &[AlignSample], now_ms: u64, skip_ms: u64) -> (usize, Optio
     let Some(end) = now_ms.checked_sub(skip_ms) else {
         return (0, None, 0);
     };
-    let mut n = 0usize;
-    let mut sum = 0.0;
-    let mut first: Option<u64> = None;
-    let mut last = 0u64;
-    for s in segment
-        .iter()
-        .filter(|s| in_window(s.at_ms, end, WINDOW_MS))
-    {
-        n += 1;
-        sum += s.sinr_db;
-        first.get_or_insert(s.at_ms);
-        last = last.max(s.at_ms);
-    }
-    let cover = first.map_or(0, |first| last.saturating_sub(first));
+    let window = window_of(segment, end);
+    let n = window.len();
+    let sum: f64 = window.iter().fold(0.0, |sum, s| sum + s.sinr_db);
+    let cover = match (window.first(), window.last()) {
+        (Some(first), Some(last)) => last.at_ms.saturating_sub(first.at_ms),
+        _ => 0,
+    };
     (n, (n > 0).then(|| sum / n as f64), cover)
+}
+
+/// The reads of a segment sorted by stamp that `in_window` places in the
+/// window ending at `end_ms`, found by bisection: the peak and the hold time
+/// ask this for every read, so it must not cost the square of the ring.
+fn window_of(segment: &[AlignSample], end_ms: u64) -> &[AlignSample] {
+    let hi = segment.partition_point(|s| s.at_ms <= end_ms);
+    let lo = segment[..hi].partition_point(|s| {
+        end_ms
+            .checked_sub(WINDOW_MS)
+            .is_some_and(|start| s.at_ms <= start)
+    });
+    &segment[lo..hi]
 }
 
 /// The window's mean when it carries enough evidence to compare, else None.
@@ -289,17 +297,9 @@ fn evidenced(segment: &[AlignSample], now_ms: u64, skip_ms: u64) -> Option<f64> 
 /// Whether the window ending at `now_ms` holds a stretch between consecutive
 /// reads longer than `HELD_GAP_MAX_MS`.
 fn has_break(segment: &[AlignSample], now_ms: u64) -> bool {
-    let mut previous: Option<u64> = None;
-    for s in segment
-        .iter()
-        .filter(|s| in_window(s.at_ms, now_ms, WINDOW_MS))
-    {
-        if previous.is_some_and(|p| s.at_ms - p > HELD_GAP_MAX_MS) {
-            return true;
-        }
-        previous = Some(s.at_ms);
-    }
-    false
+    window_of(segment, now_ms)
+        .windows(2)
+        .any(|pair| pair[1].at_ms - pair[0].at_ms > HELD_GAP_MAX_MS)
 }
 
 /// How long `direction` has held as of `now_ms`: walk the segment from the
@@ -746,6 +746,53 @@ mod tests {
         assert_eq!(view.direction, Direction::NotComparable, "{view:?}");
         assert_eq!(view.window_reads, 3, "{view:?}");
         assert_eq!(view.covered_ms, 8000, "{view:?}");
+    }
+
+    /// The bisection finds exactly the reads the window rule admits, in the
+    /// same order, so every mean, count, cover and break computed from it is
+    /// the one a scan of the whole segment gives, bit for bit.
+    #[test]
+    fn the_bisected_window_is_the_scanned_window() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        for round in 0..200 {
+            let mut at = next(3) * next(20_000);
+            let mut segment = Vec::new();
+            for _ in 0..next(80) {
+                // Same instant, a normal read, a jitter, a stall past the gap.
+                at += [0, 1000, 1700, 6000, 16_000][next(5) as usize];
+                segment.push(AlignSample {
+                    at_ms: at,
+                    sinr_db: next(400) as f64 / 10.0 - 20.0,
+                    pci: Some(1),
+                    earfcn_dl: None,
+                    band: None,
+                });
+            }
+            let mut ends: Vec<u64> = vec![0, 1, WINDOW_MS - 1, WINDOW_MS, WINDOW_MS + 1];
+            for s in &segment {
+                for d in [0, 1, WINDOW_MS - 1, WINDOW_MS, WINDOW_MS + 1] {
+                    ends.extend([s.at_ms.saturating_sub(d), s.at_ms + d]);
+                }
+            }
+            for end in ends {
+                let scanned: Vec<AlignSample> = segment
+                    .iter()
+                    .filter(|s| in_window(s.at_ms, end, WINDOW_MS))
+                    .copied()
+                    .collect();
+                assert_eq!(
+                    window_of(&segment, end),
+                    &scanned[..],
+                    "round {round} end {end}"
+                );
+            }
+        }
     }
 
     #[test]

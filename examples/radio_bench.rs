@@ -13,6 +13,12 @@
 //! and the bytes allocated per iteration, counted by a wrapping allocator.
 //! The last rows print the process RSS and its high-water mark as Linux
 //! reports them in `/proc/self/status`.
+//!
+//! `align-rules <sweep.csv>...` runs the evidence-rule study instead: it
+//! replays each sweep under the shipped Align rule and the stricter
+//! candidates, with the run gap fixed or following the read interval, and
+//! prints counts only (no reading), so a local capture can be studied without
+//! its values leaving the machine. No constant in `src/align.rs` moves.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -20,7 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 use ratatui::{backend::TestBackend, Terminal};
-use routwatch::align::{align_engine, sweep_from_csv};
+use routwatch::align::{
+    align_engine, same_cell, sweep_from_csv, AlignSample, Direction, ALIGN_MIN_COVER_MS,
+    ALIGN_MIN_READS, ALIGN_WINDOW_SECS, HELD_GAP_MAX_MS, SINR_DEADBAND_DB,
+};
 use routwatch::app::{App, Tab, View};
 use routwatch::model::Snapshot;
 use routwatch::theme::{GraphStyle, Theme};
@@ -150,12 +159,288 @@ fn rss() -> (u64, u64) {
     (field("VmRSS:"), field("VmHWM:"))
 }
 
+/// One evidence rule: how many reads a window needs, how much time they must
+/// span, and the longest silence a run may hold.
+#[derive(Clone, Copy)]
+struct Rule {
+    min_reads: usize,
+    min_cover_ms: u64,
+    /// None: `HELD_GAP_MAX_MS`. Some(k): k read intervals, never under it.
+    gap_intervals: Option<u64>,
+}
+
+const RULES: [Rule; 4] = [
+    Rule {
+        min_reads: ALIGN_MIN_READS,
+        min_cover_ms: ALIGN_MIN_COVER_MS,
+        gap_intervals: None,
+    },
+    Rule {
+        min_reads: 3,
+        min_cover_ms: 7500,
+        gap_intervals: None,
+    },
+    Rule {
+        min_reads: ALIGN_MIN_READS,
+        min_cover_ms: ALIGN_MIN_COVER_MS,
+        gap_intervals: Some(3),
+    },
+    Rule {
+        min_reads: 3,
+        min_cover_ms: 7500,
+        gap_intervals: Some(3),
+    },
+];
+
+impl Rule {
+    /// The rule's name, from its own fields: reads/cover and the gap.
+    fn name(&self) -> String {
+        let gap = self
+            .gap_intervals
+            .map_or(format!("gap {HELD_GAP_MAX_MS}"), |k| format!("gap {k}x"));
+        format!("{}/{} {gap}", self.min_reads, self.min_cover_ms)
+    }
+}
+
+const W_MS: u64 = ALIGN_WINDOW_SECS * 1000;
+
+/// What one rule reads at one instant: the direction, the hold time and
+/// whether a peak exists, the three outputs the rule decides.
+#[derive(Debug, PartialEq)]
+struct RuleView {
+    direction: Direction,
+    held_ms: u64,
+    peak: Option<f64>,
+}
+
+/// The Align engine's decision path with the rule as a parameter. Under the
+/// shipped rule it must give what `align_engine` gives at every instant; the
+/// study checks that before it prints anything.
+fn rule_view(samples: &[AlignSample], now_ms: u64, rule: Rule, gap_ms: u64) -> RuleView {
+    let mut start = 0;
+    if let Some(first) = samples.first() {
+        let mut known = *first;
+        for (i, s) in samples.iter().enumerate().skip(1) {
+            if !same_cell(&known, s) {
+                start = i;
+                known = *s;
+            } else {
+                known.pci = s.pci.or(known.pci);
+                known.earfcn_dl = s.earfcn_dl.or(known.earfcn_dl);
+                known.band = s.band.or(known.band);
+            }
+        }
+    }
+    let seg = &samples[start..];
+    let window = |end: u64| -> Vec<&AlignSample> {
+        seg.iter()
+            .filter(|s| s.at_ms <= end && end - s.at_ms < W_MS)
+            .collect()
+    };
+    let evidenced = |end: Option<u64>| -> Option<f64> {
+        let w = window(end?);
+        let cover = match (w.first(), w.last()) {
+            (Some(a), Some(b)) => b.at_ms - a.at_ms,
+            _ => 0,
+        };
+        (w.len() >= rule.min_reads && cover >= rule.min_cover_ms)
+            .then(|| w.iter().fold(0.0, |sum, s| sum + s.sinr_db) / w.len() as f64)
+    };
+    let direction_at = |t: u64| match (evidenced(Some(t)), evidenced(t.checked_sub(W_MS))) {
+        (Some(now), Some(was)) if now - was > SINR_DEADBAND_DB => Direction::Rising,
+        (Some(now), Some(was)) if was - now > SINR_DEADBAND_DB => Direction::Falling,
+        (Some(_), Some(_)) => Direction::Steady,
+        _ => Direction::NotComparable,
+    };
+    let broken = |t: u64| {
+        window(t)
+            .windows(2)
+            .any(|p| p[1].at_ms - p[0].at_ms > gap_ms)
+    };
+    let direction = direction_at(now_ms);
+    let mut held_ms = 0;
+    if direction != Direction::NotComparable {
+        let mut oldest: Option<u64> = None;
+        for s in seg.iter().rev() {
+            if s.at_ms > now_ms || direction_at(s.at_ms) != direction {
+                break;
+            }
+            if oldest.is_some_and(|newer| newer - s.at_ms > gap_ms) {
+                break;
+            }
+            oldest = Some(s.at_ms);
+        }
+        held_ms = oldest.map_or(0, |at| now_ms - at);
+    }
+    let mut peak: Option<f64> = None;
+    for s in seg {
+        if let Some(avg) = evidenced(Some(s.at_ms)).filter(|_| !broken(s.at_ms)) {
+            if peak.is_none_or(|best| avg > best) {
+                peak = Some(avg);
+            }
+        }
+    }
+    RuleView {
+        direction,
+        held_ms,
+        peak,
+    }
+}
+
+/// The direction the designed signal itself takes at `t`: every read of the
+/// sweep joined by straight lines, its value at `t` against its value one
+/// window earlier, by the deadband. It reads points, not window means, so a
+/// rule that averages over the window is late by what the averaging costs.
+/// A sweep named `stationary` is steady by design.
+fn truth_at(samples: &[AlignSample], t: u64, stationary: bool) -> Direction {
+    if t < 2 * W_MS || samples.first().is_none_or(|s| s.at_ms > t - 2 * W_MS) {
+        return Direction::NotComparable;
+    }
+    if stationary {
+        return Direction::Steady;
+    }
+    let at = |x: u64| {
+        let i = samples.partition_point(|s| s.at_ms <= x);
+        match (samples.get(i.wrapping_sub(1)), samples.get(i)) {
+            (Some(a), Some(b)) if b.at_ms > a.at_ms => {
+                a.sinr_db
+                    + (b.sinr_db - a.sinr_db) * (x - a.at_ms) as f64 / (b.at_ms - a.at_ms) as f64
+            }
+            (Some(a), _) => a.sinr_db,
+            (None, Some(b)) => b.sinr_db,
+            (None, None) => 0.0,
+        }
+    };
+    let (now, was) = (at(t), at(t - W_MS));
+    if now - was > SINR_DEADBAND_DB {
+        Direction::Rising
+    } else if was - now > SINR_DEADBAND_DB {
+        Direction::Falling
+    } else {
+        Direction::Steady
+    }
+}
+
+fn align_rule_study(paths: &[String]) {
+    println!("# align-rules: window {ALIGN_WINDOW_SECS} s, deadband {SINR_DEADBAND_DB} dB, shipped gap {HELD_GAP_MAX_MS} ms");
+    println!("# truth = every read of the sweep joined by straight lines, its value now against one window earlier, by the deadband");
+    println!("# compared = reads with a direction; false = a direction the design does not have; moves = designed moves; late = worst delay to the first correct direction of a move; flips = changes between directions; held = reads with a hold time; peak = reads with a stable peak");
+    for path in paths {
+        let text = std::fs::read_to_string(path).expect("read the sweep");
+        let mut all = sweep_from_csv(&text).expect("parse the sweep");
+        all.sort_by_key(|s| s.at_ms);
+        let stationary = path.contains("stationary");
+        let mut intervals: Vec<u64> = all.windows(2).map(|p| p[1].at_ms - p[0].at_ms).collect();
+        intervals.sort_unstable();
+        let base = intervals.get(intervals.len() / 2).copied().unwrap_or(1000);
+        for thin in [1usize, 2, 3] {
+            let samples: Vec<AlignSample> = all.iter().step_by(thin).copied().collect();
+            let interval = base * thin as u64;
+            // The shipped rule, replicated, must read what the engine reads.
+            for s in &samples {
+                let prefix: Vec<AlignSample> = samples
+                    .iter()
+                    .filter(|x| x.at_ms <= s.at_ms)
+                    .copied()
+                    .collect();
+                let engine = align_engine(&prefix, s.at_ms);
+                let replica = rule_view(&prefix, s.at_ms, RULES[0], HELD_GAP_MAX_MS);
+                let peak = engine.peak.map(|p| p.sinr_db);
+                assert_eq!(
+                    (engine.direction, engine.held_ms, peak),
+                    (replica.direction, replica.held_ms, replica.peak),
+                    "the replica left the engine at {} in {path}",
+                    s.at_ms
+                );
+            }
+            println!(
+                "{path} reads {} interval {interval} ms truth {}",
+                samples.len(),
+                if stationary { "steady" } else { "designed" }
+            );
+            for rule in RULES {
+                let gap_ms = rule
+                    .gap_intervals
+                    .map_or(HELD_GAP_MAX_MS, |k| (k * interval).max(HELD_GAP_MAX_MS));
+                let (mut false_dirs, mut compared, mut held, mut peaks, mut flips) =
+                    (0, 0, 0, 0, 0);
+                let mut last: Option<Direction> = None;
+                let mut episode: Option<(Direction, u64, bool)> = None;
+                let mut late: Option<u64> = Some(0);
+                let mut moves = 0;
+                for s in &samples {
+                    let prefix: Vec<AlignSample> = samples
+                        .iter()
+                        .filter(|x| x.at_ms <= s.at_ms)
+                        .copied()
+                        .collect();
+                    let v = rule_view(&prefix, s.at_ms, rule, gap_ms);
+                    let truth = truth_at(&all, s.at_ms, stationary);
+                    let moving = matches!(v.direction, Direction::Rising | Direction::Falling);
+                    if v.direction != Direction::NotComparable {
+                        compared += 1;
+                        if last.is_some_and(|l| l != v.direction) {
+                            flips += 1;
+                        }
+                        last = Some(v.direction);
+                    }
+                    if moving && truth != Direction::NotComparable && v.direction != truth {
+                        false_dirs += 1;
+                    }
+                    held += usize::from(v.held_ms > 0);
+                    peaks += usize::from(v.peak.is_some());
+                    if matches!(truth, Direction::Rising | Direction::Falling) {
+                        if episode.is_none_or(|(d, _, _)| d != truth) {
+                            if let Some((_, _, false)) = episode {
+                                late = None;
+                            }
+                            episode = Some((truth, s.at_ms, false));
+                            moves += 1;
+                        }
+                        if let Some((d, began, found)) = episode.as_mut() {
+                            if !*found && v.direction == *d {
+                                *found = true;
+                                late = late.map(|l| l.max(s.at_ms - *began));
+                            }
+                        }
+                    } else if let Some((_, _, false)) = episode.take() {
+                        late = None;
+                    }
+                }
+                if let Some((_, _, false)) = episode {
+                    late = None;
+                }
+                let late = if stationary || moves == 0 {
+                    "-".to_string()
+                } else {
+                    late.map_or("never".into(), |l| format!("{l} ms"))
+                };
+                println!(
+                    "  {:<16} gap {gap_ms:>5} ms  compared {compared:>3}/{}  false {false_dirs:>3}  moves {moves}  late {late:>8}  flips {flips:>3}  held {held:>3}  peak {peaks:>3}",
+                    rule.name(),
+                    samples.len()
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut fixture = String::from("fixtures/sample-snapshot.json");
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fixture" => fixture = args.next().expect("--fixture needs a path"),
+            "align-rules" => {
+                let mut paths: Vec<String> = args.by_ref().collect();
+                if paths.is_empty() {
+                    paths = ["align-sweep", "stationary", "align-gap"]
+                        .map(|f| format!("fixtures/{f}.csv"))
+                        .to_vec();
+                }
+                align_rule_study(&paths);
+                return;
+            }
             other => panic!("unknown argument {other:?}"),
         }
     }

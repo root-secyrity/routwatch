@@ -53,6 +53,18 @@ back, and the Align verdict waits for evidence**
   firmware that sends only an NR uplink MCS or frequency no longer loses it. Empty NR tags still
   mean no NR block. A block with no NR RSRP, RSRQ, SINR or band reads `no NR figure in this
   read` on the dashboard, the Signal tab and `routwatch status`.
+- **The Signal graphs draw on real time**: the RSRP, RSRQ and SINR graphs read the timestamped
+  radio history instead of a list of values spaced by the refresh, so
+  a silence draws as a blank of its own length and the title states the time the graphs actually
+  hold. The dashboard tiles are unchanged.
+
+### Performance
+
+- **The Align engine no longer rescans its ring for every read**: the peak and the hold time
+  locate each 15 s window by bisection, and a test checks on random segments (stalls, jitter,
+  repeated instants) that the bisected window holds exactly the reads a full scan admits. On the
+  bundled benchmark a 480-read ring takes a median 82 us instead of 430 us, with 5 allocations
+  instead of 12.
 
 ### Added
 
@@ -62,6 +74,10 @@ back, and the Align verdict waits for evidence**
 - **One cell and carrier identity for every radio view**: the radio samples carry the downlink
   ARFCN, and the catalog, the event watcher and the radio views key a cell by one rule
   (carrier and PCI, the band standing in for a missing carrier). A blank band is no longer a key.
+- **Shared radio statistics**: the radio history keeps, per figure (LTE and NR apart) and per
+  window of 30 s, 2, 5 and 15 minutes and one hour once the history covers it, the current value,
+  minimum, maximum, P10, median and P90, the read count against the reads the refresh promises,
+  and the missed reads. They are computed at most once per new read, never per frame.
 
 ### Compatibility
 

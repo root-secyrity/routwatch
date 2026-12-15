@@ -1289,9 +1289,8 @@ mod tests {
     fn the_signal_graphs_reach_the_panel_edge() {
         let mut app = fixture_app();
         app.tab = crate::app::Tab::Signal;
-        for i in 0..60 {
-            app.history_rsrp.push_back(-80.0 - (i as f64 % 20.0));
-        }
+        let reads: Vec<f64> = (0..60).map(|i| -80.0 - (i as f64 % 20.0)).collect();
+        app.radio_rsrp_series(2000, &reads);
         // Two widths: the trace must follow the panel, not a fixed gutter.
         for width in [130u16, 100, 80] {
             let text = render_to_string(&app, width, 40);
@@ -2023,10 +2022,10 @@ mod tests {
         };
         let mut floor = fixture_app();
         floor.tab = crate::app::Tab::Signal;
-        floor.history_rsrp = (0..60).map(|_| -140.0).collect();
+        floor.radio_rsrp_series(2000, &[-140.0; 60]);
         let mut middle = fixture_app();
         middle.tab = crate::app::Tab::Signal;
-        middle.history_rsrp = (0..60).map(|_| -92.0).collect();
+        middle.radio_rsrp_series(2000, &[-92.0; 60]);
         assert!(
             ink(&middle) > ink(&floor),
             "a mid-domain RSRP must paint more rows than the floor"
@@ -3032,8 +3031,10 @@ mod tests {
     fn all_three_signal_graphs_paint_with_history() {
         let mut app = fixture_app();
         app.tab = Tab::Signal;
-        // 60 samples so each series has a visible trace
+        // 60 samples a second apart so each series has a visible trace: the
+        // graphs draw on the time a read was taken.
         for i in 0..60 {
+            app.net.replay_frame(1_000_000 + i, None);
             let mut snap = app.snap.clone().unwrap();
             snap.signal.rsrp_dbm = Some(-100.0 + (i % 20) as f32);
             snap.signal.rsrq_db = Some(-15.0 + (i % 8) as f32);
@@ -5420,14 +5421,12 @@ mod tests {
     fn bands_signal_strip_follows_the_history_it_is_given() {
         let mut app = fixture_app();
         app.select_tab(Tab::Bands);
-        app.history_rsrp.clear();
+        app.radio_rsrp_series(2000, &[]);
         assert!(
             !render_to_string(&app, 120, 38).contains("sig  "),
             "no samples, no strip"
         );
-        for dbm in [-90.0, -95.0, -100.0] {
-            app.history_rsrp.push_back(dbm);
-        }
+        app.radio_rsrp_series(2000, &[-90.0, -95.0, -100.0]);
         let text = render_to_string(&app, 120, 38);
         let strip = text
             .lines()

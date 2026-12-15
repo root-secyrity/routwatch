@@ -2408,20 +2408,21 @@ fn meter(value: Option<f32>, range: (f32, f32), cells: usize) -> String {
 /// Signal graphs read. Eight levels, RSRP domain, oldest on the left.
 fn history_strip(app: &App, cells: usize) -> String {
     const GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    if app.history_rsrp.is_empty() || cells == 0 {
+    if cells == 0 {
         return String::new();
     }
-    let take = cells.min(app.history_rsrp.len());
     let (lo, hi) = RSRP_RANGE;
-    app.history_rsrp
-        .iter()
+    app.net
+        .radio
+        .samples()
         .rev()
-        .take(take)
+        .filter_map(|s| s.rsrp_dbm)
+        .take(cells)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .map(|v| {
-            let f = ((*v as f32 - lo) / (hi - lo)).clamp(0.0, 0.999);
+            let f = ((v - lo) / (hi - lo)).clamp(0.0, 0.999);
             GLYPHS[(f * 8.0) as usize]
         })
         .collect()
@@ -6110,13 +6111,22 @@ fn network_strip(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapsho
 
 fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
     let t = &app.theme;
-    let block = panel(
-        format!(
-            "SIGNAL GRAPHS · last {}s",
-            app.history_rsrp.len() as u64 * app.refresh_ms.max(1) / 1000
-        ),
-        t,
-    );
+    let window = plot_window(app);
+    let now = app.radio_clock();
+    let cadence = app.radio_cadence_ms();
+    // The seconds of radio history the window actually holds, so the title
+    // never claims more than the traces draw: from the oldest reading still
+    // inside the window, and 0 when the window holds none.
+    let held = now
+        .and_then(|now| {
+            app.net
+                .radio
+                .samples()
+                .find(|s| s.at_ms <= now && now - s.at_ms < window * 1000)
+                .map(|oldest| ((now - oldest.at_ms + cadence) / 1000).min(window))
+        })
+        .unwrap_or(0);
+    let block = panel(format!("SIGNAL GRAPHS · last {held}s"), t);
     let inner = block.inner(area);
     f.render_widget(block, area);
     // The panel owns its rectangle: blank it before drawing, so a glyph left by
@@ -6127,24 +6137,33 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
 
     // Fixed physical domains: the same reading always sits at the same height,
     // and one sample is still visible (auto-scaling hid both facts).
+    // The traces read the timed radio ring, so a missed read is a gap of its
+    // own length and not a neighbour of the read after it.
+    let timed = |pick: fn(&crate::network::radio::RadioSample) -> Option<f32>| -> Vec<(u64, f64)> {
+        app.net
+            .radio
+            .samples()
+            .filter_map(|s| pick(s).map(|v| (s.at_ms, f64::from(v))))
+            .collect()
+    };
     let series = [
         (
             "RSRP",
-            &app.history_rsrp,
+            timed(|s| s.rsrp_dbm),
             t.rsrp_color(-90.0),
             f64::from(RSRP_RANGE.0),
             f64::from(RSRP_RANGE.1),
         ),
         (
             "RSRQ",
-            &app.history_rsrq,
+            timed(|s| s.rsrq_db),
             t.rsrq_color(-9.0),
             f64::from(RSRQ_RANGE.0),
             f64::from(RSRQ_RANGE.1),
         ),
         (
             "SINR",
-            &app.history_sinr,
+            timed(|s| s.sinr_db),
             t.sinr_color(12.0),
             f64::from(SINR_RANGE.0),
             f64::from(SINR_RANGE.1),
@@ -6168,8 +6187,6 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
     } else {
         width * 2
     };
-    let secs_per_sample = (app.refresh_ms.max(1) / 1000).max(1);
-    let window = plot_window(app);
 
     let mut lines: Vec<Line> = Vec::new();
     for (label, hist, colour, min, max) in series {
@@ -6178,8 +6195,8 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
             Span::styled(
                 pad(
                     &hist
-                        .back()
-                        .map(|v| format!("{v:.0}"))
+                        .last()
+                        .map(|(_, v)| format!("{v:.0}"))
                         .unwrap_or_else(|| "-".to_string()),
                     6,
                 ),
@@ -6188,14 +6205,16 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
             Span::styled(format!("{min:.0}…{max:.0}"), Style::default().fg(t.dim)),
         ]));
         if rows > 0 {
-            let mapped = crate::ui::chart::resample_scaled_to_window(
-                hist,
-                min,
-                secs_per_sample,
-                window,
-                slots,
-            );
-            lines.extend(crate::ui::chart::spark_lines_scaled(
+            let (mapped, read) = match now {
+                Some(now) => crate::ui::chart::resample_timed_to_window(
+                    &hist, min, now, cadence, window, slots,
+                ),
+                None => (
+                    std::iter::repeat_n(min, slots).collect(),
+                    vec![false; slots],
+                ),
+            };
+            let mut trace = crate::ui::chart::spark_lines_scaled(
                 &mapped,
                 width,
                 rows,
@@ -6203,7 +6222,9 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                 min,
                 max,
                 app.chart_opts(),
-            ));
+            );
+            crate::ui::chart::blank_unread(&mut trace, &read, slots / width);
+            lines.extend(trace);
         }
     }
     if wide && inner.height as usize > lines.len() {
@@ -7296,11 +7317,13 @@ mod tests {
     fn the_signal_graphs_span_the_window() {
         for (w, h) in [(120u16, 34u16), (220, 50)] {
             let mut app = fixture_app();
-            app.history_rsrp.clear();
-            for i in 0..120 {
-                app.history_rsrp
-                    .push_back(if i % 2 == 0 { -140.0 } else { -44.0 });
-            }
+            let step = app.radio_cadence_ms();
+            // The oldest read is the top of the domain, so the left edge is
+            // inked when the trace reaches it; a floor read draws nothing.
+            let reads: Vec<f64> = (0..120)
+                .map(|i| if i % 2 == 0 { -44.0 } else { -140.0 })
+                .collect();
+            app.radio_rsrp_series(step, &reads);
             let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
             let inner_h = h as usize - 2;
             let traces = ((inner_h - 3) / 3).min(4);
@@ -7318,11 +7341,11 @@ mod tests {
     fn a_short_signal_history_stays_on_the_right() {
         let (w, h) = (220u16, 50u16);
         let mut app = fixture_app();
-        app.history_rsrp.clear();
-        for i in 0..30 {
-            app.history_rsrp
-                .push_back(if i % 2 == 0 { -140.0 } else { -44.0 });
-        }
+        let step = app.radio_cadence_ms();
+        let reads: Vec<f64> = (0..30)
+            .map(|i| if i % 2 == 0 { -140.0 } else { -44.0 })
+            .collect();
+        app.radio_rsrp_series(step, &reads);
         let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
         let inner_h = h as usize - 2;
         let traces = ((inner_h - 3) / 3).min(4);
@@ -7336,6 +7359,83 @@ mod tests {
             "the record keeps its true age instead of hugging the right edge: ink starts at {lo}"
         );
         assert!(hi >= w as usize - 3, "the newest sample sits at now: {hi}");
+    }
+
+    /// Two runs of reads with 30 s of silence between them draw 30 s of
+    /// nothing: the trace keeps the time the reads were taken, not their order.
+    #[test]
+    fn the_signal_tab_reads_timestamped_history() {
+        let (w, h) = (220u16, 50u16);
+        let mut app = fixture_app();
+        let step = app.radio_cadence_ms();
+        let run = 20usize;
+        // The first run, then 30 s with no read, then the second run.
+        let gap_ms = 30_000u64;
+        let mut reads: Vec<(u64, f64)> = Vec::new();
+        for i in 0..run as u64 {
+            reads.push((i * step, -44.0));
+        }
+        let resume = (run as u64 - 1) * step + gap_ms;
+        for i in 0..run as u64 {
+            reads.push((resume + i * step, -44.0));
+        }
+        let end = reads.last().unwrap().0;
+        app.net.radio = crate::network::radio::RadioRing::new(4320);
+        app.net.preview = true;
+        for (at, v) in &reads {
+            app.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: 1_000_000_000 - end + at,
+                rsrp_dbm: Some(*v as f32),
+                ..Default::default()
+            });
+        }
+        let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
+        // The top trace row of RSRP is inked only where a -44 dBm read lands.
+        let top = &rows[2];
+        let inner: Vec<char> = top.chars().skip(1).take(w as usize - 2).collect();
+        let inked: Vec<bool> = inner.iter().map(|c| *c != ' ').collect();
+        let first = inked.iter().position(|b| *b).expect("ink");
+        let blank_run = inked[first..]
+            .split(|b| *b)
+            .map(<[bool]>::len)
+            .max()
+            .unwrap_or(0);
+        // A column is the window over the inner width; the silence is 30 s minus
+        // the one cadence the read after it stands for.
+        let col_ms = crate::app::WINDOW_SECS as f64 * 1000.0 / inner.len() as f64;
+        let expect = (gap_ms - step) as f64 / col_ms;
+        assert!(
+            (blank_run as f64 - expect).abs() <= 1.5,
+            "a 30 s silence is {expect:.1} blank columns, drew {blank_run}: {top}"
+        );
+        // The silence is not a reading at the floor of the domain: the
+        // trace's baseline row is as blank there as its top row.
+        let traces = ((h as usize - 2 - 3) / 3).min(4);
+        let base = &rows[1 + traces];
+        let base_cells: Vec<char> = base.chars().skip(1).take(w as usize - 2).collect();
+        let hole = first + inked[first..].iter().position(|b| !*b).expect("a hole");
+        assert!(
+            base_cells[hole..hole + blank_run.saturating_sub(1)]
+                .iter()
+                .all(|c| *c == ' '),
+            "the baseline under the silence draws nothing: {base}"
+        );
+        assert!(
+            base_cells[..first.saturating_sub(1)]
+                .iter()
+                .all(|c| *c == ' '),
+            "nor does the baseline before the first read: {base}"
+        );
+        // And the same reads without the silence draw no hole at all.
+        app.radio_rsrp_series(step, &[-44.0; 40]);
+        let rows = panel_rows(w, h, |f, a| graphs_panel(f, a, &app, true));
+        let top = &rows[2];
+        let inner: Vec<char> = top.chars().skip(1).take(w as usize - 2).collect();
+        let first = inner.iter().position(|c| *c != ' ').expect("ink");
+        assert!(
+            inner[first..].iter().all(|c| *c != ' '),
+            "an unbroken run draws unbroken: {top}"
+        );
     }
 
     // ------------------------------------------------------------- align tab

@@ -28,12 +28,18 @@ impl WindowKey {
 /// the sorted input, the same rule as `incidents::gap_p95`. `None` when empty.
 pub fn nearest_rank(xs: &[f64], p: u32) -> Option<f64> {
     let mut v: Vec<f64> = xs.iter().copied().filter(|x| x.is_finite()).collect();
-    if v.is_empty() {
+    v.sort_by(|a, b| a.total_cmp(b));
+    nearest_rank_sorted(&v, p)
+}
+
+/// [`nearest_rank`] over values already sorted ascending and finite, so one
+/// sort serves several percentiles.
+pub fn nearest_rank_sorted(sorted: &[f64], p: u32) -> Option<f64> {
+    if sorted.is_empty() {
         return None;
     }
-    v.sort_by(|a, b| a.total_cmp(b));
-    let rank = (v.len() * p.min(100) as usize).div_ceil(100).max(1);
-    Some(v[rank - 1])
+    let rank = (sorted.len() * p.min(100) as usize).div_ceil(100).max(1);
+    Some(sorted[rank - 1])
 }
 
 /// Mean absolute difference between adjacent replies of one run. A pair

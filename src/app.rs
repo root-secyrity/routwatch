@@ -1724,6 +1724,20 @@ impl App {
         let rsrp = self.history_rsrp.back().copied().unwrap_or(-90.0);
         let rsrq = self.history_rsrq.back().copied().unwrap_or(-8.0);
         let sinr = self.history_sinr.back().copied().unwrap_or(12.0);
+        // The radio ring gets the same readings, one cadence apart and ending
+        // one cadence before the read already on file, so that read stays the
+        // newest sample every tab reports.
+        let cadence = self.radio_cadence_ms();
+        let template = match self.snap.as_ref() {
+            Some(snap) => crate::network::radio::RadioSample::from_snapshot(snap, 0),
+            None => crate::network::radio::RadioSample::default(),
+        };
+        let end = self
+            .net
+            .radio
+            .samples()
+            .next_back()
+            .map_or_else(|| self.net.now().saturating_add(cadence), |s| s.at_ms);
         for i in 0..samples {
             let phase = i as f64 * 0.17;
             let swing = 0.25 + 0.6 * phase.sin().abs() + 0.15 * noise();
@@ -1732,13 +1746,22 @@ impl App {
                 .push_back(ul * (0.5 + 0.5 * (phase * 1.7).sin().abs()));
             // Clamped to the fixed domains the signal charts draw with, so a
             // sample never falls outside the scale and leaves a hole in the row.
-            self.history_rsrp.push_back(
-                (rsrp + 14.0 * (phase * 0.6).sin() + 3.0 * noise()).clamp(-139.0, -45.0),
-            );
-            self.history_rsrq
-                .push_back((rsrq + 6.0 * (phase * 0.45).cos() + 2.0 * noise()).clamp(-19.5, -3.5));
-            self.history_sinr
-                .push_back((sinr + 10.0 * (phase * 0.8).sin() + 3.0 * noise()).clamp(-9.0, 29.0));
+            let p = (rsrp + 14.0 * (phase * 0.6).sin() + 3.0 * noise()).clamp(-139.0, -45.0);
+            let q = (rsrq + 6.0 * (phase * 0.45).cos() + 2.0 * noise()).clamp(-19.5, -3.5);
+            let n = (sinr + 10.0 * (phase * 0.8).sin() + 3.0 * noise()).clamp(-9.0, 29.0);
+            self.history_rsrp.push_back(p);
+            self.history_rsrq.push_back(q);
+            self.history_sinr.push_back(n);
+            let back = (samples - i) as u64 * cadence;
+            if let Some(at_ms) = end.checked_sub(back) {
+                self.net.radio.push(crate::network::radio::RadioSample {
+                    at_ms,
+                    rsrp_dbm: Some(p as f32),
+                    rsrq_db: Some(q as f32),
+                    sinr_db: Some(n as f32),
+                    ..template.clone()
+                });
+            }
         }
         for q in [
             &mut self.history_dl,
@@ -1777,6 +1800,39 @@ impl App {
         }
         self.align_cell_gap = false;
         self.align_seq += 1;
+    }
+
+    /// Replace the radio ring with RSRP reads `step_ms` apart and pin the
+    /// chart clock to the newest one, as a preview does.
+    #[cfg(test)]
+    pub(crate) fn radio_rsrp_series(&mut self, step_ms: u64, rsrp: &[f64]) {
+        self.net.radio = crate::network::radio::RadioRing::new(4320);
+        self.net.preview = true;
+        let end = 1_000_000_000u64;
+        for (i, v) in rsrp.iter().enumerate() {
+            self.net.radio.push(crate::network::radio::RadioSample {
+                at_ms: end - (rsrp.len() - 1 - i) as u64 * step_ms,
+                rsrp_dbm: Some(*v as f32),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// The right edge of the radio charts: the newest radio read in a preview,
+    /// whose stamp is the fixture's own, and otherwise the session clock (the
+    /// replayed frame, or now), so a stalled link shows as an empty right
+    /// edge. `None` before the first read.
+    pub fn radio_clock(&self) -> Option<u64> {
+        let newest = self.net.radio.samples().next_back()?.at_ms;
+        if self.net.preview {
+            return Some(newest);
+        }
+        Some(self.net.now().max(newest))
+    }
+
+    /// How often the radio tier reads, from the worker's own schedule.
+    pub fn radio_cadence_ms(&self) -> u64 {
+        crate::worker::tier_cadence(crate::worker::Tier::Radio, self.refresh_ms).as_millis() as u64
     }
 
     /// The alignment tab's numbers for the latest radio read, owned: the
