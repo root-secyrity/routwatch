@@ -1720,6 +1720,13 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                     "--set and --reset contradict each other; pass one".into(),
                 ));
             }
+            // A change answers the flag before it connects, like every other
+            // CLI write; the read form and --dry-run still log in to show.
+            if (reset || set.is_some()) && !dry_run && !allow_write {
+                return Err(ApiError::Config(
+                    "refusing to write: pass --allow-write (the TUI needs it too, then y)".into(),
+                ));
+            }
             let mut client = connect(&cfg, cli.password_stdin)?;
             let doc = client.get_dhcp();
             let editable = client.dhcp_dns_editable();
@@ -4399,7 +4406,14 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             // The point exists but the write cannot go out: say which of the two
             // stopped it rather than pretend the revert happened.
             (_, Some(label)) => {
-                app.note(label);
+                let why = if app.write.is_busy() {
+                    "a write is in flight, nothing staged"
+                } else if matches!(app.write, WriteState::Failed { .. }) {
+                    "the last write failed, nothing staged"
+                } else {
+                    "tick list only, nothing staged"
+                };
+                app.note(format!("{label} · {why}"));
                 if app.write.is_settled() {
                     app.settle_write(WriteState::Idle);
                 }
@@ -4637,7 +4651,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 .map(|x| x.wifi_radios.clone())
                 .unwrap_or_default();
             if !app.allow_write {
-                app.note("writes are off: start with --allow-write");
+                app.note(worker::WRITES_OFF);
             } else if app.write.is_busy() {
                 app.note("a write is in flight");
             } else if radios.is_empty() {
@@ -4662,7 +4676,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         // settings overlay, and f is the dashboard filter. ---
         KeyCode::Char('w') if shift && app.tab == Tab::Device => {
             if !app.allow_write {
-                app.note("writes are off: start with --allow-write");
+                app.note(worker::WRITES_OFF);
             } else if app.snap.is_none() {
                 app.note("no snapshot yet: the confirm has nothing to compare");
             } else {

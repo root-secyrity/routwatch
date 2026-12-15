@@ -1379,7 +1379,7 @@ impl App {
             return Some(why.clone());
         }
         if !self.allow_write {
-            return Some("writes are off: start with --allow-write".to_string());
+            return Some(crate::worker::WRITES_OFF.to_string());
         }
         if self.sms.busy {
             return Some("an operation is still running".to_string());
@@ -1790,9 +1790,16 @@ impl App {
             .get_or_build(key, &self.align_samples, now_ms)
             .clone();
         if self.align_cell_gap {
+            // The numbers in the cache belong to the cell the link left: the
+            // new cell has no read of its own yet, so it has no average, no
+            // window and no peak either.
             view.direction = Direction::NotComparable;
             view.peak = None;
             view.held_ms = 0;
+            view.average = None;
+            view.previous = None;
+            view.window_reads = 0;
+            view.covered_ms = 0;
             view.cleared_at = Some(view.newest_ms);
         }
         view
@@ -2887,6 +2894,11 @@ mod tests {
             "the old cell's peak is not this cell's: {gap:?}"
         );
         assert_eq!(gap.held_ms, 0, "{gap:?}");
+        assert_eq!(
+            (gap.average, gap.previous, gap.window_reads, gap.covered_ms),
+            (None, None, 0, 0),
+            "the old cell's average and reads are not this cell's: {gap:?}"
+        );
         assert_eq!(gap.cleared_at, Some(gap.newest_ms), "{gap:?}");
 
         // A read without a SINR from the cell the ring is on retires nothing.

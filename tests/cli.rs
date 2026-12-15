@@ -2021,15 +2021,16 @@ budget_gb = 100
 /// half is what makes the first one mean something: a refusal the flag cannot
 /// lift would pass the first half too.
 #[test]
-fn scan_renew_wifi_restart_and_sms_delete_refuse_without_the_flag() {
+fn every_cli_write_refuses_without_the_flag() {
     let cfg = dead_config("write-gates");
     let path = cfg.to_str().expect("utf-8 path");
-    let writes: [&[&str]; 5] = [
+    let writes: [&[&str]; 6] = [
         &["scan", "--set", "1,3", "--allow-data"],
         &["ip", "renew"],
         &["wifi", "--radio", "0", "--on"],
         &["restart"],
         &["sms", "delete", "--all", "--yes"],
+        &["dns", "--set", "1.1.1.1,8.8.8.8"],
     ];
     for write in writes {
         let mut args = vec!["--config", path];

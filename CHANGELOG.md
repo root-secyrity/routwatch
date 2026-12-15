@@ -23,6 +23,8 @@ back, and the Align verdict waits for evidence**
   the router at once, forced, with no confirmation. It now restores the draft, opens a
   `restore bands?` review with the current mask, the mask it restores and the band difference,
   and writes only on `y`. `n` or `Esc` sends nothing and keeps the undo point.
+- **`routwatch dns --set` and `--reset` refuse before they connect**: without `--allow-write`
+  (and without `--dry-run`) the command now stops before it logs in, like every other CLI write.
 
 ### Fixed
 
@@ -35,7 +37,8 @@ back, and the Align verdict waits for evidence**
 - **The same PCI on another carrier is another cell**: Align keys the serving cell by carrier
   and PCI, with the band standing in for a missing carrier, the way the cell catalog does. A
   read without SINR that names another cell withdraws the old verdict and peak, and the title
-  names the new cell with its own PCI instead of the previous one.
+  names the new cell with its own PCI instead of the previous one. Until the new cell sends a
+  SINR read, the tab shows no average, window or read count carried over from the old cell.
 - **Replay moves the Align tab**: replayed reads carry the recording's frame time, and the view
   is rebuilt on each new read instead of staying on the first frame.
 - **Non-finite readings are not readings**: a signal figure that parses to infinity or NaN is

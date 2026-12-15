@@ -118,7 +118,9 @@ pub const WRITES_OFF: &str = "writes are off: start with --allow-write";
 
 /// The answer to a write the session may not make: a failed write for the
 /// commands that carry an intent, an error line for `Restart` and `SmsOp`,
-/// which carry no intent to echo back.
+/// which carry no intent to echo back. A read never reaches it; the match
+/// still names every command so a new write cannot compile without its text.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn refuse_write(cmd: Cmd, ev_tx: &Sender<Ev>) {
     let ev = match cmd {
         Cmd::ApplyBands { intent, .. }
@@ -130,7 +132,15 @@ fn refuse_write(cmd: Cmd, ev_tx: &Sender<Ev>) {
         }),
         Cmd::Restart => Ev::Error(format!("restart refused: {WRITES_OFF}")),
         Cmd::SmsOp(_) => Ev::Error(format!("sms not changed: {WRITES_OFF}")),
-        other => Ev::Error(format!("{other:?} refused: {WRITES_OFF}")),
+        Cmd::Refresh
+        | Cmd::Pause(_)
+        | Cmd::SetInterval(_)
+        | Cmd::Stop(_)
+        | Cmd::Ping(..)
+        | Cmd::SpeedTest(..)
+        | Cmd::Extras
+        | Cmd::Dump(_)
+        | Cmd::SmsList(_) => Ev::Error(format!("read refused: {WRITES_OFF}")),
     };
     let _ = ev_tx.send(ev);
 }
