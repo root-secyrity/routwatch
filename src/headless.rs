@@ -422,11 +422,24 @@ pub fn dump_to(
         };
         raw.insert(spec.path.to_string(), value);
     }
+    let generated_at = snap.generated_at;
+    let snapshot = if redact {
+        crate::report::redacted(&snap)
+    } else {
+        snap
+    };
+    // The redacted snapshot carries the router's address as a stand-in; the
+    // header repeats that stand-in rather than the address.
+    let router = if redact {
+        snapshot.router.clone()
+    } else {
+        ip.to_string()
+    };
     let doc = serde_json::json!({
         "schema_version": 1,
-        "generated_at": snap.generated_at,
-        "router": ip,
-        "snapshot": if redact { crate::report::redacted(&snap) } else { snap },
+        "generated_at": generated_at,
+        "router": router,
+        "snapshot": snapshot,
         "raw": raw,
     });
     let text = serde_json::to_string_pretty(&doc)

@@ -194,9 +194,12 @@ the router month line and one more when the cycle has ended, and
 `docs/limits.md` states where the cuts and the baseline come from.
 
 Identity never leaves by accident: `snapshot --json --redact` replaces serial,
-IMEI, the router's MAC, WAN IP, the DNS resolvers, the operator name and
+IMEI, the router's MAC, WAN IP, the operator name and
 the serving cell identity (cell id and tower id with `(hidden)`, and the TAC with
 `null`, since it is numeric) with `(hidden)` and client names with `(client N)`.
+The router's address (`router` and `dns.lan_ip`) and the DNS resolvers become
+`(address N)`, numbered on one list, so a router that hands out its own address
+still reads as automatic DNS and two typed servers still read as manual.
 The MACs and addresses of Wi-Fi clients, cable hosts and known hosts become
 `(mac N)` and `(ip N)`: one number per distinct value in that output, so five
 devices stay five, and one device listed both by Wi-Fi and by cable stays one.

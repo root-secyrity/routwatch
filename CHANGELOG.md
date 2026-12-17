@@ -84,6 +84,13 @@ The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and 
 
 ### Security
 
+- **`--redact` hides the router's LAN address**: `snapshot --json --redact`, `dump --redact`,
+  `record --redact`, `replay --redact`, `preview --redact`, `share` and the redacted report
+  printed the router's address in `router` and `dns.lan_ip`. Both now become `(address N)` on the same list as the
+  DNS resolvers, so the redacted DNS block still reads manual or automatic as the router set it.
+- **The redacted report hides what the redacted snapshot hides**: its raw section is built from
+  the redacted snapshot, so the operator name, the serving cell, known hosts and the resolvers no
+  longer reach a report written without identity.
 - **`--redact` keeps devices apart**: MACs and addresses of clients, cable hosts and known
   hosts become numbered tokens (`(mac N)`, `(ip N)`) instead of one shared `(hidden)`, so a
   redacted frame counts five devices as five and keeps the known list (before, every MAC

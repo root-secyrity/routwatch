@@ -395,6 +395,122 @@ fn preview_redact_hides_the_router_address_on_every_tab() {
     }
 }
 
+/// `--redact` on a preview hides the router's LAN address where the DNS block
+/// carries it, in the DNS tab and the Traffic DNS summary, in the Full and the
+/// Dense view, as text and as ANSI, and the masked frame reads the DNS mode
+/// the plain one reads. The fixture's router, LAN address and resolvers are
+/// one synthetic address: the router answering for itself.
+#[test]
+fn preview_redact_hides_the_lan_address_and_keeps_the_dns_mode() {
+    const ADDR: &str = "10.250.77.31";
+    let cfg = config("lan-redact", 250);
+    let dir = cfg.parent().unwrap();
+    let text = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("fixture");
+    let mut base: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
+    base["router"] = ADDR.into();
+    let cases = [
+        (
+            "auto",
+            serde_json::json!({"status": "1", "primary": ADDR, "secondary": ADDR, "lan_ip": ADDR, "editable": true}),
+            "router as resolver",
+        ),
+        (
+            "manual",
+            serde_json::json!({"status": "0", "primary": "198.51.100.53", "secondary": "198.51.100.54", "lan_ip": ADDR, "editable": true}),
+            "manual",
+        ),
+    ];
+    for (name, dns, mode) in cases {
+        let mut snap = base.clone();
+        snap["dns"] = dns;
+        let fixture = dir.join(format!("snapshot-{name}.json"));
+        std::fs::write(&fixture, snap.to_string()).expect("write fixture");
+        for view in ["full", "dense"] {
+            for ansi in [false, true] {
+                for tab in ["dns", "traffic"] {
+                    let args = |redact: bool| {
+                        let mut v = vec!["--config", cfg.to_str().unwrap(), "--view", view];
+                        if redact {
+                            v.push("--redact");
+                        }
+                        v.extend([
+                            "preview",
+                            "--tab",
+                            tab,
+                            "--fixture",
+                            fixture.to_str().unwrap(),
+                            "--size",
+                            "200x55",
+                        ]);
+                        if ansi {
+                            v.push("--ansi");
+                        }
+                        v
+                    };
+                    let at = format!("{name} {view} {tab} ansi {ansi}");
+                    let plain = run(&args(false), &[]);
+                    assert!(plain.status.success(), "{at}: {}", stderr(&plain));
+                    let plain = stdout(&plain);
+                    let masked = run(&args(true), &[]);
+                    assert!(masked.status.success(), "{at}: {}", stderr(&masked));
+                    let masked = stdout(&masked);
+                    assert!(!masked.contains(ADDR), "{at}: the router address leaked");
+                    assert!(!masked.contains("198.51.100.5"), "{at}: a resolver leaked");
+                    if tab == "dns" && view == "full" {
+                        let reading = |frame: &str| {
+                            frame
+                                .lines()
+                                .find(|l| l.contains("current "))
+                                .map(|l| l.contains(mode))
+                        };
+                        assert_eq!(reading(&plain), Some(true), "{at}: plain reads {mode}");
+                        assert_eq!(reading(&masked), Some(true), "{at}: masked reads {mode}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A ledger kept for the fixture's router stays that router's ledger under
+/// `--redact`: the masked address is not a router change, so the budget, the
+/// coverage and the baseline read as the plain frame reads them.
+#[test]
+fn preview_redact_keeps_the_ledger_of_the_router() {
+    let cfg = config("ledger-redact", 250);
+    let args = |redact: bool| {
+        let mut v = vec!["--config", cfg.to_str().unwrap()];
+        if redact {
+            v.push("--redact");
+        }
+        v.extend([
+            "preview",
+            "--tab",
+            "traffic",
+            "--fixture",
+            "fixtures/sample-snapshot.json",
+            "--usage-fixture",
+            "fixtures/sample-usage.json",
+            "--size",
+            "140x45",
+        ]);
+        v
+    };
+    let plain = run(&args(false), &[]);
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    let masked = run(&args(true), &[]);
+    assert!(masked.status.success(), "{}", stderr(&masked));
+    let (plain, masked) = (stdout(&plain), stdout(&masked));
+    for key in ["budget ", "coverage ", "reset "] {
+        let line = |frame: &str| frame.lines().find(|l| l.contains(key)).map(str::to_string);
+        assert!(
+            line(&plain).is_some(),
+            "the plain frame has no {key:?} line"
+        );
+        assert_eq!(line(&masked), line(&plain), "{key:?} moved under --redact");
+    }
+}
+
 #[test]
 fn preview_needs_no_config_file_but_the_router_commands_still_do() {
     let absent = "/tmp/routwatch-absent-dir/config.toml";

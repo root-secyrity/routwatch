@@ -209,8 +209,9 @@ why each one is stated instead of hidden.
   zero baseline. The contract version stays 1 on purpose: the file must keep
   reading in both directions, and a lost baseline is the stated cost of that.
 - **Reports are redacted unless you ask**: `e` writes `0600` Markdown in a `0700`
-  directory, with IMEI, serial, WAN IP, MACs, SSIDs and the DNS resolvers hidden,
-  because these files get pasted in public. `report_identity`, `--report-identity`
+  directory, with every field `snapshot --json --redact` hides hidden (IMEI,
+  serial, WAN IP, MACs, SSIDs, the router's LAN address and the DNS resolvers among
+  them), because these files get pasted in public. `report_identity`, `--report-identity`
   or `i` in the settings overlay writes the full version, and a report never
   overwrites another.
   The month counters are traffic totals, not identities, so they survive
@@ -922,7 +923,9 @@ why each one is stated instead of hidden.
   `sms read`, `incidents` and `report` honour the flag; a redacted preview hides
   SMS senders and bodies as well, and prints no router address: the status row
   reads `router (hidden)`, and the Network LINK `lan` row, the Network PATH `CPE`
-  hop and the Dense view's CONNECTION line read `(hidden)`. `privacy`,
+  hop and the Dense view's CONNECTION line read `(hidden)`; the DNS tab and the
+  Traffic DNS summary print the LAN address and the resolvers as `(address N)`
+  and read manual or automatic as the plain frame does. `privacy`,
   `doctor --live` and `dns` print the
   DNS resolvers even under `--redact`: those three commands exist to show the
   resolver in use, and the flag's promise names serial, IMEI, MACs, WAN IP and

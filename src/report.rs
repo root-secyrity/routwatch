@@ -179,6 +179,7 @@ pub fn redacted(snap: &Snapshot) -> Snapshot {
 pub struct Redactor {
     macs: Tokens,
     ips: Tokens,
+    addrs: Tokens,
 }
 
 impl Default for Redactor {
@@ -192,11 +193,12 @@ impl Redactor {
         Self {
             macs: Tokens::new("mac"),
             ips: Tokens::new("ip"),
+            addrs: Tokens::new("address"),
         }
     }
 
     pub fn snapshot(&mut self, snap: &Snapshot) -> Snapshot {
-        let (macs, ips) = (&mut self.macs, &mut self.ips);
+        let (macs, ips, addrs) = (&mut self.macs, &mut self.ips, &mut self.addrs);
         let mut out = snap.clone();
         out.plmn.name = hidden_str(&out.plmn.name);
         out.plmn.short = hidden_str(&out.plmn.short);
@@ -212,11 +214,16 @@ impl Redactor {
         // `tac` is numeric, so it cannot carry the hidden word. Dropping the value
         // keeps the key with null, which still says the firmware reported one.
         out.signal.tac = None;
-        // Both resolvers are identity by the scrub rule. `lan_ip` stays: it is the
-        // router's own address, which `router` already prints.
+        // The router's LAN address names the network and the resolvers name a
+        // provider, so all of them go. They share one numbering because
+        // `DnsInfo::is_manual` compares the resolvers with the LAN address: equal
+        // addresses stay equal, and the redacted snapshot reads manual or
+        // automatic exactly as the plain one does.
+        out.router = addrs.token(&Some(out.router.clone())).unwrap_or_default();
         if let Some(dns) = out.dns.as_mut() {
-            dns.primary = hidden(&dns.primary);
-            dns.secondary = hidden(&dns.secondary);
+            dns.lan_ip = addrs.token(&dns.lan_ip);
+            dns.primary = addrs.token(&dns.primary);
+            dns.secondary = addrs.token(&dns.secondary);
         }
         // The host lists share one numbering for MACs and one for addresses: the
         // views pin, count and match devices by them (a MAC both lists carry is one
@@ -257,6 +264,16 @@ impl Redactor {
 
 pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
     use std::fmt::Write as _;
+    // The redacted report is built from the redacted snapshot, so every field
+    // `snapshot --json --redact` hides is hidden here too, the raw section
+    // included.
+    let masked;
+    let snap = if red.identity {
+        snap
+    } else {
+        masked = redacted(snap);
+        &masked
+    };
     let mut out = String::from("# routwatch report\n\n");
     let _ = writeln!(
         out,
@@ -266,7 +283,11 @@ pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
         opt(snap.device.software.as_deref())
     );
     let _ = writeln!(out, "\n- generated: {when} (unix seconds)");
-    let _ = writeln!(out, "- router: {}", cell(&snap.router));
+    let _ = writeln!(
+        out,
+        "- router: {}",
+        identity_field(red, Some(snap.router.as_str()))
+    );
     let _ = writeln!(
         out,
         "- identity fields: {}",
@@ -630,7 +651,10 @@ mod tests {
             "2001:db8::88",
             "02:00:00:00:0A:09",
         ] {
-            assert!(!json.contains(secret), "{secret} in {json}");
+            assert!(
+                !json.contains(secret),
+                "redacted device output contains an unmasked identifier"
+            );
         }
         assert_eq!(out.serial.as_deref(), Some("(hidden)"));
         assert_eq!(
@@ -665,17 +689,97 @@ mod tests {
             editable: Some(true),
         });
         let json = serde_json::to_string(&redacted(&s)).expect("serialize");
-        assert!(!json.contains("203.0.113.53"), "{json}");
-        assert!(!json.contains("203.0.113.54"), "{json}");
-        assert!(
-            json.contains("192.168.8.1"),
-            "the LAN address stays: {json}"
-        );
+        for addr in ["203.0.113.53", "203.0.113.54", "192.168.8.1"] {
+            assert!(!json.contains(addr), "an address survived redaction");
+        }
         // A field the router never sent stays absent, never invented.
         let mut bare = sample();
         bare.dns = Some(DnsInfo::default());
         let json = serde_json::to_string(&redacted(&bare)).expect("serialize");
         assert!(json.contains("\"primary\":null"), "{json}");
+    }
+
+    /// The router's own address and the resolvers leave a redacted snapshot
+    /// in every DNS shape the firmware can report, and the manual or automatic
+    /// reading of the redacted snapshot is the plain one's: a stand-in must not
+    /// turn the router's own pair into two strangers.
+    #[test]
+    fn a_redacted_snapshot_hides_the_router_address_and_keeps_the_dns_reading() {
+        const LAN: &str = "10.250.77.31";
+        const DNS1: &str = "198.51.100.53";
+        const DNS2: &str = "198.51.100.54";
+        let dns =
+            |status: Option<&str>, p: Option<&str>, s: Option<&str>, lan: Option<&str>| DnsInfo {
+                status: status.map(Into::into),
+                primary: p.map(Into::into),
+                secondary: s.map(Into::into),
+                lan_ip: lan.map(Into::into),
+                editable: Some(true),
+            };
+        let mut cases = Vec::new();
+        for status in [None, Some("0"), Some("1"), Some("2")] {
+            cases.extend([
+                // The router is both servers.
+                dns(status, Some(LAN), Some(LAN), Some(LAN)),
+                // Two typed servers beside the router.
+                dns(status, Some(DNS1), Some(DNS2), Some(LAN)),
+                // One typed server and the router.
+                dns(status, Some(LAN), Some(DNS1), Some(LAN)),
+                // Both servers missing.
+                dns(status, None, None, Some(LAN)),
+                // One server missing.
+                dns(status, Some(LAN), None, Some(LAN)),
+                dns(status, None, Some(DNS1), Some(LAN)),
+                // No LAN address reported.
+                dns(status, Some(DNS1), Some(DNS1), None),
+                dns(status, Some(DNS1), Some(DNS2), None),
+                dns(status, None, None, None),
+            ]);
+        }
+        let mut readings = std::collections::BTreeSet::new();
+        for (i, plain) in cases.iter().enumerate() {
+            let mut s = sample();
+            s.router = LAN.into();
+            s.dns = Some(plain.clone());
+            let out = redacted(&s);
+            let json = serde_json::to_string(&out).expect("serialize");
+            for addr in [LAN, DNS1, DNS2] {
+                assert!(!json.contains(addr), "case {i}: an address survived");
+            }
+            let masked = out.dns.expect("the DNS block stays");
+            assert_eq!(masked.is_manual(), plain.is_manual(), "case {i}: reading");
+            readings.insert(plain.is_manual());
+            assert_eq!(masked.status, plain.status, "case {i}: status");
+            assert_eq!(masked.editable, plain.editable, "case {i}: editable");
+            for (field, m, p) in [
+                ("primary", &masked.primary, &plain.primary),
+                ("secondary", &masked.secondary, &plain.secondary),
+                ("lan_ip", &masked.lan_ip, &plain.lan_ip),
+            ] {
+                assert_eq!(m.is_some(), p.is_some(), "case {i}: {field} presence");
+            }
+            assert!(
+                !out.router.is_empty(),
+                "case {i}: the router key keeps a value"
+            );
+        }
+        assert_eq!(readings.len(), 2, "both readings are exercised");
+    }
+
+    /// A redacted Markdown report names the router address hidden; the full
+    /// one, for local archiving, keeps it.
+    #[test]
+    fn a_redacted_report_hides_the_router_address() {
+        const LAN: &str = "10.250.77.31";
+        let mut s = sample();
+        s.router = LAN.into();
+        let masked = markdown(&s, 0, Redaction::redacted());
+        assert!(
+            !masked.contains(LAN),
+            "the redacted report names the router"
+        );
+        assert!(masked.contains("- router: (hidden)"), "the key stays");
+        assert!(markdown(&s, 0, Redaction::full()).contains(LAN));
     }
 
     /// Guards the mask in `redacted`: the serving cell leaves, the radio shape
@@ -956,10 +1060,14 @@ mod tests {
             "AA:BB:CC:DD:EE:FF",
             "HomeNet",
             "laptop",
+            "192.168.8.1",
         ] {
-            assert!(!text.contains(secret), "leaked {secret}");
+            assert!(
+                !text.contains(secret),
+                "the redacted report carries an unmasked identifier"
+            );
         }
-        for useful in ["-96", "B3", "192.168.8.1", "12"] {
+        for useful in ["-96", "B3", "12"] {
             assert!(text.contains(useful), "missing {useful}");
         }
     }
@@ -974,7 +1082,8 @@ mod tests {
     fn the_report_survives_pipes_and_control_characters() {
         let mut s = sample();
         s.plmn.name = "A|B\u{7}C".into();
-        let text = markdown(&s, 1, Redaction::redacted());
+        // The full report: the redacted one hides the operator name.
+        let text = markdown(&s, 1, Redaction::full());
         assert!(
             text.contains("A\\|B"),
             "the data pipe was not escaped in a table cell: {text}"

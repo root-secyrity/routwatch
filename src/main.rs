@@ -2619,14 +2619,8 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let text = routwatch::share::render(
-                env!("CARGO_PKG_VERSION"),
-                &cfg.router.ip,
-                when,
-                &report,
-                &snap,
-                &lines,
-            );
+            let text =
+                routwatch::share::render(env!("CARGO_PKG_VERSION"), when, &report, &snap, &lines);
             let path = out
                 .unwrap_or_else(|| std::path::PathBuf::from(format!("routwatch-share-{when}.md")));
             routwatch::share::write(&text, &path)
@@ -2718,7 +2712,14 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 }
             };
             if cli.redact {
-                snap = routwatch::report::redacted(&snap);
+                let masked = routwatch::report::redacted(&snap);
+                // The ledger names its router by address; a ledger kept for
+                // this router follows the stand-in, or the masked address
+                // would read as a router change and restart the baseline.
+                if app.usage.router == snap.router {
+                    app.usage.router = masked.router.clone();
+                }
+                snap = masked;
                 app.hide_router = true;
             }
             app.net.preview = true;

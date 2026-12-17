@@ -5035,9 +5035,11 @@ pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
             let mode = if manual {
                 "manual".to_string()
             } else {
+                // A redacted frame names the router hidden everywhere, so the
+                // mode does not repeat its stand-in.
                 match &d.lan_ip {
-                    Some(lan) => format!("router as resolver ({lan})"),
-                    None => "router as resolver".to_string(),
+                    Some(lan) if !app.hide_router => format!("router as resolver ({lan})"),
+                    _ => "router as resolver".to_string(),
                 }
             };
             lines.push(Line::from(vec![

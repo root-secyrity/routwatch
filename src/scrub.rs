@@ -55,8 +55,8 @@ pub const IDENTITY_TAGS: &[&str] = &[
     "currentplmnname",
     "currentplmncode",
     // The resolvers the LAN hands out: a custom pair names a provider or a
-    // private resolver, not router behaviour. `lan_ip` is deliberately absent,
-    // being the router's own address, which every report prints anyway.
+    // private resolver, not router behaviour. The router's LAN address
+    // (`DhcpIPAddress`) needs no entry: the `*ipaddress` suffix rule hides it.
     "primarydns",
     "secondarydns",
     "primaryipv6dns",
@@ -296,6 +296,15 @@ mod tests {
 <rsrp>-95dBm</rsrp>
 <Hosts><Host><HostName>living-room-tv</HostName><IpAddress>192.168.8.101</IpAddress></Host></Hosts>
 </response>"#;
+
+    #[test]
+    fn the_lan_address_is_hidden_by_the_suffix_rule() {
+        let raw = "<response><DhcpIPAddress>10.250.77.31</DhcpIPAddress>\
+<DnsStatus>1</DnsStatus></response>";
+        let out = crate::scrub::scrub_xml(raw);
+        assert!(!out.contains("10.250.77.31"), "the LAN address survived");
+        assert!(out.contains("<DnsStatus>1</DnsStatus>"), "{out}");
+    }
 
     #[test]
     fn tr069_credentials_never_survive_the_scrub() {
