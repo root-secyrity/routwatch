@@ -134,7 +134,9 @@ pub fn collect_traced(
             let start = step(trace, Phase::Traffic, || {
                 c.get("monitoring/start_date").ok()
             });
-            Some(parse::parse_quota(&node, start.as_ref()))
+            let mut quota = parse::parse_quota(&node, start.as_ref());
+            quota.read_at = crate::record::now_unix();
+            Some(quota)
         }
         Err(e) => {
             note_unsupported(&mut unsupported, "quota", &e);
@@ -148,11 +150,14 @@ pub fn collect_traced(
             Vec::new()
         }
     };
-    let wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
-        Ok(node) => Some(parse::parse_wired_hosts(&node)),
+    let (wired_hosts, known_hosts) = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+        Ok(node) => (
+            Some(parse::parse_wired_hosts(&node)),
+            Some(parse::inactive_hosts(&node)),
+        ),
         Err(e) => {
             note_unsupported(&mut unsupported, "wired", &e);
-            None
+            (None, None)
         }
     };
     let sms =
@@ -204,6 +209,7 @@ pub fn collect_traced(
         unsupported,
         quota,
         wired_hosts,
+        known_hosts,
     };
     // Best effort, and silent on purpose: a log that cannot be written must not
     // fail a `status` the user asked for. `ROUTWATCH_DISABLE_SIGNAL_LOG` is the
@@ -269,27 +275,31 @@ pub fn collect_tier(
             }
         }
         Tier::Clients => {
-            let clients = match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
+            match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "clients");
-                    parse::parse_clients(&node)
+                    snap.clients = parse::parse_clients(&node);
                 }
-                Err(e) => {
+                Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "clients", &e);
-                    Vec::new()
+                    snap.clients = Vec::new();
                 }
-            };
-            snap.clients = clients;
+                // A busy or dropped read says nothing about who is connected:
+                // the last list stays until a read answers.
+                Err(_) => {}
+            }
             // The cable hosts, read after the Wi-Fi list so the refusal order
             // in `unsupported` matches the one-shot collect.
             match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "wired");
                     snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
+                    snap.known_hosts = Some(parse::inactive_hosts(&node));
                 }
                 Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "wired", &e);
                     snap.wired_hosts = None;
+                    snap.known_hosts = None;
                 }
                 // A failed read cannot replace a measured list with an unknown one.
                 Err(_) => {}
@@ -307,7 +317,7 @@ pub fn collect_tier(
                 .and_then(|node| parse::parse_temperature(&node));
             // The router's own month counter, and the cycle day only when the
             // counter answered at all.
-            snap.quota = match step(trace, Phase::Traffic, || {
+            match step(trace, Phase::Traffic, || {
                 c.get("monitoring/month_statistics")
             }) {
                 Ok(node) => {
@@ -315,13 +325,19 @@ pub fn collect_tier(
                     let start = step(trace, Phase::Traffic, || {
                         c.get("monitoring/start_date").ok()
                     });
-                    Some(parse::parse_quota(&node, start.as_ref()))
+                    let mut quota = parse::parse_quota(&node, start.as_ref());
+                    quota.read_at = now();
+                    snap.quota = Some(quota);
                 }
-                Err(e) => {
+                Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "quota", &e);
-                    None
+                    snap.quota = None;
                 }
-            };
+                // A failed read keeps the last counter on screen: a held
+                // figure says more than a blank row. It keeps its own
+                // `read_at`, so the ledger records no new reading of it.
+                Err(_) => {}
+            }
             snap.sms = step(trace, Phase::Sms, || c.get("sms/sms-count").ok())
                 .map(|n| parse::parse_sms_count(&n));
             // The same flag the web UI checks before drawing the DNS fields.
@@ -406,11 +422,24 @@ pub fn dump_to(
         };
         raw.insert(spec.path.to_string(), value);
     }
+    let generated_at = snap.generated_at;
+    let snapshot = if redact {
+        crate::report::redacted(&snap)
+    } else {
+        snap
+    };
+    // The redacted snapshot carries the router's address as a stand-in; the
+    // header repeats that stand-in rather than the address.
+    let router = if redact {
+        snapshot.router.clone()
+    } else {
+        ip.to_string()
+    };
     let doc = serde_json::json!({
         "schema_version": 1,
-        "generated_at": snap.generated_at,
-        "router": ip,
-        "snapshot": if redact { crate::report::redacted(&snap) } else { snap },
+        "generated_at": generated_at,
+        "router": router,
+        "snapshot": snapshot,
         "raw": raw,
     });
     let text = serde_json::to_string_pretty(&doc)
@@ -766,6 +795,25 @@ pub fn quality_class(rsrp: f32) -> &'static str {
     }
 }
 
+/// The tooltip's byte label. It divides by 1024 and keeps the decimal unit
+/// words the tooltip has always printed: a script that reads the tooltip sees
+/// the same text, and the unit wording outside the TUI is the owner's call.
+fn waybar_bytes(v: u64) -> String {
+    const K: f64 = 1024.0;
+    let f = v as f64;
+    if f >= K * K * K * K {
+        format!("{:.2} TB", f / (K * K * K * K))
+    } else if f >= K * K * K {
+        format!("{:.2} GB", f / (K * K * K))
+    } else if f >= K * K {
+        format!("{:.1} MB", f / (K * K))
+    } else if f >= K {
+        format!("{:.0} KB", f / K)
+    } else {
+        format!("{v} B")
+    }
+}
+
 /// Build the Waybar payload. `None` (or a network failure) yields class
 /// "offline" with a readable tooltip rather than an empty string.
 pub fn status_waybar(snap: Option<&Snapshot>, err: Option<&str>) -> WaybarStatus {
@@ -866,8 +914,8 @@ pub fn status_waybar(snap: Option<&Snapshot>, err: Option<&str>) -> WaybarStatus
     ));
     tooltip.push(format!(
         "session ↓ {} · ↑ {}",
-        crate::ui::widgets::bytes(s.traffic.session_dl_bytes),
-        crate::ui::widgets::bytes(s.traffic.session_ul_bytes)
+        waybar_bytes(s.traffic.session_dl_bytes),
+        waybar_bytes(s.traffic.session_ul_bytes)
     ));
     tooltip.push(format!(
         "{} clients · mode {}",
@@ -969,6 +1017,19 @@ mod status_tests {
             4,
             "exactly text/tooltip/class/percentage: {keys:?}"
         );
+    }
+
+    #[test]
+    fn waybar_tooltip_keeps_its_unit_words() {
+        assert_eq!(waybar_bytes(1024 * 1024 * 1024), "1.00 GB");
+        assert_eq!(waybar_bytes(1024 * 1024), "1.0 MB");
+        assert_eq!(waybar_bytes(1024), "1 KB");
+        assert_eq!(waybar_bytes(1024 * 1024 * 1024 * 1024), "1.00 TB");
+        let mut s = snap_with(Some(-96.0), false, None);
+        s.traffic.session_dl_bytes = 3 * 1024 * 1024 * 1024;
+        let w = status_waybar(Some(&s), None);
+        assert!(w.tooltip.contains("3.00 GB"), "{}", w.tooltip);
+        assert!(!w.tooltip.contains("GiB"), "{}", w.tooltip);
     }
 
     #[test]

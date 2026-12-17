@@ -17,14 +17,14 @@
 //! and red at the same time.
 
 use crate::app::{App, WINDOW_SECS};
-use crate::theme::{
-    contrast, step_word, Theme, NONTEXT_FLOOR, RSRP_DOMAIN, RSRQ_DOMAIN, SINR_DOMAIN,
-};
+use crate::theme::{contrast, Theme, NONTEXT_FLOOR, RSRP_DOMAIN, RSRQ_DOMAIN, SINR_DOMAIN};
+use crate::ui::adapt::{self, PanelSpec};
 use crate::ui::chart::slot_of;
+use crate::ui::hosts_view::HostRow;
 use crate::ui::tabs::{panel, wrap_to_cells};
-use crate::ui::widgets::{bitrate, bytes, dur, pad};
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use crate::ui::widgets::{bitrate, bps, bytes, dur, pad};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -45,25 +45,6 @@ pub(crate) const GUTTER_W: usize = 8;
 /// Left field of a row: the gutter. The throughput rows keep the same field so
 /// one sample lands in the same column in both plots.
 const LABEL_W: usize = GUTTER_W;
-/// Interior columns a radio meter row needs before it may name the domain it
-/// measures against. The widest row is RSRP: label, reading with its unit, the
-/// eight cell meter, the state word, then " -140..-44 dBm". Below this the
-/// domain clause is dropped whole rather than cut in half.
-pub(crate) const RADIO_ROW_MIN_W: usize = 46;
-/// Columns the dashboard needs before it puts RADIO and LINK / SESSION side by
-/// side. Measured on the shipped fixture by sweeping widths: below this the
-/// split leaves the LINK panel too narrow for its peak row and the clause
-/// "in window" ends mid word, and at this width every line of both panels is
-/// whole with the longest of them flush against its border.
-/// The fields are data driven, so a device with longer clauses still shortens
-/// its own text; this is the floor for the fixture, not a promise for every
-/// value.
-pub(crate) const DASH_SPLIT_MIN_W: u16 = 112;
-/// Floor for the two-column layout: the non-stats vertical slices are
-/// 10 (radio + link) + 8 (map) + 7 (throughput) + 5 (clients + events).
-/// Below this height the panels would clip, so the dashboard stacks them
-/// in a single column instead.
-pub(crate) const DASH_SPLIT_MIN_H: u16 = 30;
 
 /// The eight heights of the magnitude channel.
 const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -97,21 +78,65 @@ pub(crate) fn identity_color(t: &Theme, id: Color, slot: Color) -> Color {
 
 /// How a width decides what the dashboard can afford.
 #[derive(Debug, Clone, Copy)]
-struct Mode {
+pub(crate) struct Mode {
     /// The min/avg/max column beside the map.
-    stats: bool,
+    pub stats: bool,
 }
 
-fn mode_for(area: Rect) -> Mode {
-    Mode {
-        stats: area.width >= 110 && area.height >= 34,
+/// The window every plot draws, in milliseconds.
+const WINDOW_MS: u64 = WINDOW_SECS * 1000;
+
+/// The clock the plots share. A sample is placed by its read time measured
+/// back from the newest read on the screen, so every plot on the dashboard
+/// puts the same read in the same cell. A ring without one stamp per value
+/// (a test filled it by hand) is spaced by the radio tier's cadence instead,
+/// the interval the worker reads it at, never the poll interval rounded to
+/// a second.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    newest_ms: Option<u64>,
+    cadence_ms: u64,
+}
+
+fn clock(app: &App) -> Clock {
+    let newest_ms = [
+        (&app.history_at, app.history_dl.len()),
+        (&app.history_rsrp_at, app.history_rsrp.len()),
+        (&app.history_rsrq_at, app.history_rsrq.len()),
+        (&app.history_sinr_at, app.history_sinr.len()),
+    ]
+    .into_iter()
+    .filter(|(at, n)| at.len() == *n)
+    .filter_map(|(at, _)| at.iter().max().copied())
+    .max();
+    Clock {
+        newest_ms,
+        cadence_ms: app.radio_cadence_ms().max(1),
     }
 }
 
-/// Seconds between two stored samples, never below one: the store is filled by
-/// the poll loop, and the poll interval is the only thing that spaces them.
-fn sample_secs(app: &App) -> u64 {
-    (app.refresh_ms / 1000).max(1)
+/// Each value of a ring with its age in milliseconds on the shared clock.
+fn aged<'a>(
+    values: &'a VecDeque<f64>,
+    stamps: &'a VecDeque<u64>,
+    clock: Clock,
+) -> impl Iterator<Item = (u64, f64)> + 'a {
+    let stamped = stamps.len() == values.len();
+    let n = values.len();
+    values.iter().enumerate().map(move |(i, v)| {
+        let age = match clock.newest_ms {
+            Some(newest) if stamped => newest.saturating_sub(stamps[i]),
+            _ => ((n - 1 - i) as u64).saturating_mul(clock.cadence_ms),
+        };
+        (age, *v)
+    })
+}
+
+/// The cell a sample of that age falls in, or none once it left the window.
+/// The one map every plot uses: wrapping a sample across every cell its span
+/// touches would draw readings that were never taken.
+fn cell_of(age_ms: u64, cells: usize) -> Option<usize> {
+    (age_ms < WINDOW_MS).then(|| slot_of(WINDOW_MS - age_ms - 1, WINDOW_MS, cells))
 }
 
 /// The cell grid of one plot: every column the width leaves is a cell, and the
@@ -163,43 +188,23 @@ fn cell_label(cells: usize) -> String {
 }
 
 /// One series resampled onto the cell grid, worst sample per cell.
-fn worst_cells(values: &VecDeque<f64>, cells: usize, spacing: u64) -> Vec<Option<f32>> {
+fn worst_cells(
+    values: &VecDeque<f64>,
+    stamps: &VecDeque<u64>,
+    clock: Clock,
+    cells: usize,
+) -> Vec<Option<f32>> {
     let mut out = vec![None; cells];
-    if values.is_empty() || cells == 0 {
+    if cells == 0 {
         return out;
     }
-    for (i, v) in values.iter().enumerate() {
-        let age = (values.len() - 1 - i) as u64 * spacing;
-        if age >= WINDOW_SECS {
+    for (age, v) in aged(values, stamps, clock) {
+        let Some(slot) = cell_of(age, cells) else {
             continue;
-        }
-        // The one map every plot uses: seconds from the left edge of the window
-        // to the cell that second falls in. Wrapping a sample across every cell
-        // its span touches would draw readings that were never taken.
-        let slot = slot_of(WINDOW_SECS - age - 1, WINDOW_SECS, cells);
+        };
         out[slot] = Some(match out[slot] {
-            Some(current) => current.min(*v as f32),
-            None => *v as f32,
-        });
-    }
-    out
-}
-
-/// One rate series resampled onto the cell grid, peak sample per cell.
-fn peak_cells(values: &VecDeque<f64>, cells: usize, spacing: u64) -> Vec<Option<f64>> {
-    let mut out = vec![None; cells];
-    if values.is_empty() || cells == 0 {
-        return out;
-    }
-    for (i, v) in values.iter().enumerate() {
-        let age = (values.len() - 1 - i) as u64 * spacing;
-        if age >= WINDOW_SECS {
-            continue;
-        }
-        let slot = slot_of(WINDOW_SECS - age - 1, WINDOW_SECS, cells);
-        out[slot] = Some(match out[slot] {
-            Some(current) => current.max(*v),
-            None => *v,
+            Some(current) => current.min(v as f32),
+            None => v as f32,
         });
     }
     out
@@ -251,302 +256,6 @@ fn five_ticks(width: usize, _record_secs: u64) -> String {
         }
     }
     grid.into_iter().collect::<String>()
-}
-
-/// ① RADIO: the serving cell, its three quality meters, RSSI and one 5G line.
-fn radio(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let mut lines: Vec<Line> = Vec::new();
-    let sig = app.snap.as_ref().map(|s| &s.signal);
-    let dim = Style::default().fg(t.dim);
-
-    if let Some(sig) = sig {
-        let band = sig.band.clone().unwrap_or_else(|| "-".into());
-        let freq = match (sig.dl_mhz, sig.ul_mhz) {
-            (Some(dl), Some(ul)) => format!("{dl}/{ul} MHz"),
-            (Some(dl), None) => format!("{dl} MHz"),
-            _ => "-".into(),
-        };
-        let mhz = |v: &str| {
-            v.trim_end_matches(|c: char| c.is_ascii_alphabetic())
-                .to_string()
-        };
-        let bw = match (&sig.dl_bw, &sig.ul_bw) {
-            (Some(dl), Some(ul)) => format!("{}/{} MHz", mhz(dl), mhz(ul)),
-            (Some(dl), None) => format!("{} MHz", mhz(dl)),
-            _ => "-".into(),
-        };
-        let duplex = band_duplex(&band).unwrap_or("-");
-        let tm = sig.tm.clone().unwrap_or_else(|| "-".into());
-        let tm = if tm.starts_with("TM") {
-            tm
-        } else {
-            format!("TM[{tm}]")
-        };
-        let net = app
-            .snap
-            .as_ref()
-            .map(|s| s.connection.net_type.clone())
-            .unwrap_or_default();
-        lines.push(Line::from(Span::styled(
-            format!(" {band} {net} · {freq} · {bw} · {duplex} · {tm}"),
-            Style::default().fg(t.fg),
-        )));
-        let earfcn = sig.earfcn.clone().unwrap_or_else(|| "-".into());
-        let pci = sig.pci.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-        let tac = sig.tac.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-        lines.push(Line::from(Span::styled(
-            format!(" PCI {pci} · EARFCN {earfcn} · TAC {tac}"),
-            dim,
-        )));
-        if inner_rows(area) >= 8 {
-            lines.push(Line::from(""));
-        }
-        // The meters are chosen against the rows left after the fact lines, not
-        // cut from the tail, so a short panel keeps RSRP, then SINR, then RSRQ:
-        // the drop order signal_map uses below.
-        let meter_rows = inner_rows(area).saturating_sub(lines.len());
-        let wanted = [true, meter_rows >= 3, meter_rows >= 2];
-        for (i, (label, value, unit, domain, step)) in [
-            (
-                "RSRP",
-                sig.rsrp_dbm,
-                "dBm",
-                RSRP_DOMAIN,
-                t.rsrp_step(sig.rsrp_dbm.unwrap_or(-200.0)),
-            ),
-            (
-                "RSRQ",
-                sig.rsrq_db,
-                "dB",
-                RSRQ_DOMAIN,
-                t.rsrq_step(sig.rsrq_db.unwrap_or(-200.0)),
-            ),
-            (
-                "SINR",
-                sig.sinr_db,
-                "dB",
-                SINR_DOMAIN,
-                t.sinr_step(sig.sinr_db.unwrap_or(-200.0)),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if !wanted[i] {
-                continue;
-            }
-            let (text, colour) = match value {
-                Some(v) => (format!("{v:>4.0} {unit}"), t.step_color(step)),
-                None => ("     -".to_string(), t.dim),
-            };
-            let meter: String = match value {
-                Some(v) => meter_bar(v, domain, 8),
-                None => "·".repeat(8),
-            };
-            let mut spans = vec![
-                Span::styled(format!(" {label:<5}"), dim),
-                Span::styled(format!(" {text}  "), Style::default().fg(colour)),
-                Span::styled(meter, Style::default().fg(colour)),
-                Span::styled(
-                    format!("  {:<5}", step_word(step)),
-                    Style::default().fg(colour),
-                ),
-            ];
-            // The domain is a reading too, so it carries the unit of its row.
-            // It is the one clause of this line the panel can live without, so
-            // a narrow panel loses it whole instead of showing half a number.
-            if area.width.saturating_sub(2) as usize >= RADIO_ROW_MIN_W {
-                spans.push(Span::styled(
-                    format!(" {:.0}..{:.0} {unit}", domain.0, domain.1),
-                    Style::default().fg(t.dim),
-                ));
-            }
-            lines.push(Line::from(spans));
-        }
-        let rssi = sig
-            .rssi_dbm
-            .map(|v| format!("{v:.0} dBm"))
-            .unwrap_or_else(|| "-".into());
-        let bars = app.snap.as_ref().map(|s| s.connection.nr_bars).unwrap_or(0);
-        let endc = app
-            .snap
-            .as_ref()
-            .map(|s| if s.connection.endc { "on" } else { "off" })
-            .unwrap_or("off");
-        let temp = app
-            .snap
-            .as_ref()
-            .and_then(|s| s.temperature)
-            .map(|c| format!(" · {c:.0} °C"))
-            .unwrap_or_default();
-        lines.push(Line::from(Span::styled(
-            format!(" RSSI {rssi} · NR bars {bars} · ENDC {endc}{temp}"),
-            dim,
-        )));
-        lines.push(nr_line(app));
-    } else {
-        lines.push(Line::from(Span::styled(" waiting for the router", dim)));
-    }
-    let rows = inner_rows(area);
-    lines.truncate(rows);
-    f.render_widget(Paragraph::new(lines).block(panel("RADIO".into(), t)), area);
-}
-
-/// One line for 5G, or the reason there is none: a panel that only says
-/// "not exposed" is not worth a rectangle of the screen.
-fn nr_line(app: &App) -> Line<'static> {
-    let t = &app.theme;
-    let nr = app.snap.as_ref().and_then(|s| s.signal.nr.clone());
-    let partial = nr.is_some();
-    match nr.filter(|n| n.has_figure()) {
-        Some(nr) => Line::from(Span::styled(
-            format!(
-                " 5G   n{} · RSRP {} dBm · SINR {} dB",
-                nr.band.as_deref().unwrap_or("-"),
-                nr.rsrp_dbm
-                    .map(|v| format!("{v:.0}"))
-                    .unwrap_or_else(|| "-".into()),
-                nr.sinr_db
-                    .map(|v| format!("{v:.0}"))
-                    .unwrap_or_else(|| "-".into()),
-            ),
-            Style::default().fg(t.fg),
-        )),
-        None => Line::from(Span::styled(
-            if partial {
-                " 5G   no NR figure in this read"
-            } else {
-                " 5G   not exposed by this firmware"
-            },
-            Style::default().fg(t.dim),
-        )),
-    }
-}
-
-/// ② LINK / SESSION: who we are attached to, and what has moved.
-fn link(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let dim = Style::default().fg(t.dim);
-    let mut lines: Vec<Line> = Vec::new();
-    if let Some(snap) = &app.snap {
-        let c = &snap.connection;
-        let endc = if c.endc { "ENDC on" } else { "ENDC off" };
-        lines.push(Line::from(Span::styled(
-            format!(
-                " {} ({}) · {} · {} · {endc}",
-                snap.plmn.name, snap.plmn.numeric, c.status, c.net_type
-            ),
-            Style::default().fg(t.fg),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!(
-                " wan {} · uptime {} · since boot",
-                snap.device.wan_ip.as_deref().unwrap_or("-"),
-                snap.device
-                    .uptime_secs
-                    .map(dur)
-                    .unwrap_or_else(|| "-".into())
-            ),
-            Style::default().fg(t.fg),
-        )));
-        lines.push(Line::from(""));
-        let tr = &snap.traffic;
-        let cell = |label: &str, dl: String, ul: String, note: String| {
-            Line::from(vec![
-                Span::styled(format!(" {label:<8}"), dim),
-                Span::styled(format!("↓ {dl}"), Style::default().fg(t.fg)),
-                Span::raw("        "),
-                Span::styled(format!("↑ {ul}"), Style::default().fg(t.fg)),
-                Span::styled(format!("     {note}"), dim),
-            ])
-        };
-        lines.push(cell(
-            "now",
-            bitrate(tr.dl_rate_bytes as f64 * 8.0),
-            bitrate(tr.ul_rate_bytes as f64 * 8.0),
-            String::new(),
-        ));
-        let (peak_dl, peak_ul) = peak_rates(app);
-        lines.push(cell(
-            "peak",
-            bitrate(peak_dl),
-            bitrate(peak_ul),
-            "in window".into(),
-        ));
-        lines.push(cell(
-            "session",
-            bytes(tr.session_dl_bytes),
-            bytes(tr.session_ul_bytes),
-            format!("({})", dur(tr.session_secs)),
-        ));
-        lines.push(cell(
-            "total",
-            bytes(tr.total_dl_bytes),
-            bytes(tr.total_ul_bytes),
-            format!("({})", dur(tr.total_secs)),
-        ));
-        if let Some(speed) = &app.speed {
-            let ago = crate::app::unix_now().saturating_sub(speed.at_unix);
-            lines.push(Line::from(Span::styled(
-                format!(
-                    " test    ↓ {}   ↑ {}   ({ago}s ago)",
-                    bitrate(speed.download_bps),
-                    bitrate(speed.upload_bps)
-                ),
-                Style::default().fg(t.accent),
-            )));
-        }
-        let dns = snap
-            .dns
-            .as_ref()
-            .and_then(|d| d.primary.clone())
-            .unwrap_or_else(|| "-".into());
-        let clients = snap.clients.len();
-        lines.push(Line::from(Span::styled(
-            format!(" dns {dns} · clients {clients}"),
-            dim,
-        )));
-    } else {
-        lines.push(Line::from(Span::styled(" waiting for the router", dim)));
-    }
-    let rows = inner_rows(area);
-    lines.truncate(rows);
-    f.render_widget(
-        Paragraph::new(lines).block(panel("LINK / SESSION".into(), t)),
-        area,
-    );
-}
-
-/// Peak rate inside the window the plots draw, so "peak" and the strip agree.
-fn peak_rates(app: &App) -> (f64, f64) {
-    let window = WINDOW_SECS as usize;
-    let dl = app
-        .history_dl
-        .iter()
-        .rev()
-        .take(window)
-        .copied()
-        .fold(0.0f64, f64::max);
-    let ul = app
-        .history_ul
-        .iter()
-        .rev()
-        .take(window)
-        .copied()
-        .fold(0.0f64, f64::max);
-    (dl * 8.0, ul * 8.0)
-}
-
-fn meter_bar(value: f32, domain: (f32, f32), cells: usize) -> String {
-    let span = (domain.1 - domain.0).max(1.0);
-    let filled = (((value - domain.0) / span) * cells as f32).round() as isize;
-    let filled = filled.clamp(0, cells as isize) as usize;
-    let mut out = String::new();
-    for i in 0..cells {
-        out.push(if i < filled { '▅' } else { '·' });
-    }
-    out
 }
 
 fn inner_rows(area: Rect) -> usize {
@@ -628,16 +337,16 @@ fn map_legend(t: &Theme, width: usize, cells: usize, dim: Style) -> Line<'static
 }
 
 /// ③ SIGNAL MAP: three metrics over the full width, one window, one clock.
-fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
+pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     let t = &app.theme;
-    let spacing = sample_secs(app);
+    let clock = clock(app);
     let width = area.width.saturating_sub(2) as usize;
     let cells = grid(width, mode.stats);
     let rows = inner_rows(area);
 
-    let rsrp = worst_cells(&app.history_rsrp, cells, spacing);
-    let rsrq = worst_cells(&app.history_rsrq, cells, spacing);
-    let sinr = worst_cells(&app.history_sinr, cells, spacing);
+    let rsrp = worst_cells(&app.history_rsrp, &app.history_rsrp_at, clock, cells);
+    let rsrq = worst_cells(&app.history_rsrq, &app.history_rsrq_at, clock, cells);
+    let sinr = worst_cells(&app.history_sinr, &app.history_sinr_at, clock, cells);
     let filled = rsrp.iter().filter(|v| v.is_some()).count();
     let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
 
@@ -783,261 +492,10 @@ fn insight_line(rsrp: &[Option<f32>], sinr: &[Option<f32>], cells: usize) -> Opt
     ))
 }
 
-/// ④ THROUGHPUT: the same window, the same columns, the peak per cell.
-fn throughput(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
-    let t = &app.theme;
-    let spacing = sample_secs(app);
-    let width = area.width.saturating_sub(2) as usize;
-    // The same grid as the map, statistics column included, so a sample cannot
-    // stand one column higher in one plot than in the other.
-    let cells = grid(width, mode.stats);
-    let down = peak_cells(&app.history_dl, cells, spacing);
-    let up = peak_cells(&app.history_ul, cells, spacing);
-    let top = down
-        .iter()
-        .chain(up.iter())
-        .filter_map(|v| *v)
-        .fold(0.0f64, f64::max);
-    let filled = down.iter().filter(|v| v.is_some()).count();
-    let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
-
-    let mut lines: Vec<Line> = Vec::new();
-    let peak_dl = down.iter().filter_map(|v| *v).fold(0.0f64, f64::max);
-    let peak_ul = up.iter().filter_map(|v| *v).fold(0.0f64, f64::max);
-    let avg = |series: &[Option<f64>]| -> f64 {
-        let vals: Vec<f64> = series.iter().filter_map(|v| *v).collect();
-        if vals.is_empty() {
-            0.0
-        } else {
-            vals.iter().sum::<f64>() / vals.len() as f64
-        }
-    };
-    if filled == 0 {
-        lines.push(Line::from(Span::styled(
-            format!(" waiting for the first sample · {}", cell_label(cells)),
-            Style::default().fg(t.dim),
-        )));
-        lines.truncate(inner_rows(area));
-        f.render_widget(
-            Paragraph::new(lines).block(panel("THROUGHPUT".into(), t)),
-            area,
-        );
-        return;
-    }
-    let rows = inner_rows(area);
-    if rows >= 4 {
-        lines.push(Line::from(Span::styled(
-            format!(
-                " {} · same axis as the map above · scale 0..{} auto",
-                cell_label(cells),
-                bitrate(top * 8.0)
-            ),
-            Style::default().fg(t.dim),
-        )));
-    }
-    if rows >= 6 {
-        lines.push(Line::from(""));
-    }
-    let bar = |label: &str, series: &[Option<f64>], peak: f64, avg: f64| -> Line<'static> {
-        let glyphs: String = series
-            .iter()
-            .map(|cell| match cell {
-                Some(v) => level(*v, top),
-                None => ' ',
-            })
-            .collect();
-        let note = format!(
-            "pk {} · avg {}",
-            compact_bps(peak * 8.0),
-            compact_bps(avg * 8.0)
-        );
-        let note = if mode.stats {
-            // The same reserved field the map uses, so both plots start their
-            // bar on the same column.
-            let body: String = note.chars().take(STATS_W).collect();
-            format!("  {body:>STATS_W$}")
-        } else {
-            format!("  {note}")
-        };
-        Line::from(vec![
-            Span::styled(format!(" {label:<7}"), Style::default().fg(t.dim)),
-            Span::styled(glyphs, Style::default().fg(t.accent)),
-            Span::styled(note, Style::default().fg(t.dim)),
-        ])
-    };
-    lines.push(bar("↓ down", &down, peak_dl, avg(&down)));
-    if rows >= 2 {
-        lines.push(bar("↑ up  ", &up, peak_ul, avg(&up)));
-    }
-    if rows >= 3 {
-        lines.push(Line::from(Span::styled(
-            axis_line(cells, record),
-            Style::default().fg(t.dim),
-        )));
-    }
-    let last_traffic = app
-        .history_dl
-        .iter()
-        .rev()
-        .position(|v| *v > 0.0)
-        .map(|i| (i as u64 * spacing).min(WINDOW_SECS));
-    let footer = match last_traffic {
-        Some(0) => "traffic now · window follows the map above".to_string(),
-        Some(age) => format!("idle now · last traffic {age}s ago · window follows the map above"),
-        None => "no traffic in the window".to_string(),
-    };
-    if rows >= 5 {
-        lines.push(Line::from(Span::styled(
-            format!(" {footer}"),
-            Style::default().fg(t.dim),
-        )));
-    }
-    lines.truncate(inner_rows(area));
-    f.render_widget(
-        Paragraph::new(lines).block(panel("THROUGHPUT".into(), t)),
-        area,
-    );
-}
-
-/// A rate in the shortest honest form: the statistics column is narrow and a
-/// truncated number is worse than a coarser unit.
-fn compact_bps(bps: f64) -> String {
-    let units = [(1e9, "G"), (1e6, "M"), (1e3, "K")];
-    for (scale, unit) in units {
-        if bps >= scale {
-            let v = bps / scale;
-            return if v >= 100.0 {
-                format!("{v:.0}{unit}")
-            } else {
-                format!("{v:.1}{unit}")
-            };
-        }
-    }
-    format!("{bps:.0}")
-}
-
-/// Eight fill levels, scaled to the window's own peak. Zero draws the floor,
-/// because a measured zero is a reading and a blank is the absence of one.
-fn level(v: f64, top: f64) -> char {
-    const RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    if top <= 0.0 {
-        return '▁';
-    }
-    let idx = ((v / top) * 7.0).round() as usize;
-    RAMP[idx.min(7)]
-}
-
-/// ⑤ CLIENTS: the summary became the panel title; the table gained nothing the
-/// model does not carry.
-fn clients(f: &mut Frame, area: Rect, app: &App, wide: bool) {
-    let t = &app.theme;
-    let rows = app.dash_clients();
-    let fives = rows
-        .iter()
-        .filter(|c| c.freq.as_deref().is_some_and(|f| f.contains('5')))
-        .count();
-    let twos = rows
-        .iter()
-        .filter(|c| c.freq.as_deref().is_some_and(|f| f.contains("2.4")))
-        .count();
-    let title = format!("CLIENTS · {} · 5G ×{fives} · 2.4G ×{twos}", rows.len());
-    let inner = inner_rows(area);
-    let mut lines: Vec<Line> = Vec::new();
-    if inner == 0 {
-        f.render_widget(Paragraph::new("").block(panel(title, t)), area);
-        return;
-    }
-    if inner >= 3 {
-        // The header names only the columns the rows carry: at the height that
-        // drops the durations, a "connected" column would sit over blanks.
-        lines.push(Line::from(Span::styled(
-            if wide {
-                format!(
-                    " {} {} {} connected",
-                    pad("name", 26),
-                    pad("ip", 15),
-                    pad("band", 7)
-                )
-            } else {
-                format!(" {} {} {}", pad("name", 26), pad("ip", 15), pad("band", 7))
-            },
-            Style::default().fg(t.dim),
-        )));
-    }
-    let header = usize::from(inner >= 3);
-    // The footer is a nicety; a client row is the data. When the panel is one
-    // row too short for both, the footer goes, so the title never claims a
-    // count the panel does not show.
-    let mut room = inner.saturating_sub(header + 1);
-    let mut footer = inner >= 3;
-    if rows.len() > room && inner.saturating_sub(header) >= rows.len() {
-        room = inner - header;
-        footer = false;
-    }
-    let visible = rows.len().min(room);
-    let sel = app.dash_sel.min(rows.len().saturating_sub(1));
-    for (i, c) in rows.iter().enumerate().take(visible) {
-        let selected = i == sel;
-        let style = if selected {
-            Style::default()
-                .bg(t.selected)
-                .fg(t.fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(t.fg)
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{} {} {} {}",
-                if selected { "▶" } else { " " },
-                pad(c.name.as_deref().unwrap_or("(unnamed)"), 26),
-                pad(c.ip.as_deref().unwrap_or("-"), 15),
-                if wide {
-                    format!(
-                        "{} {}",
-                        pad(c.freq.as_deref().unwrap_or("-"), 7),
-                        dur(c.associated_secs)
-                    )
-                } else {
-                    pad(c.freq.as_deref().unwrap_or("-"), 7)
-                }
-            ),
-            style,
-        )));
-    }
-    if rows.len() > visible && !footer {
-        lines.push(Line::from(Span::styled(
-            format!(" +{} more", rows.len() - visible),
-            Style::default().fg(t.dim),
-        )));
-    }
-    if footer {
-        lines.push(Line::from(Span::styled(
-            format!(
-                " j/k move · enter opens a client · s sort · f filter · {visible} of {} shown",
-                rows.len()
-            ),
-            Style::default().fg(t.dim),
-        )));
-    }
-    lines.truncate(inner);
-    f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
-}
-
 /// The cells " INC " takes before an incident's own text.
 const INC_PREFIX: usize = 5;
 /// The cells the time and level prefix of an event row takes.
 const EVENT_PREFIX: usize = 14;
-/// The rows the body wide events panel owns: two borders, the counters line, a
-/// blank, and the entry rows under them.
-const DASH_EVENTS_ROWS: u16 = 7;
-/// The rows the clients panel needs above it: two borders, the column header
-/// and three client rows, after which the panel prints a "+N more" row.
-const DASH_CLIENTS_ROWS: u16 = 6;
-/// The bottom band is split into two body wide panels only when it can pay for
-/// both; below this it keeps the side by side shape, which is narrower but
-/// never clipped.
-const DASH_EVENTS_MIN_H: u16 = DASH_CLIENTS_ROWS + DASH_EVENTS_ROWS;
 
 /// ⑥ EVENTS / ERRORS: the errors panel folded into one line, the log beside it.
 fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
@@ -1144,113 +602,1182 @@ fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
     );
 }
 
-/// The frequency and duplex of a band, from the one table the bands tab keeps.
-fn band_duplex(band: &str) -> Option<&'static str> {
-    let n: u8 = band.trim_start_matches('B').parse().ok()?;
-    crate::ui::tabs::band_radio(n).map(|(_, duplex)| duplex)
+/// The dashboard panels and the columns they take: one column under
+/// `DASH_TWO_COL_W`, two up to `DASH_THREE_COL_W`, three on a wide and short
+/// body, where stacking would leave the throughput chart a strip.
+pub(crate) const DASH_TWO_COL_W: u16 = 130;
+pub(crate) const DASH_THREE_COL_W: u16 = 200;
+/// A body this tall keeps two columns at any width: the extra rows go to the
+/// charts instead of a third column.
+pub(crate) const DASH_THREE_COL_MAX_H: u16 = 42;
+
+/// One row of the METRICS table: the newest reading, the spread of the ring
+/// behind it and how many samples the ring holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MetricRow {
+    pub label: &'static str,
+    pub now: Option<f64>,
+    pub unit: &'static str,
+    pub class: Option<crate::radio::QualityClass>,
+    pub stats: Option<RingStats>,
+    /// Samples behind the spread, and the most the ring keeps.
+    pub samples: usize,
+    pub capacity: usize,
+    /// `r` the router reported it, `n` the Network tab measured it.
+    pub src: &'static str,
+    /// Said in place of the spread when there is none.
+    pub note: Option<String>,
+    /// The ring, oldest first, for the trend column.
+    pub trend: Vec<f64>,
 }
 
-/// The dashboard body: ①② on top, ③ over ④, ⑤ over ⑥.
-pub fn dashboard(f: &mut Frame, area: Rect, app: &App) {
-    let mode = mode_for(area);
-    if area.width < 60 || area.height < 12 {
-        narrow(f, area, app, mode);
-        return;
+/// The spread of a ring: smallest, nearest-rank median and 95th percentile,
+/// largest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RingStats {
+    pub min: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// The spread of `values`, `None` for an empty ring. Non-finite samples are
+/// no reading and are left out.
+pub(crate) fn ring_stats<'a>(values: impl IntoIterator<Item = &'a f64>) -> Option<RingStats> {
+    let mut v: Vec<f64> = values
+        .into_iter()
+        .copied()
+        .filter(|x| x.is_finite())
+        .collect();
+    if v.is_empty() {
+        return None;
     }
-    if area.width >= DASH_SPLIT_MIN_W && area.height >= DASH_SPLIT_MIN_H {
-        let [top, map, thr, bottom] = Layout::vertical([
-            Constraint::Length(10),
-            Constraint::Length(if mode.stats { 10 } else { 8 }),
-            Constraint::Length(if mode.stats { 8 } else { 7 }),
-            Constraint::Min(if mode.stats { 6 } else { 5 }),
-        ])
-        .areas(area);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Percentage(50),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(top);
-        radio(f, left, app);
-        link(f, right, app);
-        signal_map(f, map, app, mode);
-        throughput(f, thr, app, mode);
-        if bottom.height >= DASH_EVENTS_MIN_H {
-            // An event's message is the one text here nobody can paraphrase,
-            // so it takes the body width and the clients pane sits above it.
-            let [c, e] = Layout::vertical([
-                Constraint::Min(DASH_CLIENTS_ROWS),
-                Constraint::Min(DASH_EVENTS_ROWS),
-            ])
-            .areas(bottom);
-            clients(f, c, app, mode.stats);
-            events(f, e, app, inner_rows(e));
-        } else {
-            let [c, _, e] = Layout::horizontal([
-                Constraint::Percentage(64),
-                Constraint::Length(1),
-                Constraint::Min(0),
-            ])
-            .areas(bottom);
-            clients(f, c, app, mode.stats);
-            events(f, e, app, inner_rows(bottom));
+    v.sort_by(|a, b| a.total_cmp(b));
+    Some(RingStats {
+        min: v[0],
+        p50: crate::network::stats::nearest_rank_sorted(&v, 50)?,
+        p95: crate::network::stats::nearest_rank_sorted(&v, 95)?,
+        max: v[v.len() - 1],
+    })
+}
+
+/// A METRICS row from a ring the poll loop fills. `scale` turns the stored
+/// unit into the printed one (bytes per second to Mbps for the rates).
+pub(crate) fn metric_row(
+    label: &'static str,
+    ring: &VecDeque<f64>,
+    unit: &'static str,
+    scale: f64,
+    class: Option<crate::radio::QualityClass>,
+) -> MetricRow {
+    let trend: Vec<f64> = ring.iter().map(|v| v * scale).collect();
+    MetricRow {
+        label,
+        now: trend.last().copied(),
+        unit,
+        class,
+        stats: ring_stats(&trend),
+        samples: trend.len(),
+        capacity: crate::app::HISTORY,
+        src: "r",
+        note: None,
+        trend,
+    }
+}
+
+pub(crate) fn metric_rows(app: &App) -> Vec<MetricRow> {
+    use crate::radio::{classify_rsrp, classify_rsrq, classify_sinr};
+    let sig = app.snap.as_ref().map(|s| &s.signal);
+    let mbps = 8.0 / 1e6;
+    let mut rows = vec![
+        metric_row("↓ rate", &app.history_dl, "Mbps", mbps, None),
+        metric_row("↑ rate", &app.history_ul, "Mbps", mbps, None),
+        metric_row(
+            "SINR",
+            &app.history_sinr,
+            "dB",
+            1.0,
+            sig.and_then(|s| s.sinr_db).map(classify_sinr),
+        ),
+        metric_row(
+            "RSRP",
+            &app.history_rsrp,
+            "dBm",
+            1.0,
+            sig.and_then(|s| s.rsrp_dbm).map(classify_rsrp),
+        ),
+        metric_row(
+            "RSRQ",
+            &app.history_rsrq,
+            "dB",
+            1.0,
+            sig.and_then(|s| s.rsrq_db).map(classify_rsrq),
+        ),
+    ];
+    // `now` is the snapshot's own reading, the one the head line and the other
+    // tabs print; a row whose reading is missing now says so instead of
+    // repeating an older ring entry.
+    let tr = app.snap.as_ref().map(|s| &s.traffic);
+    for (row, now) in rows[..2].iter_mut().zip([
+        tr.map(|t| t.dl_rate_bytes as f64 * mbps),
+        tr.map(|t| t.ul_rate_bytes as f64 * mbps),
+    ]) {
+        row.now = now;
+    }
+    for (row, now) in rows[2..].iter_mut().zip([
+        sig.and_then(|s| s.sinr_db),
+        sig.and_then(|s| s.rsrp_dbm),
+        sig.and_then(|s| s.rsrq_db),
+    ]) {
+        row.now = now.map(f64::from);
+    }
+    rows.push(MetricRow {
+        label: "CQI",
+        now: sig.and_then(|s| s.cqi).filter(|c| *c <= 15).map(f64::from),
+        unit: "",
+        class: None,
+        stats: None,
+        samples: 0,
+        capacity: 0,
+        src: "r",
+        note: Some("no ring: the newest read only".into()),
+        trend: Vec::new(),
+    });
+    let net = app.net.stats();
+    rows.push(if net.attempts == 0 {
+        MetricRow {
+            label: "latency",
+            now: None,
+            unit: "ms",
+            class: None,
+            stats: None,
+            samples: 0,
+            capacity: 0,
+            src: "n",
+            note: Some("not measured · tab 4 measures on request".into()),
+            trend: Vec::new(),
         }
     } else {
-        narrow(f, area, app, mode);
-    }
-}
-
-/// One column: the same seven regions stacked, each with what fits.
-fn narrow(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
-    // One column. Every zone keeps a home: the radio and the link that feeds it,
-    // the two plots, then the clients line. A taller terminal gives the map the
-    // surplus, because the map is the zone that reads the window.
-    if area.height < 16 {
-        // Below this the frames would hold nothing: one line for the cell, one
-        // for the clients, and no box that cannot show a value.
-        let [top, rest] = Layout::vertical([Constraint::Min(6), Constraint::Length(1)]).areas(area);
-        radio(f, top, app);
-        clients_line(f, rest, app);
-        return;
-    }
-    let map_h = 5 + area.height.saturating_sub(20).min(4);
-    let [radio_a, link_a, map_a, thr_a, list_a] = Layout::vertical([
-        Constraint::Length(6),
-        Constraint::Length(4),
-        Constraint::Length(map_h),
-        Constraint::Length(4),
-        Constraint::Min(1),
-    ])
-    .areas(area);
-    radio(f, radio_a, app);
-    link(f, link_a, app);
-    signal_map(f, map_a, app, mode);
-    throughput(f, thr_a, app, mode);
-    clients_line(f, list_a, app);
-}
-
-/// ⑤ and ⑥ at their narrowest: one line each, no border, because a border
-/// around a single row costs two rows the terminal does not have.
-fn clients_line(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let rows = app.dash_clients();
-    let text = match rows.get(app.dash_sel.min(rows.len().saturating_sub(1))) {
-        Some(c) if !rows.is_empty() => {
-            let more = rows.len().saturating_sub(1);
-            format!(
-                " ▶ {}  {}  {}  · {more} more · err {} · i log",
-                c.name.as_deref().unwrap_or("(unnamed)"),
-                c.ip.as_deref().unwrap_or("-"),
-                c.freq.as_deref().unwrap_or("-"),
-                app.error_log.len()
-            )
+        let trend: Vec<f64> = app.net.visible().iter().filter_map(|s| s.rtt_ms).collect();
+        MetricRow {
+            label: "latency",
+            now: net.current_ms,
+            unit: "ms",
+            class: None,
+            stats: match (net.min_ms, net.p50_ms, net.p95_ms, net.max_ms) {
+                (Some(min), Some(p50), Some(p95), Some(max)) => {
+                    Some(RingStats { min, p50, p95, max })
+                }
+                _ => None,
+            },
+            samples: net.replies as usize,
+            capacity: net.attempts as usize,
+            src: "n",
+            note: (net.replies == 0).then(|| "no reply in the Network window".to_string()),
+            trend,
         }
-        _ => format!(" no clients · err {} · i log", app.error_log.len()),
+    });
+    rows
+}
+
+/// A number in a column: one decimal under a hundred, none above.
+fn metric_num(v: f64, unit: &str) -> String {
+    if unit.is_empty() || unit == "dBm" || v.abs() >= 100.0 {
+        format!("{v:.0}")
+    } else if unit == "Mbps" {
+        format!("{v:.2}")
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+/// `values` squeezed or stretched to `cells` bars, each scaled between the
+/// smallest and largest value of the row.
+fn trend_bars(values: &[f64], cells: usize) -> String {
+    if values.is_empty() || cells == 0 {
+        return String::new();
+    }
+    let n = values.len().min(cells);
+    let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = (hi - lo).max(f64::MIN_POSITIVE);
+    // A short ring draws one bar per sample, right-aligned: the time axis is
+    // never stretched over samples that do not exist.
+    let mut out = " ".repeat(cells - n);
+    for i in 0..n {
+        let a = i * values.len() / n;
+        let b = ((i + 1) * values.len() / n).max(a + 1);
+        let v = values[a..b]
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let level = (((v - lo) / span) * 7.0).round().clamp(0.0, 7.0) as usize;
+        out.push(BARS[level]);
+    }
+    out
+}
+
+const M_NAME: usize = 9;
+const M_NUM: usize = 7;
+
+fn metrics_panel(f: &mut Frame, area: Rect, app: &App, rows: &[MetricRow]) {
+    let t = &app.theme;
+    let w = area.width.saturating_sub(4) as usize;
+    let fixed = 2 + M_NAME + M_NUM + 1 + 5 + 6 + 4 * M_NUM + 1;
+    let src = w >= fixed + 12 + 9 + 4;
+    let reads_w = 9;
+    let trend_w = w.saturating_sub(fixed + reads_w + if src { 4 } else { 0 });
+    let dim = Style::default().fg(t.dim);
+    let head = format!(
+        "  {}{} {}{}{}{}{}{} {}{}{}",
+        pad("metric", M_NAME),
+        rpad_num("now", M_NUM),
+        pad("unit", 5),
+        pad("class", 6),
+        rpad_num("min", M_NUM),
+        rpad_num("p50", M_NUM),
+        rpad_num("p95", M_NUM),
+        rpad_num("max", M_NUM),
+        pad("trend", trend_w),
+        rpad_num("samples", reads_w),
+        if src { " src" } else { "" },
+    );
+    let mut lines = vec![Line::from(Span::styled(
+        crate::ui::tabs::truncate(&head, w),
+        dim,
+    ))];
+    for r in rows {
+        let now = r
+            .now
+            .map_or_else(|| "-".to_string(), |v| metric_num(v, r.unit));
+        let class_colour = r.class.map_or(t.dim, |c| t.step_color(c.step()));
+        let mut spans = vec![
+            Span::styled(
+                format!("  {}", pad(r.label, M_NAME)),
+                Style::default().fg(t.fg),
+            ),
+            Span::styled(rpad_num(&now, M_NUM), Style::default().fg(t.value)),
+            Span::styled(format!(" {}", pad(r.unit, 5)), dim),
+            Span::styled(
+                pad(r.class.map_or("", |c| c.word()), 6),
+                Style::default().fg(class_colour),
+            ),
+        ];
+        match (&r.stats, &r.note) {
+            (Some(s), _) => {
+                for v in [s.min, s.p50, s.p95, s.max] {
+                    spans.push(Span::styled(
+                        rpad_num(&metric_num(v, r.unit), M_NUM),
+                        Style::default().fg(t.fg),
+                    ));
+                }
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(
+                    trend_bars(&r.trend, trend_w),
+                    Style::default().fg(t.accent),
+                ));
+                spans.push(Span::styled(
+                    rpad_num(&format!("{}/{}", r.samples, r.capacity), reads_w),
+                    dim,
+                ));
+            }
+            (None, Some(note)) => spans.push(Span::styled(
+                format!(
+                    " {}",
+                    pad(
+                        &crate::ui::tabs::truncate(note, 4 * M_NUM + trend_w + reads_w),
+                        4 * M_NUM + trend_w + reads_w
+                    )
+                ),
+                dim,
+            )),
+            (None, None) => spans.push(Span::styled(
+                format!(" {}", pad("collecting", 4 * M_NUM + trend_w + reads_w)),
+                dim,
+            )),
+        }
+        if src {
+            spans.push(Span::styled(format!("  {}", r.src), dim));
+        }
+        lines.push(Line::from(spans));
+    }
+    // The time the kept reads span, from their own stamps when every read has
+    // one; a ring filled without stamps counts one radio cadence per read.
+    let cadence = app.radio_cadence_ms().max(1);
+    let stamped = app.history_at.len() == app.history_dl.len();
+    let span = match (app.history_at.iter().min(), app.history_at.iter().max()) {
+        (Some(first), Some(last)) if stamped => {
+            last.saturating_sub(*first).saturating_add(cadence) / 1000
+        }
+        _ => (app.history_dl.len() as u64).saturating_mul(cadence) / 1000,
     };
+    // The latency row is the Network tab's window, not the router ring, so
+    // the title names both spans; the source legend goes with its column.
+    let word = crate::ui::usage_view::window_word;
+    let title = format!(
+        "METRICS · router {} · latency {} (Network tab){}",
+        word(span),
+        word(app.net.seconds()),
+        if src {
+            " · src r router, n Network"
+        } else {
+            ""
+        }
+    );
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(text, Style::default().fg(t.fg)))),
+        Paragraph::new(lines).block(crate::ui::usage_view::boxed(title, t)),
         area,
     );
+}
+
+fn rpad_num(s: &str, w: usize) -> String {
+    let n = crate::ui::widgets::width_of(s);
+    if n >= w {
+        s.to_string()
+    } else {
+        format!("{}{s}", " ".repeat(w - n))
+    }
+}
+
+/// A band as the firmware names it, with the `B` prefix added only when the
+/// firmware sent a bare number.
+fn band_word(b: &str) -> String {
+    if b.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("B{b}")
+    } else {
+        b.to_string()
+    }
+}
+
+/// The one line over the panels: the link, the rates, the device count and
+/// the budget, each in the words the panels below use.
+pub(crate) fn head_line(app: &App, width: usize, all: &[HostRow]) -> Line<'static> {
+    let t = &app.theme;
+    let Some(s) = app.snap.as_ref() else {
+        return Line::from("");
+    };
+    let dim = Style::default().fg(t.dim);
+    let val = Style::default().fg(t.value);
+    let live = s.connection.status.to_lowercase().contains("connected")
+        && !s.connection.status.to_lowercase().contains("dis");
+    let mut pieces: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut link = vec![Span::styled(
+        " ● ",
+        Style::default().fg(if live { t.ok } else { t.warn }),
+    )];
+    link.push(Span::styled(s.connection.status.to_lowercase(), val));
+    link.push(Span::styled(format!(" {}", s.connection.net_type), val));
+    if let Some(b) = &s.signal.band {
+        link.push(Span::styled(format!(" {}", band_word(b)), val));
+    }
+    if let Some(p) = s.signal.pci {
+        link.push(Span::styled(format!(" PCI {p}"), val));
+    }
+    // ENDC is the firmware's flag that an NR leg may be added; it is no NR
+    // reading, so the line names an NR band only when the snapshot has one.
+    match s.signal.nr.as_ref().and_then(|n| n.band.clone()) {
+        Some(b) => link.push(Span::styled(format!(" + NR {b}"), val)),
+        None if s.connection.endc => link.push(Span::styled(" · ENDC on, no NR reading", dim)),
+        None => {}
+    }
+    pieces.push(link);
+    pieces.push(vec![
+        Span::styled(format!("  ↓{}", bps(s.traffic.dl_rate_bytes as f64)), val),
+        Span::styled(format!(" ↑{}", bps(s.traffic.ul_rate_bytes as f64)), val),
+    ]);
+    let tally = crate::ui::hosts_view::Tally::of(s, all);
+    pieces.push(vec![
+        Span::styled("  devices ", dim),
+        Span::styled(all.len().to_string(), val),
+        Span::styled(
+            format!(" ({} + {})", tally.wifi_word(), tally.lan_word()),
+            dim,
+        ),
+    ]);
+    if let Some(frac) = crate::ui::usage_view::budget_fraction(app, s) {
+        pieces.push(vec![
+            Span::styled("  budget ", dim),
+            Span::styled(format!("{:.0}%", crate::usage::floor_percent(frac, 0)), val),
+        ]);
+    }
+    if let Some(up) = s.device.uptime_secs {
+        pieces.push(vec![
+            Span::styled("  router up ", dim),
+            Span::styled(dur(up), val),
+        ]);
+    }
+    if !app.incidents.is_empty() {
+        pieces.push(vec![
+            Span::styled("  incidents ", dim),
+            Span::styled(app.incidents.len().to_string(), Style::default().fg(t.warn)),
+        ]);
+    }
+    let mut out = Vec::new();
+    let mut used = 0;
+    for p in pieces {
+        let w: usize = p.iter().map(|s| s.width()).sum();
+        if used + w > width {
+            break;
+        }
+        used += w;
+        out.extend(p);
+    }
+    Line::from(out)
+}
+
+/// The dashboard's device table: the Clients rows, under the dashboard's
+/// band filter, with the dashboard cursor.
+fn devices_panel(f: &mut Frame, area: Rect, app: &App, all: &[HostRow], rows: &[HostRow]) {
+    let t = &app.theme;
+    let mut title = match app.snap.as_ref() {
+        Some(s) => {
+            let tally = crate::ui::hosts_view::Tally::of(s, all);
+            format!(
+                "DEVICES · {} · {} · {}",
+                all.len(),
+                tally.wifi_word(),
+                tally.lan_word()
+            )
+        }
+        None => format!("DEVICES · {}", all.len()),
+    };
+    if rows.len() != all.len() {
+        title += &format!(" · {} {}", rows.len(), app.dash_filter.name());
+    }
+    let block =
+        crate::ui::usage_view::boxed(title, t).border_type(ratatui::widgets::BorderType::Thick);
+    let w = area.width.saturating_sub(4) as usize;
+    let sel = (!rows.is_empty()).then(|| app.dash_sel.min(rows.len() - 1));
+    let mut lines = crate::ui::hosts_view::table_lines(
+        app,
+        rows,
+        sel,
+        w,
+        area.height.saturating_sub(2) as usize,
+    );
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            if all.is_empty() {
+                "no device in the lists the router sent"
+            } else {
+                "no device on this band · f changes the filter"
+            },
+            Style::default().fg(t.dim),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// What each count on the dashboard counts, and where it comes from.
+fn counter_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let t = &app.theme;
+    let Some(s) = app.snap.as_ref() else {
+        return Vec::new();
+    };
+    let dim = Style::default().fg(t.dim);
+    let mut rows: Vec<(&str, String, String)> = vec![(
+        "session",
+        format!(
+            "{} · ↓{} ↑{}",
+            dur(s.traffic.session_secs),
+            bytes(s.traffic.session_dl_bytes),
+            bytes(s.traffic.session_ul_bytes)
+        ),
+        "router, this dial".into(),
+    )];
+    // A set budget keeps its row while the month counter is unread, in the
+    // Traffic tab's words, so the row does not come and go with the reads.
+    match crate::ui::usage_view::budget_fraction(app, s) {
+        Some(frac) => rows.push((
+            "budget",
+            format!(
+                "{:.0}% of {:.0} GiB",
+                crate::usage::floor_percent(frac, 0),
+                app.budget_gb
+            ),
+            format!(
+                "{} · 3 Traffic",
+                crate::ui::usage_view::budget_source_of(app, s)
+            ),
+        )),
+        None if app.budget_gb > 0.0 => rows.push((
+            "budget",
+            "unknown".into(),
+            "until the month counter reads · 3 Traffic".into(),
+        )),
+        None => {}
+    }
+    rows.push((
+        "watching",
+        dur(app.watching_secs()),
+        "this routwatch run".into(),
+    ));
+    let speed = match (&app.speed, app.history.last()) {
+        (Some(r), _) => (
+            format!("↓{} ↑{}", bitrate(r.download_bps), bitrate(r.upload_bps)),
+            "this run · a test, not the live rate".to_string(),
+        ),
+        (None, Some(e)) => (
+            format!("↓{} ↑{}", bitrate(e.download_bps), bitrate(e.upload_bps)),
+            format!(
+                "test of {} · not live",
+                crate::signal_history::local_stamp(e.started_unix)
+            ),
+        ),
+        (None, None) => (
+            "no test recorded".to_string(),
+            "T on tab 4 (Network) runs one".to_string(),
+        ),
+    };
+    rows.push(("speed", speed.0, speed.1));
+    let value_w = rows
+        .iter()
+        .map(|r| crate::ui::widgets::width_of(&r.1))
+        .max()
+        .unwrap_or(0)
+        .min(width.saturating_sub(10));
+    let source_w = rows
+        .iter()
+        .map(|r| crate::ui::widgets::width_of(&r.2))
+        .max()
+        .unwrap_or(0);
+    // A column too narrow for value and source side by side puts the source on
+    // its own row under the value, so neither is cut.
+    let stacked = value_w + 12 + source_w > width;
+    let mut out = Vec::new();
+    for (label, value, source) in rows {
+        let value = Span::styled(
+            pad(&crate::ui::tabs::truncate(&value, value_w), value_w + 2),
+            Style::default().fg(t.value),
+        );
+        if stacked {
+            out.push(Line::from(vec![Span::styled(pad(label, 10), dim), value]));
+            out.push(Line::from(Span::styled(
+                format!(
+                    "{}{}",
+                    " ".repeat(10),
+                    crate::ui::tabs::truncate(&source, width.saturating_sub(10))
+                ),
+                dim,
+            )));
+        } else {
+            out.push(Line::from(vec![
+                Span::styled(pad(label, 10), dim),
+                value,
+                Span::styled(source, dim),
+            ]));
+        }
+    }
+    out
+}
+
+fn counters_panel(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let lines = counter_lines(app, area.width.saturating_sub(4) as usize);
+    f.render_widget(
+        Paragraph::new(lines).block(crate::ui::usage_view::boxed(
+            "COUNTERS · what each number counts".into(),
+            t,
+        )),
+        area,
+    );
+}
+
+/// Where each dashboard panel landed; `None` when the body had no room.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DashAreas {
+    pub head: Option<Rect>,
+    pub metrics: Option<Rect>,
+    pub devices: Option<Rect>,
+    pub events: Option<Rect>,
+    pub counters: Option<Rect>,
+    pub fresh: Option<Rect>,
+    pub tput: Option<Rect>,
+    pub radio: Option<Rect>,
+    /// 1, 2 or 3.
+    pub columns: u8,
+}
+
+impl DashAreas {
+    /// Whether this layout draws every panel `other` draws, the radio history
+    /// under the map included.
+    fn covers(&self, other: &DashAreas) -> bool {
+        let drawn = |a: &DashAreas| {
+            [
+                a.metrics.is_some(),
+                a.devices.is_some(),
+                a.events.is_some(),
+                a.counters.is_some(),
+                a.fresh.is_some(),
+                a.tput.is_some(),
+                a.radio.is_some(),
+                a.radio
+                    .is_some_and(|r| r.height >= MAP_ROWS + HISTORY_MIN_ROWS),
+            ]
+        };
+        drawn(self).iter().zip(drawn(other)).all(|(s, o)| *s || !o)
+    }
+}
+
+/// Rows each content-bound panel wants.
+#[derive(Clone, Copy)]
+pub(crate) struct DashNeeds<'a> {
+    pub metrics: u16,
+    pub devices: u16,
+    pub events: u16,
+    /// Rows COUNTERS needs at a panel width: a narrow column stacks its
+    /// sources under the values.
+    pub counters: &'a dyn Fn(u16) -> u16,
+    pub fresh: u16,
+}
+
+fn spec(min: u16, pref: u16, max: Option<u16>, grow: u16, prio: u8, optional: bool) -> PanelSpec {
+    PanelSpec {
+        min,
+        pref: pref.max(min),
+        max,
+        grow,
+        prio,
+        optional,
+    }
+}
+
+pub(crate) fn dash_layout(area: Rect, n: DashNeeds) -> DashAreas {
+    if area.height == 0 || area.width == 0 {
+        return DashAreas::default();
+    }
+    let head = Rect { height: 1, ..area };
+    let body = Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
+    let metrics = spec(n.metrics.min(6), n.metrics, Some(n.metrics), 0, 0, false);
+    let devices = spec(4, n.devices.min(8), Some(n.devices), 1, 1, false);
+    let events = spec(3, n.events.min(8), Some(n.events), 1, 2, false);
+    let counters = |w: u16| {
+        // All rows or none: a cut list would hide which count is missing.
+        let need = (n.counters)(w);
+        spec(need, need, Some(need), 0, 3, true)
+    };
+    let fresh = spec(n.fresh, n.fresh, Some(n.fresh), 0, 4, true);
+    let tput = spec(7, 10, None, 3, 3, true);
+    let radio = spec(6, MAP_ROWS, None, 2, 5, true);
+    let rows = |r: Option<Rect>| r.map_or(0, |r| r.height);
+    let three = || {
+        let mut a = DashAreas {
+            head: Some(head),
+            columns: 3,
+            ..DashAreas::default()
+        };
+        let c = adapt::cols(
+            body,
+            &[
+                spec(80, 86, None, 2, 0, false),
+                spec(52, 60, Some(96), 1, 1, false),
+                spec(50, 50, None, 3, 2, true),
+            ],
+            1,
+        );
+        if let Some(r) = c[0] {
+            let v = with_radio(r, [metrics, events, radio], 2);
+            (a.metrics, a.events, a.radio) = (v[0], v[1], v[2]);
+        }
+        if let Some(r) = c[1] {
+            let v = phased(r, [devices, counters(r.width), fresh], &[0], &[1, 2]);
+            (a.devices, a.counters, a.fresh) = (v[0], v[1], v[2]);
+        }
+        a.tput = c[2];
+        a
+    };
+    let two = || {
+        let mut a = DashAreas {
+            head: Some(head),
+            columns: 2,
+            ..DashAreas::default()
+        };
+        let c = adapt::cols(
+            body,
+            &[
+                spec(80, 92, None, 1, 0, false),
+                spec(48, 60, None, 1, 1, false),
+            ],
+            1,
+        );
+        if let Some(r) = c[0] {
+            let v = with_radio(r, [metrics, events, fresh, radio], 3);
+            (a.metrics, a.events, a.fresh, a.radio) = (v[0], v[1], v[2], v[3]);
+        }
+        if let Some(r) = c[1] {
+            let v = phased(r, [devices, counters(r.width), tput], &[0], &[1, 2]);
+            (a.devices, a.counters, a.tput) = (v[0], v[1], v[2]);
+        }
+        a
+    };
+    // One column, the map right above THROUGHPUT so the two time axes line
+    // up. The history under the map comes last, once both lists show
+    // everything.
+    let one = || {
+        let mut a = DashAreas {
+            head: Some(head),
+            columns: 1,
+            ..DashAreas::default()
+        };
+        // The smallest THROUGHPUT that still draws both directions and the
+        // axis, so the chart comes in soon after the map instead of leaving
+        // those rows blank.
+        let tput = PanelSpec {
+            prio: 4,
+            min: 5,
+            pref: 7,
+            ..tput
+        };
+        let mut c = counters(body.width);
+        c.prio = 5;
+        let mut specs = [
+            metrics,
+            devices,
+            spec(
+                3,
+                n.events.min(5 + NEWEST_WRAP_ROWS),
+                Some(n.events),
+                4,
+                2,
+                false,
+            ),
+            spec(6, MAP_ROWS, Some(MAP_ROWS), 0, 3, true),
+            tput,
+            c,
+            PanelSpec { prio: 6, ..fresh },
+        ];
+        let mut v = phased(body, specs, &[1, 2], &[3, 4, 5, 6]);
+        let complete = |v: &[Option<Rect>]| {
+            v.iter().all(Option::is_some) && rows(v[1]) >= n.devices && rows(v[2]) >= n.events
+        };
+        if complete(&v) {
+            specs[3] = PanelSpec { prio: 3, ..radio };
+            let tall = with_radio(body, specs, 3);
+            if complete(&tall) {
+                v = tall;
+            }
+        }
+        (
+            a.metrics, a.devices, a.events, a.radio, a.tput, a.counters, a.fresh,
+        ) = (v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+        a
+    };
+    if body.width >= DASH_THREE_COL_W {
+        let wide = three();
+        if body.height < DASH_THREE_COL_MAX_H {
+            return wide;
+        }
+        // A taller body takes two columns only once they draw everything the
+        // three do and list as many devices and events: a long event list
+        // would otherwise take the rows the radio history needs, and a taller
+        // terminal would show less.
+        let tall = two();
+        let keeps_rows =
+            rows(tall.devices) >= rows(wide.devices) && rows(tall.events) >= rows(wide.events);
+        if tall.covers(&wide) && keeps_rows {
+            tall
+        } else {
+            wide
+        }
+    } else if body.width >= DASH_TWO_COL_W {
+        two()
+    } else {
+        one()
+    }
+}
+
+/// Fits one column so a taller column never shows less. The optional panels
+/// at `order` come in one at a time, in that order, while every list at
+/// `lists` holds its preferred rows: a panel that entered beside a list
+/// still growing would take that list's rows, and one more terminal row
+/// would show fewer devices or events. The lists grow past their preferred
+/// rows, to their own `max` and by their own weight, once every optional
+/// panel is in.
+fn phased<const N: usize>(
+    area: Rect,
+    specs: [PanelSpec; N],
+    lists: &[usize],
+    order: &[usize],
+) -> Vec<Option<Rect>> {
+    let height = |r: Option<Rect>| r.map_or(0, |r| r.height);
+    let mut held = specs;
+    for &i in lists {
+        held[i] = PanelSpec { grow: 0, ..held[i] }.up_to(Some(held[i].pref));
+    }
+    let mut v = adapt::rows(area, &held, 0);
+    loop {
+        let first_out = order.iter().position(|&i| v[i].is_none());
+        let late = first_out.and_then(|p| {
+            order[p + 1..]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| v[i].is_some())
+        });
+        let short = lists.iter().any(|&i| height(v[i]) < held[i].pref);
+        let drop = match late {
+            Some(i) => i,
+            None if short => match order.iter().rev().copied().find(|&i| v[i].is_some()) {
+                Some(i) => i,
+                None => break,
+            },
+            None => break,
+        };
+        // An optional panel larger than any column is dropped by the fit.
+        held[drop].min = u16::MAX;
+        v = adapt::rows(area, &held, 0);
+    }
+    if order.iter().all(|&i| v[i].is_some()) {
+        let mut grown = held;
+        for &i in lists {
+            grown[i] = specs[i];
+        }
+        let grown = adapt::rows(area, &grown, 0);
+        if order.iter().all(|&i| grown[i].is_some()) {
+            v = grown;
+        }
+    }
+    v
+}
+
+/// Places one column holding the radio panel at `radio`. A height between the
+/// map and the map plus its history would only pad the map with blank rows, so
+/// the panel is refitted at the map's own height and the rows go elsewhere.
+fn with_radio<const N: usize>(
+    area: Rect,
+    mut specs: [PanelSpec; N],
+    radio: usize,
+) -> Vec<Option<Rect>> {
+    let v = adapt::rows(area, &specs, 0);
+    match v[radio] {
+        Some(r) if r.height > MAP_ROWS && r.height < MAP_ROWS + HISTORY_MIN_ROWS => {
+            specs[radio] = specs[radio].up_to(Some(MAP_ROWS));
+            adapt::rows(area, &specs, 0)
+        }
+        _ => v,
+    }
+}
+
+/// Rows the newest event may wrap onto: it is the one a reader is looking at,
+/// so it keeps its tail.
+const NEWEST_WRAP_ROWS: u16 = 2;
+
+fn dash_needs(app: &App, devices: usize) -> (u16, u16, u16, u16) {
+    let events =
+        (app.incidents.len().min(2) + app.event_log.len() + 2) as u16 + 2 + NEWEST_WRAP_ROWS;
+    (
+        7 + 3,
+        devices.max(1) as u16 + 3,
+        events.max(4),
+        crate::ui::device_view::freshness_rows(app).len() as u16 + 2,
+    )
+}
+
+/// Rows the signal map draws; a taller radio panel puts the history under it.
+pub(crate) const MAP_ROWS: u16 = 10;
+/// The fewest rows worth giving the radio history under the map.
+pub(crate) const HISTORY_MIN_ROWS: u16 = 6;
+
+/// One rate series resampled onto the cell grid, peak sample per cell.
+fn peak_cells(
+    values: &VecDeque<f64>,
+    stamps: &VecDeque<u64>,
+    clock: Clock,
+    cells: usize,
+) -> Vec<Option<f64>> {
+    let mut out = vec![None; cells];
+    if cells == 0 {
+        return out;
+    }
+    for (age, v) in aged(values, stamps, clock) {
+        let Some(slot) = cell_of(age, cells) else {
+            continue;
+        };
+        out[slot] = Some(match out[slot] {
+            Some(current) => current.max(v),
+            None => v,
+        });
+    }
+    out
+}
+
+/// `rows` lines of solid columns over the cell grid, top line first. A cell
+/// with no sample stays blank; the lowest value keeps the floor glyph.
+fn grid_columns(cells: &[Option<f64>], lo: f64, hi: f64, rows: usize) -> Vec<String> {
+    let top = (hi - lo).max(f64::MIN_POSITIVE);
+    let cols: Vec<Vec<char>> = cells
+        .iter()
+        .map(|c| match c {
+            Some(v) => crate::ui::usage_view::column(v - lo, top, rows),
+            None => vec![' '; rows],
+        })
+        .collect();
+    (0..rows)
+        .map(|r| cols.iter().map(|c| c[r]).collect())
+        .collect()
+}
+
+/// Splits `bands` plot rows between two series, the first taking the larger
+/// share and the second keeping at least one row while there are two.
+fn split_rows(bands: usize) -> (usize, usize) {
+    let first = if bands >= 2 {
+        (bands * 2).div_ceil(3).min(bands - 1)
+    } else {
+        bands
+    };
+    (first, bands - first)
+}
+
+/// One time plot of the dashboard: a gutter, the cells of the map's grid and,
+/// when the map shows one, a statistics field, so a sample sits in the same
+/// column as in the signal map at the same panel width.
+#[allow(clippy::too_many_arguments)]
+fn grid_plot(
+    lines: &mut Vec<Line<'static>>,
+    gutter: [String; 2],
+    stats: &[String],
+    rows: &[String],
+    colour: Color,
+    mode: Mode,
+    dim: Style,
+) {
+    for (r, row) in rows.iter().enumerate() {
+        let label = match r {
+            0 => gutter[0].clone(),
+            _ if r + 1 == rows.len() => gutter[1].clone(),
+            _ => String::new(),
+        };
+        let mut spans = vec![
+            Span::styled(pad(&label, LABEL_W), dim),
+            Span::styled(row.clone(), Style::default().fg(colour)),
+        ];
+        if mode.stats {
+            let field = stats.get(r).map(String::as_str).unwrap_or("");
+            spans.push(Span::styled(
+                format!("  {:<STATS_W$}", crate::ui::tabs::truncate(field, STATS_W)),
+                dim,
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+}
+
+/// THROUGHPUT on the dashboard: download and upload over the signal map's
+/// window and grid, each series to its own peak.
+pub(crate) fn dash_throughput(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let width = area.width.saturating_sub(2) as usize;
+    let mode = Mode {
+        stats: area.width >= 110,
+    };
+    let cells = grid(width, mode.stats);
+    let rows = inner_rows(area);
+    let clock = clock(app);
+    let dl = peak_cells(&app.history_dl, &app.history_at, clock, cells);
+    let ul = peak_cells(&app.history_ul, &app.history_at, clock, cells);
+    let filled = dl.iter().filter(|v| v.is_some()).count();
+    let mut lines: Vec<Line> = Vec::new();
+    if filled == 0 || rows < 3 {
+        lines.push(Line::from(Span::styled(
+            " waiting for the first sample",
+            dim,
+        )));
+    } else {
+        let (dl_rows, ul_rows) = split_rows(rows - 1);
+        for (series, n, arrow, colour) in [
+            (&dl, dl_rows, "↓ down", t.ok),
+            (&ul, ul_rows, "↑ up", t.accent),
+        ] {
+            if n == 0 {
+                continue;
+            }
+            let peak = series.iter().flatten().copied().fold(0.0, f64::max);
+            let now = series.iter().rev().find_map(|v| *v).unwrap_or(0.0);
+            // Zero-based: a rate is a quantity, so its bar starts at nothing.
+            let plot = grid_columns(series, 0.0, peak, n);
+            grid_plot(
+                &mut lines,
+                [format!(" {arrow}"), " 0".into()],
+                &[format!("peak {}", bps(peak)), format!("now  {}", bps(now))],
+                &plot,
+                colour,
+                mode,
+                dim,
+            );
+        }
+        let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
+        lines.push(Line::from(Span::styled(axis_line(cells, record), dim)));
+    }
+    lines.truncate(rows);
+    f.render_widget(
+        Paragraph::new(lines).block(panel(
+            format!("THROUGHPUT · {WINDOW_SECS}s · each band to its own peak"),
+            t,
+        )),
+        area,
+    );
+}
+
+/// SINR and RSRP as solid columns over the signal map's window and grid, each
+/// to its own observed range, worst read per cell: the map's three rows, told
+/// with height.
+fn radio_history(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let width = area.width.saturating_sub(2) as usize;
+    let cells = grid(width, mode.stats);
+    let rows = inner_rows(area);
+    let clock = clock(app);
+    let sinr: Vec<Option<f64>> = worst_cells(&app.history_sinr, &app.history_sinr_at, clock, cells)
+        .into_iter()
+        .map(|v| v.map(f64::from))
+        .collect();
+    let rsrp: Vec<Option<f64>> = worst_cells(&app.history_rsrp, &app.history_rsrp_at, clock, cells)
+        .into_iter()
+        .map(|v| v.map(f64::from))
+        .collect();
+    let filled = sinr.iter().filter(|v| v.is_some()).count();
+    let mut lines: Vec<Line> = Vec::new();
+    if filled == 0 || rows < 3 {
+        lines.push(Line::from(Span::styled(
+            " waiting for the first sample",
+            dim,
+        )));
+    } else {
+        let (sinr_rows, rsrp_rows) = split_rows(rows - 1);
+        for (series, n, name, unit, colour) in [
+            (
+                &sinr,
+                sinr_rows,
+                "SINR",
+                "dB",
+                identity_color(t, ID_SINR, t.title),
+            ),
+            (
+                &rsrp,
+                rsrp_rows,
+                "RSRP",
+                "dBm",
+                identity_color(t, ID_RSRP, t.accent),
+            ),
+        ] {
+            if n == 0 {
+                continue;
+            }
+            let lo = series
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let hi = series
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let plot = grid_columns(series, lo, hi, n);
+            grid_plot(
+                &mut lines,
+                [format!(" {name}"), format!(" {lo:.0}")],
+                &[
+                    format!("{lo:.0}..{hi:.0} {unit}"),
+                    "worst read per cell".into(),
+                ],
+                &plot,
+                colour,
+                mode,
+                dim,
+            );
+        }
+        let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
+        lines.push(Line::from(Span::styled(axis_line(cells, record), dim)));
+    }
+    lines.truncate(rows);
+    f.render_widget(
+        Paragraph::new(lines).block(panel(
+            format!("RADIO · SINR dB · RSRP dBm · {WINDOW_SECS}s · height in each own range"),
+            t,
+        )),
+        area,
+    );
+}
+
+/// The radio panel: the signal map, and the SINR / RSRP history under it once
+/// the panel has rows to spare for one.
+pub(crate) fn radio_panel(f: &mut Frame, area: Rect, app: &App) {
+    let mode = Mode {
+        stats: area.width >= 110,
+    };
+    if area.height < MAP_ROWS + HISTORY_MIN_ROWS {
+        signal_map(f, area, app, mode);
+        return;
+    }
+    let map = Rect {
+        height: MAP_ROWS,
+        ..area
+    };
+    let rest = Rect {
+        y: area.y + MAP_ROWS,
+        height: area.height - MAP_ROWS,
+        ..area
+    };
+    signal_map(f, map, app, mode);
+    radio_history(f, rest, app, mode);
+}
+
+/// The dashboard body: a head line, then METRICS, DEVICES, EVENTS, COUNTERS,
+/// FRESHNESS, THROUGHPUT and the signal map, placed by `adapt` in one, two or
+/// three columns.
+pub fn dashboard(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    if app.snap.is_none() {
+        crate::ui::tabs::collecting(f, area, "DASHBOARD", t);
+        return;
+    }
+    // Every panel below reads the same device rows; they are built once a frame.
+    let all = crate::ui::hosts_view::all_host_rows(app);
+    let rows = crate::ui::hosts_view::dash_rows_of(app, &all);
+    let (metrics, devices, events_need, fresh) = dash_needs(app, rows.len());
+    let counters = |w: u16| counter_lines(app, w.saturating_sub(4) as usize).len() as u16 + 2;
+    let a = dash_layout(
+        area,
+        DashNeeds {
+            metrics,
+            devices,
+            events: events_need,
+            counters: &counters,
+            fresh,
+        },
+    );
+    if let Some(r) = a.head {
+        f.render_widget(Paragraph::new(head_line(app, r.width as usize, &all)), r);
+    }
+    if let Some(r) = a.metrics {
+        metrics_panel(f, r, app, &metric_rows(app));
+    }
+    if let Some(r) = a.devices {
+        devices_panel(f, r, app, &all, &rows);
+    }
+    if let Some(r) = a.events {
+        // `events` spends one row on its count line and one on a spacer.
+        events(f, r, app, r.height.saturating_sub(1) as usize);
+    }
+    if let Some(r) = a.counters {
+        counters_panel(f, r, app);
+    }
+    if let Some(r) = a.fresh {
+        crate::ui::device_view::freshness_panel(f, r, app);
+    }
+    if let Some(r) = a.tput {
+        dash_throughput(f, r, app);
+    }
+    if let Some(r) = a.radio {
+        radio_panel(f, r, app);
+    }
 }
 
 #[cfg(test)]
@@ -1275,10 +1802,133 @@ mod tests {
             app.history_rsrp.push_back(-80.0 - i as f64);
         }
         let cells = grid(100, true);
-        let dl = peak_cells(&app.history_dl, cells, sample_secs(&app));
-        let rsrp = worst_cells(&app.history_rsrp, cells, sample_secs(&app));
+        let clock = clock(&app);
+        let dl = peak_cells(&app.history_dl, &app.history_at, clock, cells);
+        let rsrp = worst_cells(&app.history_rsrp, &app.history_rsrp_at, clock, cells);
         let a = dl.iter().position(|v| v.is_some()).unwrap();
         let b = rsrp.iter().position(|v| v.is_some()).unwrap();
         assert_eq!(a, b);
+    }
+
+    /// `n` reads `step_ms` apart ending at `end`, every ring stamped, the
+    /// radio rings skipping the reads `skip` names as a ring does when a
+    /// value is out of range.
+    fn stamped(n: u64, step_ms: u64, end: u64, skip: impl Fn(u64) -> bool) -> App {
+        let mut app = test_app();
+        for i in 0..n {
+            let at = end - (n - 1 - i) * step_ms;
+            app.history_dl.push_back(1_000.0 + i as f64);
+            app.history_ul.push_back(100.0);
+            app.history_at.push_back(at);
+            if !skip(i) {
+                app.history_rsrp.push_back(-90.0 - (i % 7) as f64);
+                app.history_rsrp_at.push_back(at);
+                app.history_sinr.push_back(5.0);
+                app.history_sinr_at.push_back(at);
+            }
+        }
+        app
+    }
+
+    fn first_filled<T>(cells: &[Option<T>]) -> usize {
+        cells.iter().position(Option::is_some).unwrap()
+    }
+
+    #[test]
+    fn the_window_is_measured_time_not_a_sample_count() {
+        let cells = 120;
+        // 120 s of reads fill the right half of the 240 s window whatever the
+        // interval: the window is time, and the count of samples follows it.
+        for step in [600, 1000, 2000] {
+            let n = 120_000 / step;
+            let app = stamped(n, step, 10_000_000, |_| false);
+            let c = clock(&app);
+            let dl = peak_cells(&app.history_dl, &app.history_at, c, cells);
+            let rsrp = worst_cells(&app.history_rsrp, &app.history_rsrp_at, c, cells);
+            let first = first_filled(&dl);
+            assert!(
+                (cells / 2 - 1..=cells / 2).contains(&first),
+                "{step} ms: first drawn cell {first} of {cells}"
+            );
+            assert_eq!(first, first_filled(&rsrp), "{step} ms: one clock");
+            assert!(
+                dl[cells - 1].is_some(),
+                "{step} ms: the newest read is at now"
+            );
+        }
+        // 480 reads 600 ms apart are 288 s: the oldest 48 s fall off the left.
+        let app = stamped(480, 600, 10_000_000, |_| false);
+        let c = clock(&app);
+        let kept = aged(&app.history_dl, &app.history_at, c)
+            .filter(|(age, _)| cell_of(*age, cells).is_some())
+            .count();
+        assert_eq!(kept, 400, "240 s / 0.6 s");
+    }
+
+    #[test]
+    fn a_late_read_leaves_a_gap_and_the_plots_keep_one_column_per_read() {
+        let cells = 240;
+        // Reads 1 s apart, then nothing for 60 s, then reads again: the minute
+        // the poll lost is a blank span, not a slide of the older reads.
+        let mut app = test_app();
+        let mut at = 1_000_000u64;
+        for i in 0..120u64 {
+            at += if i == 60 { 61_000 } else { 1_000 };
+            app.history_dl.push_back(1_000.0);
+            app.history_ul.push_back(1_000.0);
+            app.history_at.push_back(at);
+            // The radio ring loses every third read to an out-of-range value.
+            if i % 3 != 0 {
+                app.history_sinr.push_back(3.0);
+                app.history_sinr_at.push_back(at);
+            }
+        }
+        let c = clock(&app);
+        let dl = peak_cells(&app.history_dl, &app.history_at, c, cells);
+        let sinr = worst_cells(&app.history_sinr, &app.history_sinr_at, c, cells);
+        let blank = dl
+            .iter()
+            .rev()
+            .skip_while(|v| v.is_some())
+            .take_while(|v| v.is_none())
+            .count();
+        assert!(
+            (59..=61).contains(&blank),
+            "a 60 s hole, found {blank} cells"
+        );
+        // Every radio read sits in the cell of the rate read taken with it.
+        for (slot, v) in sinr.iter().enumerate() {
+            if v.is_some() {
+                assert!(
+                    dl[slot].is_some(),
+                    "SINR in cell {slot} without its rate read"
+                );
+            }
+        }
+        assert!(
+            sinr.iter().filter(|v| v.is_some()).count() < dl.iter().filter(|v| v.is_some()).count(),
+            "the skipped radio reads stay blank"
+        );
+    }
+
+    #[test]
+    fn an_unstamped_ring_is_spaced_by_the_radio_cadence() {
+        // A ring filled without stamps falls back to the cadence the worker
+        // reads the radio tier at: 600 ms here, not one second per sample.
+        let mut app = App::new(
+            crate::theme::Theme::get("terminal"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            0,
+            600,
+        );
+        for _ in 0..200 {
+            app.history_dl.push_back(1.0);
+        }
+        let c = clock(&app);
+        assert_eq!(c.newest_ms, None);
+        let dl = peak_cells(&app.history_dl, &app.history_at, c, 240);
+        // 200 x 0.6 s = 120 s: the right half.
+        assert_eq!(first_filled(&dl), 120);
     }
 }

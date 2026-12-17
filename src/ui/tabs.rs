@@ -8,9 +8,7 @@ use crate::app::{App, View};
 use crate::model::Snapshot;
 use crate::theme::Theme;
 use crate::ui::active_text_colour;
-use crate::ui::widgets::{
-    bar, bitrate, bps, bytes, dur, kv, opt_f, opt_s, pad, title_style, width_of,
-};
+use crate::ui::widgets::{bitrate, bps, bytes, dur, kv, opt_f, opt_s, pad, title_style, width_of};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -18,19 +16,23 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// `s` cut to `n` cells with `…` as the last one; empty when `n` is 0, so
+/// the result never takes more cells than it was given.
 pub(crate) fn truncate(s: &str, n: usize) -> String {
-    if UnicodeWidthStr::width(s) <= n {
+    if width_of(s) <= n {
         return s.to_string();
+    }
+    if n == 0 {
+        return String::new();
     }
     let mut out = String::new();
     let mut w = 0usize;
-    let room = n.saturating_sub(1);
-    for ch in s.chars() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+    let room = n - 1;
+    for (g, cw) in crate::ui::widgets::graphemes(s) {
         if w + cw > room {
             break;
         }
-        out.push(ch);
+        out.push_str(&g);
         w += cw;
     }
     out + "…"
@@ -287,11 +289,11 @@ pub fn body(f: &mut Frame, area: Rect, app: &App) {
         View::Full => match app.tab {
             crate::app::Tab::Dashboard => dashboard(f, area, app),
             crate::app::Tab::Bands => bands_tab(f, area, app),
-            crate::app::Tab::Traffic => traffic_tab(f, area, app),
+            crate::app::Tab::Traffic => super::usage_view::traffic(f, area, app),
             crate::app::Tab::Network => super::network::draw(f, area, app),
-            crate::app::Tab::Clients => clients_tab(f, area, app),
-            crate::app::Tab::Sms => sms_tab(f, area, app),
-            crate::app::Tab::Device => device_tab(f, area, app),
+            crate::app::Tab::Clients => super::hosts_view::clients(f, area, app),
+            crate::app::Tab::Sms => super::inbox_view::sms(f, area, app),
+            crate::app::Tab::Device => super::device_view::device(f, area, app),
             crate::app::Tab::Dns => dns_tab(f, area, app),
             crate::app::Tab::Signal => signal_body(f, area, app),
             crate::app::Tab::Align => align_body(f, area, app),
@@ -2350,7 +2352,7 @@ fn connection_lines(app: &App) -> Vec<Line<'static>> {
         ),
         kv(
             "lan",
-            format!("{} · {} clients", s.router, s.clients.len()),
+            format!("{} · {} clients", router_shown(app, s), s.clients.len()),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -4176,267 +4178,6 @@ pub(crate) fn draw_radio_details(f: &mut Frame, area: Rect, app: &App) {
 /// The smallest area, in columns and rows, the overlay draws its panel in.
 const RADIO_DETAILS_MIN: (u16, u16) = (30, 6);
 
-// ----------------------------------------------------------------- traffic
-
-pub fn traffic_tab(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    // The table gets a panel of its own; below 24 rows the stats panel keeps
-    // every fact and names the missing table instead of clipping a row.
-    let tall = area.height >= 24;
-    // The short stats box is exactly full: its last line is the reset row.
-    // The rate and the coverage need two more rows, so a screen with the room
-    // for them gets the taller box and a shorter one keeps its reset.
-    let room = area.height >= 26;
-    let (top, usage_area) = if tall {
-        let [a, b] = Layout::vertical([
-            Constraint::Length(if room { 13 } else { 11 }),
-            Constraint::Min(7),
-        ])
-        .areas(area);
-        (a, Some(b))
-    } else {
-        (area, None)
-    };
-    let Some(s) = &app.snap else {
-        collecting(f, top, "TRAFFIC", t);
-        return;
-    };
-    let tr = &s.traffic;
-    let used = crate::usage::used(tr, s.quota.as_ref(), &app.usage);
-    let used_gb = used as f64 / 1024.0 / 1024.0 / 1024.0;
-    let frac = if app.budget_gb > 0.0 {
-        used_gb / app.budget_gb
-    } else {
-        0.0
-    };
-    let colour = if frac > 0.8 {
-        t.danger
-    } else if frac > 0.5 {
-        t.warn
-    } else {
-        t.ok
-    };
-    // Which number the bar is measuring, in the panel, not in a README.
-    let source = if s.quota.is_some() {
-        "router month counter"
-    } else {
-        "local ledger since the baseline"
-    };
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled("down ", Style::default().fg(t.dim)),
-            Span::styled(
-                bps(tr.dl_rate_bytes as f64),
-                Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("      "),
-            Span::styled("up ", Style::default().fg(t.dim)),
-            Span::styled(
-                bps(tr.ul_rate_bytes as f64),
-                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(""),
-        kv(
-            "session",
-            format!(
-                "{} ↓ / {} ↑ · {}",
-                bytes(tr.session_dl_bytes),
-                bytes(tr.session_ul_bytes),
-                dur(tr.session_secs)
-            ),
-            Style::default().fg(t.value),
-            t.dim,
-        ),
-        kv(
-            "total",
-            format!(
-                "{} ↓ / {} ↑ · {}",
-                bytes(tr.total_dl_bytes),
-                bytes(tr.total_ul_bytes),
-                dur(tr.total_secs)
-            ),
-            Style::default().fg(t.value),
-            t.dim,
-        ),
-        Line::from(""),
-        kv(
-            "budget",
-            format!("{used_gb:.1} GB of {:.0} GB · {source}", app.budget_gb),
-            Style::default().fg(colour),
-            t.dim,
-        ),
-        bar(frac, (top.width.saturating_sub(24)) as usize, colour, t.dim),
-    ];
-    if room {
-        // Two facts and no verdict: the pace the ledger measured, and how much
-        // of the window that pace was divided by.
-        let budget_bytes = (app.budget_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-        let p = crate::usage::projection(&app.usage, s.generated_at, used, budget_bytes);
-        let rate = match p.per_day {
-            Some(r) => match p.days_left {
-                Some(d) => format!("rate {} /day · {d} days left", crate::usage::gib(r)),
-                None => format!("rate {} /day", crate::usage::gib(r)),
-            },
-            None => "rate - · too little of the window was watched".to_string(),
-        };
-        lines.push(Line::from(Span::styled(rate, Style::default().fg(t.value))));
-        lines.push(Line::from(Span::styled(
-            format!(
-                "coverage {} · {}",
-                crate::usage::coverage_word(p.coverage),
-                crate::usage::watched_of(p.watched_secs, p.window_secs)
-            ),
-            Style::default().fg(t.dim),
-        )));
-    }
-    // The resolver in one row, with the tab that writes it: the servers, the
-    // presets and the write log belong to tab 8, so this tab names the state
-    // and spends its rows on the usage table.
-    let dns_row = match &s.dns {
-        Some(d) => {
-            let mode = if d.editable == Some(false) {
-                "no LAN DHCP DNS setting on this firmware"
-            } else if d.is_manual() {
-                "manual"
-            } else {
-                "router as resolver"
-            };
-            let servers = match (&d.primary, &d.secondary) {
-                (Some(p), Some(sec)) => format!("{p} / {sec}"),
-                (Some(p), None) | (None, Some(p)) => p.clone(),
-                (None, None) => "-".to_string(),
-            };
-            format!("{mode} · {servers} · tab 8 writes it")
-        }
-        None => "dhcp/settings unavailable · tab 8 writes it".to_string(),
-    };
-    lines.push(kv("dns", dns_row, Style::default().fg(t.fg), t.dim));
-    lines.push(Line::from(Span::styled(
-        // At zero the baseline is set by the first sample; printing a date
-        // there would say 1970.
-        if app.usage.reset_at == 0 {
-            "baseline starts with the first sample · b resets the baseline".to_string()
-        } else {
-            format!(
-                "reset {} · b resets the baseline · auto at cycle start",
-                crate::usage::date_label(app.usage.reset_at)
-            )
-        },
-        Style::default().fg(t.dim),
-    )));
-    if !tall {
-        lines.push(Line::from(Span::styled(
-            "usage table needs 24 rows",
-            Style::default().fg(t.dim),
-        )));
-        // The rows the table cannot have go to the graph, so a short screen
-        // ends on a reading and not on an empty frame.
-        let rows = (top.height as usize).saturating_sub(lines.len() + 2).max(2);
-        lines.extend(crate::ui::chart::spark_auto(
-            &app.history_dl,
-            top.width.saturating_sub(4) as usize,
-            rows,
-            t.ok,
-            app.chart_opts(),
-        ));
-    }
-    f.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(panel("TRAFFIC".into(), t)),
-        top,
-    );
-    if let Some(area) = usage_area {
-        usage_panel(f, area, app, s);
-    }
-
-    /// Today, this week and this month, from the ledger. The month row prefers the
-    /// router's own counter; the ledger only fills the gap when the firmware
-    /// refuses it, and the title says which one is on screen.
-    fn usage_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot) {
-        let t = &app.theme;
-        let inner = area.height.saturating_sub(2);
-        if inner < 5 {
-            return;
-        }
-        let today = crate::usage::local_day(s.generated_at);
-        let tot = crate::usage::totals(&app.usage, today);
-        let q = s.quota.as_ref();
-        let title = if q.is_some() {
-            "USAGE · month row = router counter"
-        } else {
-            "USAGE · local ledger"
-        };
-        let row = |label: &str, dl: u64, ul: u64, style: Style| {
-            let total = dl.saturating_add(ul);
-            Line::from(Span::styled(
-                format!(
-                    "{label:<8}{:>11}{:>11}{:>11}",
-                    bytes(dl),
-                    bytes(ul),
-                    bytes(total)
-                ),
-                style,
-            ))
-        };
-        let (mdl, mul) = match q {
-            Some(q) => (q.month_dl_bytes, q.month_ul_bytes),
-            None => tot.month,
-        };
-        let mut lines = vec![
-            Line::from(Span::styled(
-                format!("{:<8}{:>11}{:>11}{:>11}", "period", "down", "up", "total"),
-                Style::default().fg(t.dim),
-            )),
-            row("today", tot.today.0, tot.today.1, Style::default().fg(t.fg)),
-            row("week", tot.week.0, tot.week.1, Style::default().fg(t.fg)),
-            row(
-                if q.is_some() { "month*" } else { "month" },
-                mdl,
-                mul,
-                Style::default().fg(if q.is_some() { t.accent } else { t.fg }),
-            ),
-        ];
-        if inner >= 6 {
-            let covered = tot
-                .first_day
-                .filter(|f| *f <= today.num)
-                .map(|f| today.num - f + 1)
-                .unwrap_or(0);
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "ledger covers {covered} day(s) · week starts Sunday{}",
-                    if q.is_some() {
-                        " · month* = router cycle"
-                    } else {
-                        ""
-                    }
-                ),
-                Style::default().fg(t.dim),
-            )));
-        }
-        // Whatever rows are left go to the recent days, newest first: the rows
-        // above answer "how much", this list answers "when".
-        let free = (inner as usize).saturating_sub(lines.len());
-        if free > 0 {
-            for b in app.usage.days.iter().rev().take(free) {
-                let (_, m, d) = crate::usage::civil_from_days(b.day);
-                lines.push(row(
-                    &format!("{m:02}-{d:02}"),
-                    b.dl,
-                    b.ul,
-                    Style::default().fg(t.dim),
-                ));
-            }
-        }
-        f.render_widget(
-            Paragraph::new(lines).block(panel(title.to_string(), t)),
-            area,
-        );
-    }
-}
-
 // ----------------------------------------------------------------- network
 
 /// Row budget for the bottom strip. One function so the title, the test and the
@@ -4492,7 +4233,7 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let (boxes_fit, lines_fit) = match &app.snap {
         Some(s) => (
             inner >= PATH_BOXES_W,
-            width_of(&path_lines(s, t, inner)[0].to_string()) <= inner,
+            width_of(&path_lines(s, router_shown(app, s), t, inner)[0].to_string()) <= inner,
         ),
         // No snapshot, no hops to draw: neither width verdict holds.
         None => (false, false),
@@ -4511,7 +4252,7 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     speed_history_panel(f, hist_area, app);
     draw_cell_link(f, top, app, t);
     if let (Some(form), Some(s)) = (form, &app.snap) {
-        path_panel(f, path_area, s, form, t);
+        path_panel(f, path_area, s, router_shown(app, s), form, t);
     }
 }
 
@@ -4524,7 +4265,7 @@ fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
 }
 
 /// Known MACs identify hosts across both documents; unidentified rows remain distinct.
-fn host_total(s: &Snapshot) -> usize {
+pub(crate) fn host_total(s: &Snapshot) -> usize {
     let mut known = std::collections::HashSet::new();
     let mut unidentified = 0;
     for mac in s
@@ -4542,11 +4283,22 @@ fn host_total(s: &Snapshot) -> usize {
     known.len() + unidentified
 }
 
-/// The LINK `lan` value: the router address and who is behind it. `room` is
-/// the value column; the first form that fits is drawn, and the address alone
-/// when none does, so a count is never cut mid-word.
-fn lan_summary(s: &Snapshot, room: usize) -> String {
-    let r = &s.router;
+/// The router address as a frame prints it: `(hidden)` under a redacted
+/// preview, the address itself otherwise.
+pub(super) fn router_shown<'a>(app: &App, s: &'a Snapshot) -> &'a str {
+    if app.hide_router {
+        "(hidden)"
+    } else {
+        &s.router
+    }
+}
+
+/// The LINK `lan` value: the router address (`router`, as
+/// [`router_shown`] gives it) and who is behind it. `room` is the value
+/// column; the first form that fits is drawn, and the address alone when none
+/// does, so a count is never cut mid-word.
+fn lan_summary(s: &Snapshot, router: &str, room: usize) -> String {
+    let r = router;
     let forms = match host_counts(s) {
         (Some(_), Some(w)) => vec![
             format!("{r} · {} hosts · {w} wired", host_total(s)),
@@ -4559,7 +4311,7 @@ fn lan_summary(s: &Snapshot, room: usize) -> String {
     forms
         .into_iter()
         .find(|f| width_of(f) <= room)
-        .unwrap_or_else(|| r.clone())
+        .unwrap_or_else(|| r.to_string())
 }
 
 /// How the PATH panel draws, picked by the rows `path_budget` grants and by
@@ -4650,7 +4402,7 @@ pub(crate) fn path_budget(
 
 /// The five hops as (top label, second label); the cell hop is index
 /// `PATH_CELL`. An unknown part is dropped, never printed as a dash.
-pub(super) fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
+pub(super) fn path_hops(s: &Snapshot, router: &str, t: &Theme) -> [(String, String); 5] {
     let lan = match host_counts(s) {
         (Some(_), Some(w)) => (format!("{} hosts", host_total(s)), format!("{w} wired")),
         (Some(n), None) => (format!("{n} wi-fi"), String::new()),
@@ -4681,7 +4433,7 @@ pub(super) fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
     };
     [
         lan,
-        ("CPE".to_string(), s.router.clone()),
+        ("CPE".to_string(), router.to_string()),
         (cell, rsrp),
         (operator, s.plmn.numeric.clone()),
         (
@@ -4715,8 +4467,8 @@ fn path_cell_style(s: &Snapshot, t: &Theme) -> Style {
 
 /// The two rows of the Lines form; the first is also the width probe that
 /// decides whether Lines fits.
-fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
-    let hops = path_hops(s, t);
+fn path_lines(s: &Snapshot, router: &str, t: &Theme, room: usize) -> [Line<'static>; 2] {
+    let hops = path_hops(s, router, t);
     let plain = Style::default().fg(t.fg);
     let arrow = Style::default().fg(t.dim);
     let mut chain: Vec<Span> = Vec::new();
@@ -4756,8 +4508,8 @@ fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
 }
 
 /// The one-row chain: the shortest label of every hop, cut to `room`.
-fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
-    let hops = path_hops(s, t);
+fn path_line(s: &Snapshot, router: &str, t: &Theme, room: usize) -> Line<'static> {
+    let hops = path_hops(s, router, t);
     let lan = match host_counts(s) {
         (Some(_), Some(w)) => format!("{} · {w} wired", host_total(s)),
         _ => hops[0].0.clone(),
@@ -4800,17 +4552,17 @@ fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
 
 /// Clients, CPE, cell, operator, internet: the router-side chain, drawn from
 /// the snapshot the other panels already read. No hop is measured here.
-fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, form: PathForm, t: &Theme) {
+fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, router: &str, form: PathForm, t: &Theme) {
     let room = area.width.saturating_sub(2) as usize;
     let lines: Vec<Line> = match form {
-        PathForm::Line => vec![path_line(s, t, room)],
-        PathForm::Lines => path_lines(s, t, room).into(),
+        PathForm::Line => vec![path_line(s, router, t, room)],
+        PathForm::Lines => path_lines(s, router, t, room).into(),
         PathForm::Boxes => {
             let plain = Style::default().fg(t.fg);
             let edge = Style::default().fg(t.dim);
             let bar = "─".repeat(PATH_BOX_INNER);
             let mut rows: [Vec<Span>; 4] = Default::default();
-            for (i, (top, second)) in path_hops(s, t).iter().enumerate() {
+            for (i, (top, second)) in path_hops(s, router, t).iter().enumerate() {
                 let label = if i == PATH_CELL {
                     path_cell_style(s, t)
                 } else {
@@ -4929,7 +4681,11 @@ pub(super) fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::the
         kv(
             "lan",
             // The value column: the panel's inner width minus the kv label.
-            lan_summary(s, right.width.saturating_sub(2 + 10) as usize),
+            lan_summary(
+                s,
+                router_shown(app, s),
+                right.width.saturating_sub(2 + 10) as usize,
+            ),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -5219,222 +4975,6 @@ fn speed_history_panel(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-// ----------------------------------------------------------------- clients
-
-pub fn clients_tab(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let Some(snap) = &app.snap else {
-        collecting(f, area, "CLIENTS", t);
-        return;
-    };
-    let wired = wired_panel(snap, t);
-    let wired_need = wired.as_ref().map_or(0, |(_, l)| l.len() as u16 + 2);
-    // Drawn under the Wi-Fi panel, starting at `top` rows into the tab.
-    let draw_wired = |f: &mut Frame, top: u16, rows: u16| {
-        if let Some((title, lines)) = wired {
-            let rows = rows.min(area.height.saturating_sub(top));
-            let rect = Rect {
-                y: area.y + top,
-                height: rows,
-                ..area
-            };
-            f.render_widget(Paragraph::new(lines).block(panel(title, t)), rect);
-        }
-    };
-    // A firmware without `wlan/host-list` is not a network with no devices. Say
-    // which one it is instead of drawing an empty table under a "0" title. The
-    // cable list is a separate read, so it still draws.
-    if snap.unsupported.iter().any(|id| id == "clients") {
-        let wifi_h = 3.min(area.height);
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "not exposed by this firmware",
-                Style::default().fg(t.warn),
-            )))
-            .block(panel("WI-FI · not exposed".into(), t)),
-            Rect {
-                height: wifi_h,
-                ..area
-            },
-        );
-        draw_wired(f, wifi_h, wired_need);
-        return;
-    }
-    let clients = app.sorted_clients();
-    // Once for the frame: asking per row made the pane cost a sort per client.
-    let selected_row = app.selected_client();
-    let mut lines = vec![Line::from(Span::styled(
-        format!(
-            "{} {} {} {} {}",
-            pad("name", 26),
-            pad("ip", 15),
-            pad("mac", 18),
-            pad("band", 6),
-            "connected"
-        ),
-        Style::default().fg(t.dim),
-    ))];
-    for (i, c) in clients.iter().enumerate() {
-        let selected = Some(i) == selected_row;
-        let style = if selected {
-            Style::default()
-                .bg(t.selected)
-                .fg(t.fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(t.fg)
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{} {} {} {} {} {}",
-                if selected { "▶" } else { " " },
-                pad(c.name.as_deref().unwrap_or("(unnamed)"), 26),
-                pad(c.ip.as_deref().unwrap_or("-"), 15),
-                pad(c.mac.as_deref().unwrap_or("-"), 18),
-                pad(c.freq.as_deref().unwrap_or("-"), 6),
-                dur(c.associated_secs)
-            ),
-            style,
-        )));
-    }
-    if clients.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "no associated hosts reported",
-            Style::default().fg(t.dim),
-        )));
-    }
-    // The inspector is this pane, not a second read: the client tier carries
-    // these fields, and a per-client path does not exist on this firmware, so a
-    // panel that polled faster would only cost the router and buy nothing. It is
-    // drawn only when the pane has the rows to show all of it: a clipped pane
-    // would hide the "not reported" line, which is the reason it exists.
-    let mut inspector: Vec<Line> = Vec::new();
-    if let Some(c) = selected_row.and_then(|i| clients.get(i)) {
-        // Built in its own buffer so a short pane can drop it whole.
-        let lines = &mut inspector;
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(
-                "selected {} {}",
-                pad(c.name.as_deref().unwrap_or("(unnamed)"), 24),
-                pad(c.ip.as_deref().unwrap_or("-"), 15)
-            ),
-            Style::default().fg(t.dim),
-        )));
-        for (label, value) in crate::client_detail::rows(c) {
-            lines.push(Line::from(format!("  {} {}", pad(label, 10), value)));
-        }
-        let age = match app.age_for(crate::worker::Tier::Clients) {
-            Some(age) => format!("read {} ago", crate::client_detail::age_word(age)),
-            None => "not read yet".to_string(),
-        };
-        lines.push(Line::from(Span::styled(
-            format!("  {} {}", pad("age", 10), age),
-            Style::default().fg(t.dim),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!(
-                "  not reported by this firmware: {}",
-                crate::client_detail::NOT_REPORTED.join(", ")
-            ),
-            Style::default().fg(t.warn),
-        )));
-    }
-    // The WIRED panel takes what the Wi-Fi rows leave, and at most half the tab
-    // when both do not fit: the Wi-Fi table, its selection and the sort key
-    // keep the larger share.
-    let wifi_base = lines.len() as u16 + 4;
-    let wired_h = if wifi_base + wired_need <= area.height {
-        wired_need
-    } else {
-        wired_need.min((area.height / 2).max(area.height.saturating_sub(wifi_base)))
-    };
-    let wifi_room = area.height - wired_h;
-    // The sort key is always visible; the inspector yields to it on a short pane.
-    let room = wifi_room.saturating_sub(2) as usize;
-    if lines.len() + inspector.len() + 2 <= room {
-        lines.extend(inspector);
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!("sort {}", app.client_sort.name()),
-        Style::default().fg(t.dim),
-    )));
-    // The panel ends on its content; a short pane cuts the table, never the box.
-    let used = (lines.len() as u16).saturating_add(2).min(wifi_room);
-    f.render_widget(
-        Paragraph::new(lines).block(panel(format!("WI-FI · {}", clients.len()), t)),
-        Rect {
-            height: used,
-            ..area
-        },
-    );
-    draw_wired(f, used, wired_h);
-}
-
-/// The WIRED panel's title and rows. `None` when there is nothing to say: the
-/// cable list was never read and the firmware did not refuse it either (an
-/// older recording, a fixture without the key).
-fn wired_panel(snap: &Snapshot, t: &Theme) -> Option<(String, Vec<Line<'static>>)> {
-    let Some(hosts) = &snap.wired_hosts else {
-        if snap.unsupported.iter().any(|id| id == "wired") {
-            return Some((
-                "WIRED · not exposed".into(),
-                vec![Line::from(Span::styled(
-                    "not exposed by this firmware",
-                    Style::default().fg(t.warn),
-                ))],
-            ));
-        }
-        return None;
-    };
-    // The Wi-Fi header's columns up to the MAC, so the two read as one list
-    // split by medium. No row is selectable, so no row carries a marker, and
-    // the rest fits an 80-column terminal.
-    let mut lines = vec![Line::from(Span::styled(
-        format!(
-            "{} {} {} {} {}",
-            pad("name", 26),
-            pad("ip", 15),
-            pad("mac", 18),
-            pad("link", 9),
-            "source"
-        ),
-        Style::default().fg(t.dim),
-    ))];
-    for h in hosts {
-        let link = h
-            .speed_mbps
-            .map(|m| format!("{m} Mb/s"))
-            .unwrap_or_default();
-        // One rule for the firmware's AddressSource: STATIC reads as a word,
-        // DHCP stays an acronym, and anything else is not guessed at.
-        let address = match h.address_source.as_deref() {
-            Some("STATIC") => "static",
-            Some("DHCP") => "DHCP",
-            _ => "",
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{} {} {} {} {}",
-                pad(h.name.as_deref().unwrap_or("(unnamed)"), 26),
-                pad(h.ip.as_deref().unwrap_or("-"), 15),
-                pad(h.mac.as_deref().unwrap_or("-"), 18),
-                pad(&link, 9),
-                address
-            ),
-            Style::default().fg(t.fg),
-        )));
-    }
-    if hosts.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "no wired hosts reported",
-            Style::default().fg(t.dim),
-        )));
-    }
-    Some((format!("WIRED · {}", hosts.len()), lines))
-}
-
 // --------------------------------------------------------------------- sms
 
 /// Word wrap for a message body. Explicit newlines from the device are kept,
@@ -5483,266 +5023,6 @@ fn push_word(out: &mut Vec<String>, line: &mut String, width: usize, word: &str)
     }
 }
 
-/// The inbox list, the detail pane under it, and the counters above both when
-/// the body is tall enough. Selection, the open message and the page all live in
-/// `app.sms`; this function draws state, it never fetches or writes.
-pub fn sms_tab(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let Some(s) = &app.snap else {
-        collecting(f, area, "SMS", t);
-        return;
-    };
-    if area.height < 3 || area.width < 6 {
-        return;
-    }
-
-    // Counters are a nicety: the reader gets the height when the frame is short.
-    let (counters_area, rest) = if area.height >= 20 {
-        let [c, r] = Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).areas(area);
-        (Some(c), r)
-    } else {
-        (None, area)
-    };
-    if let Some(ca) = counters_area {
-        let mut lines = Vec::new();
-        match &s.sms {
-            Some(c) => {
-                lines.push(kv(
-                    "inbox",
-                    format!("{} ({} unread)", c.inbox, c.unread),
-                    Style::default().fg(t.value),
-                    t.dim,
-                ));
-                lines.push(kv(
-                    "outbox",
-                    c.outbox.to_string(),
-                    Style::default().fg(t.value),
-                    t.dim,
-                ));
-                lines.push(kv(
-                    "draft",
-                    c.draft.to_string(),
-                    Style::default().fg(t.value),
-                    t.dim,
-                ));
-                lines.push(kv(
-                    "capacity",
-                    c.max.to_string(),
-                    Style::default().fg(t.value),
-                    t.dim,
-                ));
-            }
-            None => lines.push(Line::from(Span::styled(
-                "counters unavailable",
-                Style::default().fg(t.dim),
-            ))),
-        }
-        f.render_widget(Paragraph::new(lines).block(panel("COUNTERS".into(), t)), ca);
-    }
-
-    let (list_area, detail_area) = if rest.height >= 12 {
-        let list_h = ((rest.height as u32 * 4) / 10).clamp(4, 20) as u16;
-        let [l, d] = Layout::vertical([Constraint::Length(list_h), Constraint::Min(4)]).areas(rest);
-        (l, Some(d))
-    } else {
-        (rest, None)
-    };
-
-    sms_list(f, list_area, app, t);
-    if let Some(da) = detail_area {
-        sms_detail(f, da, app, t);
-    }
-}
-
-fn sms_list(f: &mut Frame, area: Rect, app: &App, t: &crate::theme::Theme) {
-    let mut title = String::from("INBOX");
-    let range = app.sms_range();
-    if !range.is_empty() {
-        title.push_str(&format!(" · {range}"));
-    }
-    if !app.sms.selected.is_empty() {
-        title.push_str(&format!(" · {} selected", app.sms.selected.len()));
-    }
-    let inner_w = area.width.saturating_sub(2) as usize;
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let mut lines: Vec<Line> = Vec::new();
-
-    if let Some(err) = app.extras.as_ref().and_then(|x| x.sms_error.as_ref()) {
-        lines.push(Line::from(Span::styled(
-            format!("blocked: {err}"),
-            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(Span::styled(
-            "the request carries the Ascending field this firmware needs, so the answer above",
-            Style::default().fg(t.fg),
-        )));
-        lines.push(Line::from(Span::styled(
-            "is the device's own: nothing was written and nothing was marked read.",
-            Style::default().fg(t.fg),
-        )));
-    } else if app.extras.is_none() {
-        lines.push(Line::from(Span::styled(
-            if app.extras_requested {
-                "reading inbox…"
-            } else {
-                "press R to read the inbox"
-            },
-            Style::default().fg(t.dim),
-        )));
-    } else if app.sms_rows().is_empty() {
-        lines.push(Line::from(Span::styled(
-            "inbox is empty",
-            Style::default().fg(t.dim),
-        )));
-    } else {
-        // Optional columns go before the text does: an index is always shown,
-        // the date and then the sender are dropped as the pane narrows.
-        // A column keeps one blank cell after it, so a value that fills its
-        // width exactly can never run into the next one.
-        let show_date = inner_w >= 68;
-        let show_from = inner_w >= 44;
-        let fixed = 2 + 6 + if show_from { 18 } else { 0 } + if show_date { 20 } else { 0 };
-        let text_w = inner_w.saturating_sub(fixed).max(4);
-        let mut head = vec![Span::styled("    idx  ", Style::default().fg(t.dim))];
-        if show_from {
-            head.push(Span::styled(pad("from", 18), Style::default().fg(t.dim)));
-        }
-        if show_date {
-            head.push(Span::styled(pad("date", 20), Style::default().fg(t.dim)));
-        }
-        head.push(Span::styled("text", Style::default().fg(t.dim)));
-        lines.push(Line::from(head));
-
-        let rows = app.sms_rows();
-        let offset = if app.sms.cursor >= inner_h.saturating_sub(1) {
-            app.sms.cursor + 2 - inner_h
-        } else {
-            0
-        };
-        let room = inner_h.saturating_sub(1);
-        for (i, m) in rows.iter().enumerate().skip(offset).take(room) {
-            let index = m.index.as_deref().unwrap_or("-");
-            let marked = app.sms.selected.contains(index);
-            let at_cursor = i == app.sms.cursor;
-            let mut spans = vec![
-                Span::styled(
-                    if marked { "* " } else { "  " },
-                    Style::default().fg(if marked { t.accent } else { t.dim }),
-                ),
-                Span::styled(
-                    if m.unread { "● " } else { "  " },
-                    Style::default().fg(if m.unread { t.accent } else { t.dim }),
-                ),
-                Span::styled(
-                    pad(index, 6),
-                    Style::default().fg(if at_cursor { t.accent } else { t.fg }),
-                ),
-            ];
-            if show_from {
-                spans.push(Span::styled(
-                    pad(m.phone.as_deref().unwrap_or("-"), 18),
-                    Style::default().fg(t.fg),
-                ));
-            }
-            if show_date {
-                spans.push(Span::styled(
-                    pad(m.date.as_deref().unwrap_or("-"), 20),
-                    Style::default().fg(t.dim),
-                ));
-            }
-            let flat = m
-                .content
-                .as_deref()
-                .unwrap_or("")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            spans.push(Span::styled(
-                truncate(&flat, text_w),
-                Style::default().fg(t.fg),
-            ));
-            let mut line = Line::from(spans);
-            if at_cursor {
-                line = line.style(Style::default().bg(t.selected));
-            }
-            lines.push(line);
-        }
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
-}
-
-fn sms_detail(f: &mut Frame, area: Rect, app: &App, t: &crate::theme::Theme) {
-    let open = app.sms.open.as_ref().and_then(|want| {
-        app.sms_rows()
-            .iter()
-            .find(|m| m.index.as_deref() == Some(want.as_str()))
-    });
-    let inner_w = area.width.saturating_sub(2) as usize;
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let mut lines: Vec<Line> = Vec::new();
-    let title;
-    match open {
-        None => {
-            title = "MESSAGE".to_string();
-            lines.push(Line::from(Span::styled(
-                "no message open · Enter opens the row under the cursor",
-                Style::default().fg(t.dim),
-            )));
-            lines.push(Line::from(Span::styled(
-                "sending is not enabled in this build",
-                Style::default().fg(t.dim),
-            )));
-        }
-        Some(m) => {
-            let body = m.content.as_deref().unwrap_or("");
-            let wrapped = wrap_words(body, inner_w.max(1));
-            title = format!("MESSAGE · index {}", m.index.as_deref().unwrap_or("-"));
-            let head = vec![
-                Span::styled(
-                    format!("index {} · ", m.index.as_deref().unwrap_or("-")),
-                    Style::default().fg(t.dim),
-                ),
-                Span::styled(
-                    m.phone.as_deref().unwrap_or("-").to_string(),
-                    Style::default().fg(t.accent),
-                ),
-                Span::styled(
-                    format!(" · {}", m.date.as_deref().unwrap_or("-")),
-                    Style::default().fg(t.dim),
-                ),
-                Span::styled(
-                    format!(
-                        " · {} chars · {} lines · {}",
-                        body.chars().count(),
-                        wrapped.len(),
-                        if m.unread { "unread" } else { "read" }
-                    ),
-                    Style::default().fg(t.dim),
-                ),
-            ];
-            lines.push(Line::from(head));
-            lines.push(Line::from(""));
-            // Scroll stays inside the pane: the header never scrolls away, so
-            // the reader always knows which message is on screen.
-            let room = inner_h.saturating_sub(3);
-            let scroll = (app.sms.scroll as usize).min(wrapped.len().saturating_sub(1));
-            for line in wrapped.iter().skip(scroll).take(room) {
-                lines.push(Line::from(Span::styled(
-                    line.clone(),
-                    Style::default().fg(t.fg),
-                )));
-            }
-            if wrapped.len() > scroll + room {
-                lines.push(Line::from(Span::styled(
-                    format!("… {} more lines", wrapped.len() - scroll - room),
-                    Style::default().fg(t.dim),
-                )));
-            }
-        }
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
-}
-
 // --------------------------------------------------------------------- dns
 
 pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
@@ -5755,9 +5035,11 @@ pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
             let mode = if manual {
                 "manual".to_string()
             } else {
+                // A redacted frame names the router hidden everywhere, so the
+                // mode does not repeat its stand-in.
                 match &d.lan_ip {
-                    Some(lan) => format!("router as resolver ({lan})"),
-                    None => "router as resolver".to_string(),
+                    Some(lan) if !app.hide_router => format!("router as resolver ({lan})"),
+                    _ => "router as resolver".to_string(),
                 }
             };
             lines.push(Line::from(vec![
@@ -5857,190 +5139,6 @@ pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
         ..area
     };
     f.render_widget(Paragraph::new(lines).block(panel("DNS".into(), t)), area);
-}
-
-// ------------------------------------------------------------------ device
-
-/// Rows the DEVICE box keeps when the pane is too short to size it to content.
-const DEVICE_INFO_MIN_H: u16 = 12;
-/// Rows reserved for EVENTS under DEVICE: the box shrinks to its entries, but
-/// DEVICE never grows into this reservation.
-const DEVICE_LOG_ROWS: u16 = 9;
-
-pub fn device_tab(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let Some(s) = &app.snap else {
-        f.render_widget(
-            Paragraph::new("waiting…").block(panel("DEVICE".into(), t)),
-            area,
-        );
-        return;
-    };
-    let d = &s.device;
-
-    let mut lines = vec![
-        kv(
-            "model",
-            opt_s(&d.name),
-            Style::default().fg(t.accent),
-            t.dim,
-        ),
-        kv(
-            "software",
-            opt_s(&d.software),
-            Style::default().fg(t.fg),
-            t.dim,
-        ),
-        kv("webui", opt_s(&d.webui), Style::default().fg(t.fg), t.dim),
-        kv(
-            "hardware",
-            opt_s(&d.hardware),
-            Style::default().fg(t.fg),
-            t.dim,
-        ),
-        kv("serial", opt_s(&d.serial), Style::default().fg(t.fg), t.dim),
-        kv("imei", opt_s(&d.imei), Style::default().fg(t.fg), t.dim),
-        kv("wan ip", opt_s(&d.wan_ip), Style::default().fg(t.fg), t.dim),
-        kv(
-            "uptime",
-            d.uptime_secs.map(dur).unwrap_or_else(|| "-".into()),
-            Style::default().fg(t.value),
-            t.dim,
-        ),
-    ];
-    match app.extras.as_ref() {
-        Some(x) => {
-            if let Some(pin) = &x.pin {
-                lines.push(kv(
-                    "sim",
-                    format!(
-                        "state {} · pin opt {} · retries {} / puk {}",
-                        pin.sim_state_label(),
-                        pin.pin_state.clone().unwrap_or_else(|| "-".into()),
-                        pin.pin_retries.clone().unwrap_or_else(|| "-".into()),
-                        pin.puk_retries.clone().unwrap_or_else(|| "-".into())
-                    ),
-                    Style::default().fg(if pin.locked() { t.danger } else { t.fg }),
-                    t.dim,
-                ));
-            }
-            if let Some(md) = x.mobile_data {
-                lines.push(kv(
-                    "mobile",
-                    if md {
-                        "data on".into()
-                    } else {
-                        "data off".into()
-                    },
-                    Style::default().fg(if md { t.ok } else { t.warn }),
-                    t.dim,
-                ));
-            }
-            for (slot, r) in x.wifi_radios.iter().enumerate() {
-                let key = if slot == 0 { "f" } else { "F" };
-                let (word, colour) = match r.enabled {
-                    Some(true) => ("on", t.ok),
-                    Some(false) => ("off", t.warn),
-                    None => ("not reported", t.dim),
-                };
-                let hint = if slot < 2 && app.allow_write {
-                    format!("  ({key} switches)")
-                } else {
-                    String::new()
-                };
-                lines.push(kv(
-                    "wifi",
-                    format!("{} {word}{hint}", r.label()),
-                    Style::default().fg(colour),
-                    t.dim,
-                ));
-            }
-            if x.cell_lock == Some(false) {
-                lines.push(kv(
-                    "cell lock",
-                    "off on this firmware".into(),
-                    Style::default().fg(t.dim),
-                    t.dim,
-                ));
-            }
-        }
-        None => lines.push(Line::from(Span::styled(
-            if app.extras_requested {
-                "reading SIM state…"
-            } else {
-                "press R for SIM / data state"
-            },
-            Style::default().fg(t.dim),
-        ))),
-    }
-    lines.push(Line::from(""));
-    // A pane with room for both floors sizes each box to its content and leaves
-    // the rest unpainted; a smaller one keeps the fixed split.
-    let tall = area.height >= DEVICE_INFO_MIN_H + DEVICE_LOG_ROWS;
-    let [info_area, mut log_area] = if tall {
-        let info_h = (lines.len() as u16 + 2).min(area.height - DEVICE_LOG_ROWS);
-        Layout::vertical([Constraint::Length(info_h), Constraint::Min(0)]).areas(area)
-    } else {
-        Layout::vertical([
-            Constraint::Min(DEVICE_INFO_MIN_H),
-            Constraint::Length(DEVICE_LOG_ROWS),
-        ])
-        .areas(area)
-    };
-    f.render_widget(
-        Paragraph::new(lines).block(panel("DEVICE".into(), t)),
-        info_area,
-    );
-
-    let mut log_lines = Vec::new();
-    if app.event_log.is_empty() {
-        log_lines.push(Line::from(Span::styled(
-            "no events this session",
-            Style::default().fg(t.dim),
-        )));
-    }
-    // The stamp takes eight cells plus the panel's own two, and the rows are
-    // counted as they are drawn: the newest entry may spend up to three on its
-    // tail, every older one keeps a single row, so a long message never pushes
-    // the rest of the session out of the panel.
-    let mut left = log_area.height.saturating_sub(2) as usize;
-    let mut newest = true;
-    for e in app.event_log.iter() {
-        if left == 0 {
-            break;
-        }
-        let colour = match e.level {
-            crate::app::LogLevel::Info => t.fg,
-            crate::app::LogLevel::Warn => t.warn,
-            crate::app::LogLevel::Error => t.danger,
-        };
-        let rows = if newest { left.min(3) } else { 1 };
-        newest = false;
-        for (row, part) in wrap_to_cells(&e.msg, log_area.width.saturating_sub(10) as usize, rows)
-            .into_iter()
-            .enumerate()
-        {
-            log_lines.push(Line::from(vec![
-                Span::styled(
-                    if row == 0 {
-                        format!("{:<8}", format!("+{}s", e.at))
-                    } else {
-                        " ".repeat(8)
-                    },
-                    Style::default().fg(t.dim),
-                ),
-                Span::styled(part, Style::default().fg(colour)),
-            ]));
-            left -= 1;
-        }
-    }
-    if tall {
-        log_area.height = (log_lines.len() as u16 + 2).min(log_area.height);
-    }
-    f.render_widget(
-        Paragraph::new(log_lines).block(panel(format!("EVENTS · {}", app.event_log.len()), t)),
-        log_area,
-    );
 }
 
 // ------------------------------------------------------------------ signal
@@ -8107,97 +7205,6 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------- traffic
-
-    /// The lines the panel prints between the budget row and the reset row.
-    fn burn_lines(screen: &str) -> Vec<&str> {
-        let rows: Vec<&str> = screen.lines().collect();
-        let budget = rows
-            .iter()
-            .position(|l| l.contains("budget"))
-            .unwrap_or_else(|| panic!("no budget row: {screen}"));
-        let reset = rows
-            .iter()
-            .position(|l| l.contains("reset ") || l.contains("baseline starts"))
-            .unwrap_or_else(|| panic!("no reset row: {screen}"));
-        assert!(reset > budget, "the reset row closes the box: {screen}");
-        rows[budget + 1..reset]
-            .iter()
-            .filter(|l| l.contains("rate ") || l.contains("coverage "))
-            .copied()
-            .collect()
-    }
-
-    #[test]
-    fn the_panel_shows_burn_and_coverage() {
-        let mut app = fixture_app();
-        app.tab = Tab::Traffic;
-
-        // A cycle that has not started has no window, and the panel says that
-        // instead of printing "0m watched of 0m" as if it were measured.
-        let cold = crate::ui::render_to_string(&app, 120, 34);
-        let cold_burn = burn_lines(&cold);
-        assert_eq!(cold_burn.len(), 2, "{cold_burn:?}");
-        assert!(cold_burn[0].contains("rate - "), "{:?}", cold_burn[0]);
-        assert!(cold_burn[1].contains("no window yet"), "{:?}", cold_burn[1]);
-
-        let now = app.snap.as_ref().expect("snapshot").generated_at;
-        // Two days of a baseline watched the whole time, 2 GB used: a rate
-        // exists and it was measured over the whole window.
-        app.usage.base_bytes = 0;
-        app.usage.reset_at = now.saturating_sub(2 * 86_400);
-        app.usage.last_at = now;
-        app.usage.last_total = 2_000_000_000;
-
-        let screen = crate::ui::render_to_string(&app, 120, 34);
-        let burn = burn_lines(&screen);
-        assert_eq!(burn.len(), 2, "two lines and no more: {burn:?}");
-        let rate = burn[0];
-        let coverage = burn[1];
-        assert!(rate.contains("/day"), "the pace carries its unit: {rate}");
-        assert!(rate.contains("days left"), "{rate}");
-        assert!(coverage.contains("coverage measured"), "{coverage}");
-        assert!(coverage.contains("2.0d watched of 2.0d"), "{coverage}");
-        // A number is not a verdict: neither line names a judgement.
-        for word in ["good", "bad", "fine", "low", "high", "healthy"] {
-            assert!(
-                !rate.contains(word) && !coverage.contains(word),
-                "{word}: {burn:?}"
-            );
-        }
-
-        // A window that was entirely a gap has no pace to print, and the line
-        // says why instead of inventing one.
-        app.usage.gaps = vec![crate::usage::Gap {
-            from: app.usage.reset_at,
-            to: now,
-        }];
-        let screen = crate::ui::render_to_string(&app, 120, 34);
-        let burn = burn_lines(&screen);
-        assert_eq!(burn.len(), 2, "{burn:?}");
-        assert!(burn[0].contains("rate - "), "{:?}", burn[0]);
-        assert!(
-            !burn[0].contains("/day"),
-            "no pace from no window: {:?}",
-            burn[0]
-        );
-        assert!(burn[1].contains("coverage insufficient"), "{:?}", burn[1]);
-    }
-
-    #[test]
-    fn a_short_panel_keeps_its_reset_row() {
-        let mut app = fixture_app();
-        app.tab = Tab::Traffic;
-        // 24 rows is the tallest screen that still gets the short stats box,
-        // and the reset row is its last line rather than the line it clips.
-        let screen = crate::ui::render_to_string(&app, 120, 24);
-        assert!(
-            screen.contains("reset ") || screen.contains("baseline starts"),
-            "the reset row survived the short screen: {screen}"
-        );
-        assert!(burn_lines(&screen).is_empty(), "no room, no burn lines");
-    }
-
     // ------------------------------------------------------------ signal / CQI
 
     #[test]
@@ -8285,11 +7292,19 @@ mod tests {
         let mut app = fixture_app();
         app.tab = Tab::Clients;
         let screen = crate::ui::render_to_string(&app, 120, 40);
-        assert!(screen.contains("selected"), "the inspector pane is missing");
-        assert!(screen.contains("living-room-tv"));
+        assert!(
+            screen.contains("INSPECT · living-room-tv"),
+            "the inspector pane is missing"
+        );
         assert!(screen.contains("02:00:00:00:00:01"));
-        assert!(screen.contains("not reported by this firmware"));
-        assert!(screen.contains("per-client traffic"));
+        let lacks = screen
+            .lines()
+            .find(|l| l.contains("not sent"))
+            .expect(&screen);
+        assert!(
+            lacks.contains("per-client traffic, signal, uptime"),
+            "{lacks}"
+        );
     }
 
     #[test]
@@ -8482,10 +7497,10 @@ mod tests {
         snap.connection.endc = true;
         let full = "RSRP -95 fair · LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA · ENDC on";
         let snap = app.snap.as_ref().unwrap();
-        let wide = super::path_lines(snap, &app.theme, 200);
+        let wide = super::path_lines(snap, &snap.router, &app.theme, 200);
         assert_eq!(wide[1].to_string(), full);
         for room in [0, 1, 8, 20, 40, 58, 59, 200] {
-            let lines = super::path_lines(snap, &app.theme, room);
+            let lines = super::path_lines(snap, &snap.router, &app.theme, room);
             assert_eq!(lines[0], wide[0]);
             let facts = lines[1].to_string();
             assert!(super::width_of(&facts) <= room, "room {room}: {facts}");
@@ -8495,8 +7510,10 @@ mod tests {
         }
         for width in [60, 61, 70, 80] {
             let room = width as usize - 2;
-            let chain =
-                super::path_lines(app.snap.as_ref().unwrap(), &app.theme, room)[0].to_string();
+            let chain = {
+                let s = app.snap.as_ref().unwrap();
+                super::path_lines(s, &s.router, &app.theme, room)[0].to_string()
+            };
             assert!(super::width_of(&chain) <= room);
             assert_eq!(path_budget(27, true, false, true).4, Some(PathForm::Lines));
             let screen = draw_network(&app, width, 30);
@@ -8571,12 +7588,13 @@ mod tests {
     }
 
     /// Contract pin: wired rows do not alter the Wi-Fi-only output surfaces.
+    /// The dashboard is not one of them: it counts every device, so its count
+    /// follows the same total as the Network tab.
     #[test]
     fn network_hosts_do_not_change_wifi_outputs() {
         let mut app = fixture_app();
         app.tab = Tab::Dashboard;
         let baseline = app.snap.as_ref().unwrap().clone();
-        let dashboard = draw_network(&app, 120, 36);
         let status = crate::headless::status_json(&baseline);
         let waybar =
             serde_json::to_value(crate::headless::status_waybar(Some(&baseline), None)).unwrap();
@@ -8591,7 +7609,9 @@ mod tests {
                 serde_json::to_value(crate::headless::status_waybar(Some(snap), None)).unwrap(),
                 waybar
             );
-            assert_eq!(draw_network(&app, 120, 36), dashboard);
+            let dashboard = draw_network(&app, 120, 36);
+            let devices = format!("devices {} (", super::host_total(snap));
+            assert!(dashboard.contains(&devices), "{devices}\n{dashboard}");
         }
     }
 
@@ -8623,8 +7643,8 @@ mod tests {
             );
             app.tab = Tab::Clients;
             let clients = draw_network(&app, 120, 36);
-            assert!(clients.contains("WI-FI · 3"), "{clients}");
-            assert!(clients.contains("WIRED · 2"), "{clients}");
+            assert!(clients.contains("4 devices · Wi-Fi 3"), "{clients}");
+            assert!(clients.contains("· LAN 1 ·"), "{clients}");
         }
     }
 

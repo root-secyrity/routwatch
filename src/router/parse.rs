@@ -287,6 +287,7 @@ pub fn parse_quota(month: &Node, start: Option<&Node>) -> Quota {
         start_day,
         data_limit_bytes: data_limit,
         last_clear: month.value("MonthLastClearTime").map(str::to_string),
+        read_at: 0,
     }
 }
 
@@ -429,6 +430,27 @@ pub fn parse_wired_hosts(n: &Node) -> Vec<WiredHost> {
             mac: s_of(h, "MacAddress").filter(|s| !s.is_empty()),
             speed_mbps: u32_of(h, "EthernetSpeed").filter(|v| *v > 0),
             address_source: s_of(h, "AddressSource").filter(|s| !s.is_empty()),
+        })
+        .collect()
+}
+
+/// The rows of `lan/HostInfo` whose `Active` is not 1, on every interface:
+/// devices the router knows and that are not connected now.
+pub fn inactive_hosts(n: &Node) -> Vec<KnownHost> {
+    let Some(hosts) = n.find("Hosts") else {
+        return Vec::new();
+    };
+    hosts
+        .children_named("Host")
+        .filter(|h| s_of(h, "Active").as_deref() != Some("1"))
+        .map(|h| KnownHost {
+            name: s_of(h, "HostName")
+                .filter(|s| !s.is_empty())
+                .or_else(|| s_of(h, "ActualName").filter(|s| !s.is_empty())),
+            ip: s_of(h, "IpAddress")
+                .map(|v| v.split(';').next().unwrap_or("").to_string())
+                .filter(|s| !s.is_empty()),
+            mac: s_of(h, "MacAddress").filter(|s| !s.is_empty()),
         })
         .collect()
 }
@@ -934,6 +956,45 @@ mod tests {
         assert_eq!(wired[0].ip.as_deref(), Some("192.168.8.20"));
         assert_eq!(wired[0].speed_mbps, Some(1000));
         assert_eq!(wired[0].address_source.as_deref(), Some("STATIC"));
+    }
+
+    /// The other half of the same document: every row that is not active,
+    /// whatever its interface, and nothing the active lists already carry.
+    #[test]
+    fn inactive_hosts_keep_every_interface() {
+        let doc = parse(
+            "<response><Hosts>\
+             <Host><Active>1</Active><InterfaceType>Ethernet</InterfaceType>\
+             <HostName>nas-box</HostName><IpAddress>192.168.8.20</IpAddress>\
+             <MacAddress>02:00:00:00:00:20</MacAddress></Host>\
+             <Host><Active>0</Active><InterfaceType>Ethernet</InterfaceType>\
+             <HostName>old-pc</HostName><IpAddress>192.168.8.21;fe80::2</IpAddress>\
+             <MacAddress>02:00:00:00:00:21</MacAddress></Host>\
+             <Host><Active>0</Active><InterfaceType>Wireless</InterfaceType>\
+             <HostName></HostName><ActualName>tablet</ActualName>\
+             <IpAddress>192.168.8.23</IpAddress><MacAddress>02:00:00:00:00:23</MacAddress></Host>\
+             <Host><Active>1</Active><InterfaceType>Wireless</InterfaceType>\
+             <HostName>phone</HostName><MacAddress>02:00:00:00:00:22</MacAddress></Host>\
+             </Hosts></response>",
+        )
+        .unwrap();
+        let known = inactive_hosts(&doc);
+        assert_eq!(
+            known,
+            vec![
+                KnownHost {
+                    name: Some("old-pc".into()),
+                    ip: Some("192.168.8.21".into()),
+                    mac: Some("02:00:00:00:00:21".into()),
+                },
+                KnownHost {
+                    name: Some("tablet".into()),
+                    ip: Some("192.168.8.23".into()),
+                    mac: Some("02:00:00:00:00:23".into()),
+                },
+            ]
+        );
+        assert!(inactive_hosts(&parse("<response/>").unwrap()).is_empty());
     }
 
     #[test]

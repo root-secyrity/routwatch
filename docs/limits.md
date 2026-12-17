@@ -146,19 +146,54 @@ why each one is stated instead of hidden.
   routwatch runs, a gap over five minutes or a counter that went backwards is
   marked as a hole rather than spread, and the
   panel prints how many days it covers.
+- **A baseline the program takes mid-cycle does not hide the router month**: the
+  first start, a switch between the lifetime and the month counter and a new
+  router all move the baseline to the counter as it stands, so the figure since
+  the baseline starts at 0 B while the router month counter already holds the
+  cycle. When the source is the month counter and the baseline is not its zero,
+  the verdict is judged on the router month: Traffic, the dashboard, the 80% and
+  95% log rows and `routwatch budget` (text and `--json`, `over` included) give
+  one answer, name the source (`router month, whole cycle` in the TUI, a
+  `router month ... the whole cycle` line in `routwatch budget`), print the
+  percent uncapped and rounded down with the amount over (`119%`,
+  `19.00 GiB over` in the TUI), and keep the figure since the baseline on its own
+  row. The bar stops at 100%; the text does not, and 100% is already over. A
+  baseline set by hand (`b`) is your own window: it is judged on its own figure
+  and no cycle figure replaces it until the next cycle. With the lifetime
+  counters there is no cycle figure to compare, so only the figure since the
+  baseline is shown. `budget --json` gains `cycle_bytes` and `cycle_percent` only
+  in that case, and `cycle_ended` when the last sample's cycle is over.
+- **A failed month read is not a new reading**: the counter is held on screen,
+  with the time it was read, so the ledger's `as_of` and the report do not date
+  the held figure as fresh.
+- **`budget_gb` is binary**: the value is multiplied by 1024³ and always was, so
+  `100` is 100 GiB (107,374,182,400 bytes). The TUI prints `KiB`, `MiB`, `GiB`,
+  `TiB` for the same 1024-based figures it printed as `KB`...`TB` before, and the
+  `routwatch budget` text prints `GiB` with two decimals, the amount and its
+  share both rounded down and the share never capped, so a 100 GiB budget reads
+  the same number twice; the Traffic tab rounds a byte figure to the nearest
+  hundredth, so the two can differ by 0.01 GiB. The `status` text, the
+  JSON keys and the Waybar tooltip keep their `GB` words so scripts reading them
+  see no change. Rates stay decimal bits (`Mbps`).
 - **The budget report is arithmetic over the ledger, and says how much of the
   window was watched**: `routwatch budget` reads `$XDG_DATA_HOME/routwatch/usage.json`
   once, opens no router session and needs no config file; with no config the
-  100 GB default is printed as a default so it cannot pass for a configured
-  limit. The pace divides the bytes this cycle used by the seconds the ledger
-  actually watched, and the window is the cycle clipped by the gaps the ledger
-  marked, so coverage is stated rather than assumed: `measured` at nine tenths of
+  100 GiB default is printed as a default so it cannot pass for a configured
+  limit. The pace divides the bytes used since the baseline by the whole window
+  since it: the counters are the router's, and the router keeps counting while
+  this machine sleeps, so a gap hides watching, not traffic. The window clipped
+  by the gaps the ledger marked is the watched time, so coverage is stated rather
+  than assumed: `measured` at nine tenths of
   the window, `thin` from half, `insufficient` below that and for a zero window.
-  No pace is printed under `insufficient` or under ten watched minutes, because a
-  rate from that little is a guess with a unit. The Traffic panel prints the same
-  two facts, and only on a screen tall enough to keep its reset row.
+  There are two waits, on purpose: `routwatch budget` prints no pace under
+  `insufficient` or under ten watched minutes (it is asked for a number and says
+  how thin it is), and the Traffic tab waits for three watched days before it
+  prints a pace or a run-out date (it is on screen all day, where a first-hour
+  pace would read as a forecast). The Traffic panel prints the same two facts,
+  and only on a screen tall enough to keep its reset row.
 - **A crossing is reported once per cycle**: the observation log gains one
-  `budget` row when the cycle first reaches 80% of `budget_gb` and one at 95%,
+  `budget` row when the budget's figure (the one the verdict above is judged on)
+  first reaches 80% of `budget_gb` and one at 95%,
   with the bytes used, the limit and the coverage in the row. Both flags are
   persisted, so a restart does not repeat a crossing it already reported, and
   every path that moves the baseline (reset, cycle rollover, source change,
@@ -174,8 +209,9 @@ why each one is stated instead of hidden.
   zero baseline. The contract version stays 1 on purpose: the file must keep
   reading in both directions, and a lost baseline is the stated cost of that.
 - **Reports are redacted unless you ask**: `e` writes `0600` Markdown in a `0700`
-  directory, with IMEI, serial, WAN IP, MACs, SSIDs and the DNS resolvers hidden,
-  because these files get pasted in public. `report_identity`, `--report-identity`
+  directory, with every field `snapshot --json --redact` hides hidden (IMEI,
+  serial, WAN IP, MACs, SSIDs, the router's LAN address and the DNS resolvers among
+  them), because these files get pasted in public. `report_identity`, `--report-identity`
   or `i` in the settings overlay writes the full version, and a report never
   overwrites another.
   The month counters are traffic totals, not identities, so they survive
@@ -183,18 +219,17 @@ why each one is stated instead of hidden.
 - **`auto` theme is best-effort**: it reads the running desktop's published colours
   and falls back to `terminal`. The default is still `terminal`, so no machine
   changes appearance unasked.
-- **Instrument band**: the dashboard shows RSRP, SINR, clients and a signal map on
-  rows 3–9. `UPTIME` and `TEMP` appear only when the router reports them, and the
-  band re-flows to four, five or six equal cells instead of leaving a hole. It
-  needs 27 body rows; below that the dashboard blocks keep the space.
+- **Dashboard panels**: METRICS, DEVICES and EVENTS are placed first; SIGNAL MAP,
+  THROUGHPUT, COUNTERS and FRESHNESS join as rows and columns allow. A taller
+  terminal never lists fewer devices, and the map and THROUGHPUT share one
+  time axis wherever both are drawn.
 - **Small terminals**: the frame degrades in a fixed order instead of clipping. The
   tab bar disappears entirely below 12 rows (measured: 100x11 has none), and
   becomes `1/9 Dash · Tab next` below 76 columns; below 60
   columns the status line keeps one fact plus the keys, below 40 only the keys; the
-  dashboard pairs RADIO with LINK / SESSION only from 112 columns, where both
-  panels hold every clause whole, and stacks them below that; it drops from four
-  blocks to signal + speed + history (under 25 rows) and
-  to one signal panel at the 24x6 floor, where `too small` names the size it needs.
+  dashboard is one column under 130 columns, two from 130 and three from 200,
+  and sheds its optional panels first; below 24x6 the frame names the minimum it
+  needs instead of drawing.
   A tab that cannot draw itself says so in the room it has: the notice names the
   tab and the key that leaves it when it has 39 cells to print in, and shortens
   to `too small - press V` below that rather than ending mid word.
@@ -296,8 +331,10 @@ why each one is stated instead of hidden.
 
 - **An incident reads the logs as they are**: a missing log is an empty log, not
   an error, and a recovered fault is a row but never an incident. `report
-  --incident <id>` prints the window and its rows; `--redact` hides every detail
-  line, because an error string can carry a host or an address.
+  --incident <id>` prints the window and its rows; `--redact` (before the
+  subcommand or after `report`) hides every detail line there and in `incidents
+  list --json` and `incidents show`, because an error string can carry a host or
+  an address.
 
 - **The dashboard names an incident the same way the CLI does**: the `EVENTS /
   ERRORS` panel shows the newest incidents as an id, a row count, a confidence
@@ -845,6 +882,54 @@ why each one is stated instead of hidden.
   not captured from a device. That proves the arithmetic, the deadband crossing, the reset
   and the directionless window; the shape of a real sweep, with the firmware's own update
   lag, is still what the field round has to measure.
+
+## Dashboard, Traffic, Clients, SMS and Device layouts
+
+- **A panel is admitted by priority, not kept by memory**: each of these tabs sizes
+  its panels from what they hold and the space the terminal gives, every frame.
+  A taller or wider step never drops a panel the smaller frame drew, with three named
+  trades: under 130 columns the dashboard may give the freshness, counters or
+  throughput panel's place to another of the three when one more fits; on a short
+  terminal the step from 199 to 200 columns gives FRESHNESS's rows to SIGNAL MAP
+  and THROUGHPUT; and Traffic at 105 columns may show the gaps panel instead of
+  the ledger when the rows hold only one of them (gaps outrank the ledger). These
+  are tests (`a_wider_step_keeps_every_panel`, `a_taller_step_keeps_every_panel`,
+  `the_step_onto_three_columns_trades_only_freshness`), and a taller dashboard
+  never lists fewer devices (`a_taller_dashboard_never_lists_fewer_devices`).
+  There is no hysteresis: a resize that crosses a threshold and comes back lands
+  on the same frame.
+- **The dashboard no longer carries the radio details**: band and PCI sit in its
+  head line, the radio panel is the signal map with its SINR/RSRP history, and the
+  rest moved to the tab that owns it: frequency, bandwidth, TM, TAC and NR bars to
+  Bands (2), EARFCN and RSSI to Signal (9), WAN address and uptime to Device (7),
+  the session and total counters and the DNS row to Traffic (3), and the 5G/NR
+  line to the radio details overlay on `d`. The uplink frequency in MHz is
+  not printed anywhere; Bands shows the uplink EARFCN it comes from.
+- **Read times exist only for a live session**: the Device tab's read-time panel
+  and the freshness rows time the reads this run made. A recording keeps snapshots
+  and Network data, not read times, client reads or known hosts, so a replay prints
+  `not recorded` in those places instead of a zero or `not read yet`, claims no
+  live session and lists no write key.
+- **Known hosts are read, never recorded**: the inactive entries of `lan/HostInfo`
+  fill the Clients tab's known list in a live session and are skipped when a
+  snapshot is written, so a recording cannot carry a list of past devices.
+- **A cable client and a Wi-Fi client fill different columns**: the firmware's
+  host list gives a cable row its link speed and its address source (DHCP or
+  static) but no connected time, and gives a Wi-Fi row its band, SSID and
+  connected time but no address source; the missing cell prints `-`, never a
+  guess. Neither list sends per-client traffic or signal, and the inspector says so.
+- **The TUI ignores `--redact`**: the local screen shows what the router sent.
+  `preview`, `replay`, `snapshot --json`, `dump`, `share`, `device`, `sms list`,
+  `sms read`, `incidents` and `report` honour the flag; a redacted preview hides
+  SMS senders and bodies as well, and prints no router address: the status row
+  reads `router (hidden)`, and the Network LINK `lan` row, the Network PATH `CPE`
+  hop and the Dense view's CONNECTION line read `(hidden)`; the DNS tab and the
+  Traffic DNS summary print the LAN address and the resolvers as `(address N)`
+  and read manual or automatic as the plain frame does. `privacy`,
+  `doctor --live` and `dns` print the
+  DNS resolvers even under `--redact`: those three commands exist to show the
+  resolver in use, and the flag's promise names serial, IMEI, MACs, WAN IP and
+  client names, not resolvers.
 
 ## Network measurements
 

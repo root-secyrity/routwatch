@@ -15,7 +15,7 @@ pub const VERSION: u32 = 1;
 /// missing minutes: a closed laptop did not download anything.
 pub const GAP_SECS: u64 = 300;
 const KEEP_DAYS: usize = 200;
-const KEEP_GAPS: usize = 20;
+pub(crate) const KEEP_GAPS: usize = 20;
 
 /// A local calendar day and its weekday. `num` counts days from 1970-01-01,
 /// `wday` is 0 for Sunday, matching `tm_wday`.
@@ -133,11 +133,21 @@ pub struct Usage {
     /// sample compares against after a restart: the baselines alone say where a
     /// cycle started, not how far the counters had already moved.
     pub last_total: u64,
+    /// When `last_total` was read. It moves only with `last_total`: a sample
+    /// that could not read the month counter moves `last_at` alone, and the
+    /// budget report must not stamp the held figure with that newer time.
+    /// 0 on a ledger written before the field existed.
+    pub total_at: u64,
     /// The 80% and 95% thresholds of the current cycle were reported to the
     /// observation log. They live in the file so a restart does not report the
     /// same crossing twice, and they are cleared wherever the baseline restarts.
     pub thr_80: bool,
     pub thr_95: bool,
+    /// The baseline was set by hand (`b` in the TUI, `budget reset`): the user
+    /// asked for a budget that counts from that moment, so the router's whole
+    /// cycle is printed beside it but does not replace it. Every automatic
+    /// baseline clears it. False on a ledger written before the field existed.
+    pub manual: bool,
     pub days: Vec<DayBucket>,
     pub gaps: Vec<Gap>,
 }
@@ -155,8 +165,10 @@ impl Default for Usage {
             last_dl: 0,
             last_ul: 0,
             last_total: 0,
+            total_at: 0,
             thr_80: false,
             thr_95: false,
+            manual: false,
             days: Vec::new(),
             gaps: Vec::new(),
         }
@@ -172,8 +184,113 @@ pub fn source_total(tr: &Traffic, quota: Option<&Quota>) -> u64 {
     }
 }
 
+/// When the budget figure was read: the month counter carries its own read
+/// time, which a failed read leaves where it was, and the lifetime counters
+/// are read with the sample. A pace divides the figure by the window that ends
+/// here, so a held figure is never spread over seconds it did not count.
+pub fn counted_at(quota: Option<&Quota>, now: u64) -> u64 {
+    quota
+        .map(|q| q.read_at)
+        .filter(|at| *at != 0)
+        .map_or(now, |at| at.min(now))
+}
+
 pub fn used(tr: &Traffic, quota: Option<&Quota>, u: &Usage) -> u64 {
     source_total(tr, quota).saturating_sub(u.base_bytes)
+}
+
+/// True when the budget is judged on the router's whole cycle rather than on
+/// the bytes since the baseline: the month counter is the ledger's source, and
+/// the baseline was taken automatically after the cycle had begun (a first
+/// start, a router or source change, a counter the router cleared). The
+/// router counted the whole cycle, including the hours routwatch was not
+/// running, so that is the cycle's figure. False when the counter is not the
+/// source, when the baseline sits at zero (the two figures are one), and after
+/// a manual reset, which asked for a budget counted from that moment.
+fn counts_the_cycle(u: &Usage) -> bool {
+    u.source == 1 && u.base_bytes > 0 && !u.manual
+}
+
+/// The router's month counter as the cycle's figure, when
+/// [`counts_the_cycle`] holds.
+pub fn cycle_beyond_baseline(u: &Usage, quota: Option<&Quota>) -> Option<u64> {
+    let q = quota?;
+    counts_the_cycle(u).then(|| q.month_dl_bytes.saturating_add(q.month_ul_bytes))
+}
+
+/// The figure a budget is judged on and the verdict on it. The Traffic and
+/// Dashboard tabs, `routwatch budget` in text and `--json`, and the 80% and
+/// 95% observation log all build it the same way, so no two surfaces can give
+/// one cycle two verdicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BudgetVerdict {
+    /// The router's whole cycle when [`cycle_beyond_baseline`] gives one, the
+    /// bytes since the baseline otherwise.
+    pub counted: u64,
+    /// The budget in bytes; 0 means none is set.
+    pub budget: u64,
+    /// `counted` is the router's whole cycle.
+    pub whole_cycle: bool,
+}
+
+impl BudgetVerdict {
+    pub fn new(since_baseline: u64, cycle: Option<u64>, budget: u64) -> Self {
+        Self {
+            counted: cycle.unwrap_or(since_baseline),
+            budget,
+            whole_cycle: cycle.is_some(),
+        }
+    }
+
+    /// `counted` over the budget, uncapped; None when no budget is set.
+    pub fn fraction(&self) -> Option<f64> {
+        (self.budget > 0).then(|| self.counted as f64 / self.budget as f64)
+    }
+
+    /// Spent: the whole budget is used, at exactly 100% too. A zero budget is
+    /// "no budget set", not "every byte over".
+    pub fn over(&self) -> bool {
+        self.budget > 0 && self.counted >= self.budget
+    }
+
+    /// Bytes beyond the budget; 0 when none are.
+    pub fn over_by(&self) -> u64 {
+        if self.budget == 0 {
+            0
+        } else {
+            self.counted.saturating_sub(self.budget)
+        }
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.budget.saturating_sub(self.counted)
+    }
+
+    /// Days what remains lasts at `per_day`, rounded up; None with no pace.
+    pub fn days_left(&self, per_day: Option<u64>) -> Option<u32> {
+        per_day
+            .filter(|r| *r > 0)
+            .map(|r| u32::try_from(self.remaining().div_ceil(r)).unwrap_or(u32::MAX))
+    }
+}
+
+/// A fraction as the percent a surface prints with `places` decimals, rounded
+/// down: 99.96% must not read as 100% beside a verdict that is not over.
+pub fn floor_percent(fraction: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    (fraction * 100.0 * scale).floor() / scale
+}
+
+/// The first day of the billing cycle after the one starting on `cycle_start`
+/// (a day number from [`cycle_start_day`], whose day of month is already
+/// clamped to 1..=28).
+fn next_cycle_start(cycle_start: i64) -> i64 {
+    let (y, m, d) = civil_from_days(cycle_start);
+    if m == 12 {
+        days_from_civil(y + 1, 1, d)
+    } else {
+        days_from_civil(y, m + 1, d)
+    }
 }
 
 /// Manual reset. The caller passes the source total it just sampled so this
@@ -183,8 +300,10 @@ pub fn reset(u: &mut Usage, now: u64, total: u64, has_quota: bool) {
     u.reset_at = now;
     u.source = u8::from(has_quota);
     u.last_total = total;
+    u.total_at = now;
     u.thr_80 = false;
     u.thr_95 = false;
+    u.manual = true;
 }
 
 /// Record a hole. The cap keeps the file small, and a hole that falls off it
@@ -216,8 +335,10 @@ pub fn switch_router(u: &mut Usage, now: u64, tr: &Traffic, quota: Option<&Quota
     u.last_dl = tr.total_dl_bytes;
     u.last_ul = tr.total_ul_bytes;
     u.last_total = u.base_bytes;
+    u.total_at = now;
     u.thr_80 = false;
     u.thr_95 = false;
+    u.manual = false;
 }
 
 fn add(days: &mut Vec<DayBucket>, day: i64, dl: u64, ul: u64) {
@@ -304,8 +425,32 @@ pub fn observe_day(
     if restarted {
         u.thr_80 = false;
         u.thr_95 = false;
+        u.manual = false;
     }
 
+    dirty |= credit_day(u, now, day, tr);
+    u.last_total = src;
+    // The month counter carries the time it was read; a counter held over a
+    // failed read keeps that time, so the ledger never dates it as new.
+    u.total_at = counted_at(quota, now);
+    dirty
+}
+
+/// Record one sample whose month counter could not be read on a ledger that
+/// counts against it. The read failed; the firmware did not withdraw the
+/// counter, so the baseline, the source, the cycle, the thresholds and
+/// `last_total` stay as the last sound sample left them. The day bucket still
+/// moves: it is credited from the lifetime counters, which this sample did
+/// read, and keeping `last_at` current means a long outage of the month read
+/// alone is not recorded as unwatched time.
+pub fn observe_held(u: &mut Usage, now: u64, tr: &Traffic) -> bool {
+    credit_day(u, now, local_day(now), tr)
+}
+
+/// Credit the day bucket with the lifetime counters' delta since the last
+/// sample and move the last pair to this one.
+fn credit_day(u: &mut Usage, now: u64, day: LocalDay, tr: &Traffic) -> bool {
+    let mut dirty = false;
     if u.last_at != 0 {
         let dt = now.saturating_sub(u.last_at);
         // A counter that went backwards inside the window is not a delta: the
@@ -328,7 +473,6 @@ pub fn observe_day(
     u.last_at = now;
     u.last_dl = tr.total_dl_bytes;
     u.last_ul = tr.total_ul_bytes;
-    u.last_total = src;
 
     u.days.sort_by_key(|b| b.day);
     while u.days.len() > KEEP_DAYS {
@@ -355,8 +499,9 @@ pub struct Projection {
     /// The part of that window no recorded gap covers.
     pub watched_secs: u64,
     pub coverage: Coverage,
-    /// Bytes per day across the watched part; None when it is too short or too
-    /// little of it was seen to divide by.
+    /// Bytes per day across the whole window: `used` is a counter difference
+    /// the router kept through every gap. None when the watched part is too
+    /// short or too thin to pace the window at all.
     pub per_day: Option<u64>,
     /// Days the remaining budget lasts at that rate; None when nothing is
     /// burning.
@@ -396,7 +541,7 @@ pub fn projection(u: &Usage, now: u64, used: u64, budget: u64) -> Projection {
         Coverage::Poor
     };
     let rate = (coverage != Coverage::Poor && watched_secs >= MIN_RATE_SECS)
-        .then(|| used.saturating_mul(86_400) / watched_secs);
+        .then(|| used.saturating_mul(86_400) / window_secs);
     let days_left = rate.filter(|p| *p > 0).map(|p| {
         let left = budget.saturating_sub(used);
         let days = left.saturating_add(p - 1) / p;
@@ -432,9 +577,20 @@ pub fn coverage_word(c: Coverage) -> &'static str {
     }
 }
 
-/// Bytes in the unit the panel's bar and this report share.
+/// Bytes in units of 1024³, the unit `budget_gb` is multiplied by, labelled
+/// `GiB` and rounded down to two decimals in integers. A 100 GiB budget makes
+/// the amount and its share the same number, so both round the same way: a
+/// rounded amount would read `100.00 GiB` beside a share of `99.99%`.
 pub fn gib(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    let hundredths = u128::from(bytes) * 100 / (1024 * 1024 * 1024);
+    format!("{}.{:02} GiB", hundredths / 100, hundredths % 100)
+}
+
+/// A budget share as the `budget` text prints it: rounded down to two
+/// decimals and never capped, so 99.996% cannot read as spent beside a
+/// verdict that is not over, and an overrun reads at its size.
+pub fn budget_share(percent: f64) -> String {
+    format!("{:.2}%", floor_percent(percent / 100.0, 2))
 }
 
 /// A span of seconds in the shortest unit that keeps a digit.
@@ -470,14 +626,48 @@ pub struct BurnReport {
     pub as_of: String,
     /// True when no config file was readable and the built-in budget was used.
     pub budget_default: bool,
+    /// The router month counter for the whole cycle, present only when the
+    /// baseline was taken mid-cycle and the two figures differ
+    /// (`cycle_beyond_baseline`). Absent keys keep the common shape unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_bytes: Option<u64>,
+    /// `cycle_bytes` against the budget, uncapped: above 100 is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_percent: Option<f64>,
+    /// The last sample belongs to a billing cycle that has ended since: every
+    /// figure above is that cycle's, and the new one has no sample yet.
+    /// Present only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cycle_ended: bool,
+}
+
+/// [`budget_report_at`] as of the ledger's own last sample.
+pub fn budget_report(u: &Usage, budget_gb: u64, budget_default: bool) -> BurnReport {
+    budget_report_at(u, budget_gb, budget_default, u.last_at)
 }
 
 /// What this machine's ledger alone can say about the month: no router is read,
 /// so the bytes are the last sample's and the window is the one it watched.
-pub fn budget_report(u: &Usage, budget_gb: u64, budget_default: bool) -> BurnReport {
+/// `now` only decides whether that sample's cycle has ended since.
+pub fn budget_report_at(u: &Usage, budget_gb: u64, budget_default: bool, now: u64) -> BurnReport {
     let budget_bytes = budget_gb.saturating_mul(1024 * 1024 * 1024);
     let used_bytes = u.last_total.saturating_sub(u.base_bytes);
-    let p = projection(u, u.last_at, used_bytes, budget_bytes);
+    // `last_total` was read at `total_at`; samples that could not read the
+    // month counter moved `last_at` alone.
+    let counted = if u.total_at != 0 {
+        u.total_at
+    } else {
+        u.last_at
+    };
+    let p = projection(u, counted, used_bytes, budget_bytes);
+    let cycle_ended = u.cycle_start != 0
+        && u.last_at != 0
+        && local_day(now.max(u.last_at)).num >= next_cycle_start(u.cycle_start);
+    // The ledger keeps the month counter's last reading as `last_total`; a
+    // finished cycle's total is not this cycle's figure.
+    let cycle_bytes =
+        (counts_the_cycle(u) && u.total_at != 0 && !cycle_ended).then_some(u.last_total);
+    let verdict = BudgetVerdict::new(used_bytes, cycle_bytes, budget_bytes);
     BurnReport {
         used_bytes,
         budget_gb,
@@ -491,14 +681,21 @@ pub fn budget_report(u: &Usage, budget_gb: u64, budget_default: bool) -> BurnRep
         watched_secs: p.watched_secs,
         coverage: coverage_word(p.coverage).to_string(),
         per_day_bytes: p.per_day,
-        days_left: p.days_left,
-        over: p.over,
-        as_of: if u.last_at == 0 {
-            String::new()
-        } else {
-            crate::signal_history::local_stamp(u.last_at)
+        // The pace is measured since the baseline (bytes and seconds of the
+        // same window); what it is divided into is what the verdict left.
+        days_left: verdict.days_left(p.per_day),
+        over: verdict.over(),
+        // The figure is `last_total`'s, so the stamp is the time it was read.
+        as_of: match (u.total_at, u.last_at) {
+            (0, 0) => String::new(),
+            (0, at) | (at, _) => crate::signal_history::local_stamp(at),
         },
         budget_default,
+        cycle_bytes,
+        cycle_percent: cycle_bytes
+            .filter(|_| budget_bytes > 0)
+            .map(|c| c as f64 * 100.0 / budget_bytes as f64),
+        cycle_ended,
     }
 }
 
@@ -506,7 +703,7 @@ pub fn budget_report(u: &Usage, budget_gb: u64, budget_default: bool) -> BurnRep
 /// window cannot carry one.
 pub fn burn_text(r: &BurnReport) -> String {
     let mut out = format!(
-        "Budget · {} GB{}\n",
+        "Budget · {} GiB{}\n",
         r.budget_gb,
         if r.budget_default {
             " (default: no config file)"
@@ -519,19 +716,52 @@ pub fn burn_text(r: &BurnReport) -> String {
         return out;
     }
     out.push_str(&format!("as of {}\n", r.as_of));
+    if r.cycle_ended {
+        out.push_str("that sample's billing cycle has ended; the next run starts the new one\n");
+    }
+    // Over by, on the line that carries the verdict: the cycle line when there
+    // is one, this one otherwise.
+    let used_over =
+        if r.cycle_bytes.is_none() && r.budget_bytes > 0 && r.used_bytes > r.budget_bytes {
+            format!(" · over by {}", gib(r.used_bytes - r.budget_bytes))
+        } else {
+            String::new()
+        };
     out.push_str(&format!(
-        "used {} of {} GB ({:.1}%)\n",
+        "used {} of {} GiB ({}){used_over}\n",
         gib(r.used_bytes),
         r.budget_gb,
-        r.percent
+        budget_share(r.percent)
     ));
+    if let Some(c) = r.cycle_bytes {
+        let pct = r
+            .cycle_percent
+            .map(|p| format!(" ({})", budget_share(p)))
+            .unwrap_or_default();
+        let over = if r.budget_bytes > 0 && c > r.budget_bytes {
+            format!(" · over by {}", gib(c - r.budget_bytes))
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "router month {}{pct}{over} · the whole cycle; the line above counts from a baseline taken mid-cycle\n",
+            gib(c)
+        ));
+    }
     match r.per_day_bytes {
         Some(p) => {
             let left = match r.days_left {
                 Some(d) => format!(" · {d} days left"),
                 None => String::new(),
             };
-            out.push_str(&format!("rate {} /day{left}\n", gib(p)));
+            // Beside a cycle figure the pace's window has to be named: it is
+            // the baseline's, not the cycle's.
+            let window = if r.cycle_bytes.is_some() {
+                " since the baseline"
+            } else {
+                ""
+            };
+            out.push_str(&format!("rate {} /day{window}{left}\n", gib(p)));
         }
         None => out.push_str("rate - · too little of the window was watched\n"),
     }
@@ -1187,8 +1417,8 @@ mod tests {
         assert_eq!(p.window_secs, 3_600);
         assert_eq!(p.watched_secs, 1_800);
         assert_eq!(p.coverage, Coverage::Weak, "half the window was watched");
-        assert_eq!(p.per_day, Some(48_000_000_000), "1 GB over 1800 s");
-        assert_eq!(p.days_left, Some(3), "99 GB left at 48 GB a day");
+        assert_eq!(p.per_day, Some(24_000_000_000), "1 GB over 3600 s");
+        assert_eq!(p.days_left, Some(5), "99 GB left at 24 GB a day");
         assert!(!p.over);
 
         // The same rate with the budget spent is over, and no days are left.
@@ -1212,6 +1442,41 @@ mod tests {
         assert_eq!(p.coverage, Coverage::Poor);
         assert_eq!(p.per_day, None);
         assert_eq!(p.days_left, None);
+    }
+
+    #[test]
+    fn a_projection_paces_the_whole_window_not_the_watched_part() {
+        // `used` is a router counter difference over the whole cycle, and the
+        // router keeps counting while this machine is asleep, so a gap hides
+        // watching, not traffic: the pace is the window's pace.
+        // One day at 1000 B/s with the second half unwatched.
+        let u = Usage {
+            reset_at: 0,
+            gaps: vec![Gap {
+                from: 43_200,
+                to: 86_400,
+            }],
+            ..Default::default()
+        };
+        let p = projection(&u, 86_400, 86_400_000, 10_000_000_000);
+        assert_eq!(p.window_secs, 86_400);
+        assert_eq!(p.watched_secs, 43_200);
+        assert_eq!(p.coverage, Coverage::Weak);
+        assert_eq!(
+            p.per_day,
+            Some(86_400_000),
+            "1000 B/s for a day is 86.4 MB a day, whoever was watching"
+        );
+        assert_eq!(p.days_left, Some(115), "9.91 GB left at 86.4 MB a day");
+
+        // The neighbouring case: the same day fully watched reads the same pace.
+        let whole = Usage {
+            reset_at: 0,
+            ..Default::default()
+        };
+        let q = projection(&whole, 86_400, 86_400_000, 10_000_000_000);
+        assert_eq!(q.coverage, Coverage::Measured);
+        assert_eq!(q.per_day, p.per_day);
     }
 
     #[test]
@@ -1324,5 +1589,515 @@ mod tests {
         observe_day(&mut u, 1_400, day, &tr(10, 0), None, 1);
         assert_eq!(u.base_bytes, 10);
         assert_eq!(u.last_total, 10);
+    }
+
+    /// A sample that could not read the month counter keeps everything the
+    /// counter decides and still credits the day from the lifetime counters.
+    #[test]
+    fn observe_held_keeps_the_baseline_and_credits_the_day() {
+        let q = |dl: u64| Quota {
+            month_dl_bytes: dl,
+            month_ul_bytes: 0,
+            start_day: 1,
+            data_limit_bytes: None,
+            last_clear: None,
+            read_at: 0,
+        };
+        let mut u = Usage::default();
+        observe_day(
+            &mut u,
+            1_000,
+            day(20_700, 4),
+            &tr(5_000, 0),
+            Some(&q(900)),
+            1,
+        );
+        let (base, source, cycle, total) = (u.base_bytes, u.source, u.cycle_start, u.last_total);
+        assert_eq!(source, 1);
+        // Held samples every minute for ten minutes: longer than GAP_SECS in
+        // all, never longer than it between two samples.
+        let mut dl = 5_000;
+        for i in 1..=10 {
+            dl += 100;
+            observe_held(&mut u, 1_000 + 60 * i, &tr(dl, 0));
+        }
+        assert_eq!(
+            (u.base_bytes, u.source, u.cycle_start, u.last_total),
+            (base, source, cycle, total)
+        );
+        assert_eq!(u.total_at, 1_000);
+        assert_eq!(u.last_at, 1_600);
+        assert!(u.gaps.is_empty(), "{:?}", u.gaps);
+        let credited: u64 = u.days.iter().map(|b| b.dl).sum();
+        assert_eq!(credited, 1_000, "ten deltas of 100 bytes");
+        // The next sound sample is a plain delta on the held baseline.
+        observe_day(
+            &mut u,
+            1_660,
+            day(20_700, 4),
+            &tr(6_100, 0),
+            Some(&q(1_400)),
+            1,
+        );
+        assert_eq!(u.base_bytes, base, "no restart after the hold");
+        assert_eq!(u.last_total, 1_400);
+        assert_eq!(u.total_at, 1_660);
+    }
+
+    /// The report's figure is `last_total`'s, so its stamp is the time that
+    /// total was read, not the time of a later held sample.
+    #[test]
+    fn a_held_sample_keeps_the_report_stamp() {
+        let u = Usage {
+            base_bytes: 100,
+            last_total: 600,
+            total_at: 1_700_000_000,
+            last_at: 1_700_003_600,
+            ..Default::default()
+        };
+        let r = budget_report(&u, 100, false);
+        assert_eq!(r.used_bytes, 500);
+        assert_eq!(r.as_of, crate::signal_history::local_stamp(1_700_000_000));
+        // A ledger whose total_at is unset (0) reports last_at as its stamp.
+        let old = Usage {
+            total_at: 0,
+            ..u.clone()
+        };
+        let r = budget_report(&old, 100, false);
+        assert_eq!(r.as_of, crate::signal_history::local_stamp(1_700_003_600));
+    }
+
+    /// The month counter is the figure as of its own read. Samples that could
+    /// not read it move `last_at` alone, so the pace divides the held figure by
+    /// the window that ends at that read: a stretched window would slow the
+    /// pace and lengthen the days left while no new byte was counted.
+    #[test]
+    fn a_held_month_counter_keeps_the_pace_of_its_own_read() {
+        let q = |dl: u64, at: u64| Quota {
+            month_dl_bytes: dl,
+            month_ul_bytes: 0,
+            start_day: 1,
+            data_limit_bytes: None,
+            last_clear: None,
+            read_at: at,
+        };
+        let t0 = 1_000_000;
+        let t1 = t0 + 3_600;
+        let mut u = Usage::default();
+        // An hour of sound samples, one a minute, the last one at one GiB.
+        for i in 0..=60 {
+            let (at, bytes) = (t0 + 60 * i, GIB / 60 * i);
+            observe_day(
+                &mut u,
+                at,
+                day(20_700, 4),
+                &tr(bytes, 0),
+                Some(&q(bytes, at)),
+                1,
+            );
+        }
+        observe_day(
+            &mut u,
+            t1,
+            day(20_700, 4),
+            &tr(GIB, 0),
+            Some(&q(GIB, t1)),
+            1,
+        );
+        assert!(u.gaps.is_empty(), "{:?}", u.gaps);
+        let fresh = budget_report(&u, 100, false);
+        assert_eq!(fresh.per_day_bytes, Some(24 * GIB));
+        assert_eq!(fresh.days_left, Some(5));
+        // Three hours of samples whose month read failed, one a minute.
+        let mut dl = GIB;
+        for i in 1..=180 {
+            dl += 1_000;
+            observe_held(&mut u, t1 + 60 * i, &tr(dl, 0));
+        }
+        assert_eq!((u.total_at, u.last_at), (t1, t1 + 10_800));
+        let held = budget_report(&u, 100, false);
+        assert_eq!(
+            (held.per_day_bytes, held.days_left, held.window_secs),
+            (fresh.per_day_bytes, fresh.days_left, fresh.window_secs)
+        );
+        assert_eq!(held.coverage, fresh.coverage);
+        // The window still starts at the baseline: a later counter read
+        // paces the cycle from there again.
+        let t2 = t1 + 10_800 + 60;
+        observe_day(
+            &mut u,
+            t2,
+            day(20_700, 4),
+            &tr(dl, 0),
+            Some(&q(2 * GIB, t2)),
+            1,
+        );
+        let next = budget_report(&u, 100, false);
+        assert_eq!(next.window_secs, t2 - t0);
+        assert_eq!(next.per_day_bytes, Some(2 * GIB * 86_400 / (t2 - t0)));
+        // A ledger written before `total_at` existed keeps the sample's time.
+        let old = Usage {
+            total_at: 0,
+            ..u.clone()
+        };
+        assert_eq!(budget_report(&old, 100, false).window_secs, t2 - t0);
+    }
+
+    /// The read time a projection ends at: the month counter's own, never
+    /// later than the sample, and the sample's for the lifetime counters.
+    #[test]
+    fn counted_at_is_the_read_time_of_the_figure() {
+        let q = |at: u64| Quota {
+            read_at: at,
+            ..Default::default()
+        };
+        assert_eq!(counted_at(Some(&q(500)), 900), 500);
+        assert_eq!(counted_at(Some(&q(0)), 900), 900);
+        assert_eq!(counted_at(Some(&q(1_200)), 900), 900);
+        assert_eq!(counted_at(None, 900), 900);
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn month(dl: u64, ul: u64) -> Quota {
+        Quota {
+            month_dl_bytes: dl,
+            month_ul_bytes: ul,
+            start_day: 1,
+            ..Default::default()
+        }
+    }
+
+    /// A first start in the middle of a cycle takes its baseline from the
+    /// router month counter. The bar then counts from zero while the router
+    /// already counted 119 GiB of a 100 GiB budget: the report carries the
+    /// cycle figure beside the baseline one, uncapped, and no day is left.
+    #[test]
+    fn budget_cycle_figure_survives_a_mid_cycle_baseline() {
+        let mut u = Usage::default();
+        let q = month(110 * GIB, 9 * GIB);
+        observe_day(&mut u, 1_000, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        assert_eq!(used(&tr(5, 5), Some(&q), &u), 0, "the baseline is fresh");
+        assert_eq!(cycle_beyond_baseline(&u, Some(&q)), Some(119 * GIB));
+        let q2 = month(110 * GIB + GIB, 9 * GIB);
+        observe_day(
+            &mut u,
+            1_000 + 86_400 * 3,
+            day(20_703, 0),
+            &tr(5, 5),
+            Some(&q2),
+            1,
+        );
+        let r = budget_report(&u, 100, false);
+        assert_eq!(r.used_bytes, GIB);
+        assert_eq!(r.cycle_bytes, Some(120 * GIB));
+        assert_eq!(r.cycle_percent, Some(120.0));
+        assert_eq!(r.days_left, None, "no pace from a window that was a gap");
+        let text = burn_text(&r);
+        assert!(
+            text.contains("router month 120.00 GiB (120.00%) · over by 20.00 GiB"),
+            "{text}"
+        );
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["cycle_bytes"], 120 * GIB);
+        // The verdict is the cycle's, in the text and in `--json` alike.
+        assert!(r.over, "120 of 100 GiB is over");
+        assert_eq!(json["over"], true);
+        assert!(json.get("cycle_ended").is_none(), "absent while false");
+    }
+
+    /// The `budget` text names the binary unit its figures are computed in,
+    /// keeps two decimals, rounds an amount and its share down alike, and
+    /// prints an overrun uncapped.
+    #[test]
+    fn the_budget_text_names_binary_units() {
+        assert_eq!(gib(2_000_000_000), "1.86 GiB");
+        assert_eq!(gib(119 * GIB), "119.00 GiB");
+        assert_eq!(gib(GIB / 100 * 9_999 + GIB / 200), "99.99 GiB");
+        assert_eq!(gib(u64::MAX), "17179869183.99 GiB");
+        assert_eq!(budget_share(99.996), "99.99%");
+        assert_eq!(budget_share(1.8626), "1.86%");
+        assert_eq!(budget_share(100.0), "100.00%");
+        assert_eq!(budget_share(492.976), "492.97%");
+        let near = BurnReport {
+            used_bytes: GIB / 100 * 9_999 + GIB / 200,
+            percent: 99.995,
+            budget_gb: 100,
+            budget_bytes: 100 * GIB,
+            window_secs: 7_200,
+            watched_secs: 7_200,
+            coverage: "measured".into(),
+            per_day_bytes: None,
+            days_left: None,
+            over: false,
+            as_of: "2026-12-17 20:00".into(),
+            budget_default: false,
+            cycle_bytes: None,
+            cycle_percent: None,
+            cycle_ended: false,
+        };
+        assert!(
+            burn_text(&near).contains("used 99.99 GiB of 100 GiB (99.99%)\n"),
+            "{}",
+            burn_text(&near)
+        );
+        let r = BurnReport {
+            used_bytes: 2_000_000_000,
+            budget_gb: 100,
+            budget_bytes: 100 * GIB,
+            percent: 2_000_000_000.0 * 100.0 / (100 * GIB) as f64,
+            window_secs: 7_200,
+            watched_secs: 7_200,
+            coverage: "measured".into(),
+            per_day_bytes: Some(24 * GIB),
+            days_left: Some(4),
+            over: false,
+            as_of: "2026-12-17 20:00".into(),
+            budget_default: false,
+            cycle_bytes: None,
+            cycle_percent: None,
+            cycle_ended: false,
+        };
+        let text = burn_text(&r);
+        assert!(text.starts_with("Budget · 100 GiB\n"), "{text}");
+        assert!(
+            text.contains("used 1.86 GiB of 100 GiB (1.86%)\n"),
+            "{text}"
+        );
+        assert!(text.contains("rate 24.00 GiB /day · 4 days left"), "{text}");
+        assert!(!text.contains(" GB"), "{text}");
+    }
+
+    /// One verdict for every surface, at each edge the panels colour and the
+    /// log writes: 80%, 95% and a spent budget at exactly 100%.
+    #[test]
+    fn budget_verdict_judges_every_threshold_alike() {
+        let b = 100 * GIB;
+        let at = |pct: u64| BudgetVerdict::new(0, Some(b / 100 * pct), b);
+        assert!(at(79).fraction().unwrap() < 0.80);
+        assert_eq!(at(80).fraction(), Some(0.80));
+        assert!((0.80..0.95).contains(&at(90).fraction().unwrap()));
+        assert_eq!(at(95).fraction(), Some(0.95));
+        assert!(!at(99).over() && at(99).remaining() == GIB);
+        assert!(at(100).over(), "a spent budget is over at 100%");
+        assert_eq!((at(100).over_by(), at(100).remaining()), (0, 0));
+        let v = at(119);
+        assert!(v.over() && v.whole_cycle);
+        assert_eq!((v.over_by(), v.remaining()), (19 * GIB, 0));
+        assert_eq!(v.days_left(Some(GIB)), Some(0), "nothing left to last");
+        assert_eq!(floor_percent(v.fraction().unwrap(), 0), 119.0);
+        // The baseline figure is judged when the router gives no cycle.
+        let since = BudgetVerdict::new(30 * GIB, None, b);
+        assert!(!since.over() && !since.whole_cycle);
+        assert_eq!(since.days_left(Some(7 * GIB)), Some(10));
+        // No budget is no verdict, not an infinite share.
+        let none = BudgetVerdict::new(5, None, 0);
+        assert_eq!(
+            (none.fraction(), none.over(), none.over_by()),
+            (None, false, 0)
+        );
+        // A share just under a whole number never prints as that number.
+        assert_eq!(floor_percent(0.9996, 0), 99.0);
+        assert_eq!(floor_percent(0.9996, 1), 99.9);
+    }
+
+    /// A ledger whose last sample is from a cycle that has ended since says
+    /// so, and gives no cycle figure for a cycle it has not seen.
+    #[test]
+    fn budget_report_names_a_cycle_that_has_ended() {
+        let mut u = Usage::default();
+        let q = month(119 * GIB, 0);
+        observe_day(&mut u, 1_000, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        let live = budget_report_at(&u, 100, false, 1_000);
+        assert!(!live.cycle_ended);
+        assert_eq!(live.cycle_bytes, Some(119 * GIB));
+        let later = (20_700 + 40) * 86_400 + 43_200;
+        let r = budget_report_at(&u, 100, false, later);
+        assert!(r.cycle_ended);
+        assert_eq!(r.cycle_bytes, None, "a finished cycle is not this one");
+        assert!(!r.over, "the baseline figure of the old cycle is 0");
+        assert!(burn_text(&r).contains("billing cycle has ended"));
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["cycle_ended"], true);
+    }
+
+    /// A failed month read keeps the last counter on screen; the ledger dates
+    /// the figure by the read that produced it, not by the held sample.
+    #[test]
+    fn a_held_month_counter_keeps_its_read_time() {
+        let mut u = Usage::default();
+        let mut q = month(10 * GIB, 0);
+        q.read_at = 1_000;
+        observe_day(&mut u, 1_000, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        q.month_dl_bytes = 11 * GIB;
+        q.read_at = 1_600;
+        observe_day(&mut u, 1_600, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        assert_eq!(u.total_at, 1_600);
+        // The next read failed: the snapshot carries the same counter and stamp.
+        observe_day(&mut u, 2_200, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        assert_eq!(u.total_at, 1_600, "no new reading, no new stamp");
+        assert_eq!(u.last_at, 2_200, "the sample itself is still logged");
+        // A counter of unknown read time (a fixture) is dated by its sample.
+        q.read_at = 0;
+        observe_day(&mut u, 2_800, day(20_700, 4), &tr(5, 5), Some(&q), 1);
+        assert_eq!(u.total_at, 2_800);
+    }
+
+    /// The cycle figure appears only where it differs from the baseline one:
+    /// a baseline at a zero month counter, the lifetime counters and an empty
+    /// ledger keep the report's shape exactly as it was.
+    #[test]
+    fn budget_cycle_figure_is_absent_where_the_two_agree() {
+        let mut u = Usage::default();
+        observe_day(
+            &mut u,
+            1_000,
+            day(20_700, 4),
+            &tr(1_000, 0),
+            Some(&month(0, 0)),
+            1,
+        );
+        observe_day(
+            &mut u,
+            1_200,
+            day(20_700, 4),
+            &tr(2_000, 0),
+            Some(&month(1_000, 0)),
+            1,
+        );
+        assert_eq!(cycle_beyond_baseline(&u, Some(&month(1_000, 0))), None);
+        assert_eq!(budget_report(&u, 100, false).cycle_bytes, None);
+
+        let mut life = Usage::default();
+        observe_day(&mut life, 1_000, day(20_700, 4), &tr(9_000, 0), None, 1);
+        assert_eq!(cycle_beyond_baseline(&life, None), None);
+        let json = serde_json::to_value(budget_report(&life, 100, false)).expect("json");
+        assert!(json.get("cycle_bytes").is_none(), "{json}");
+        assert!(json.get("cycle_percent").is_none(), "{json}");
+        assert!(!burn_text(&budget_report(&Usage::default(), 100, false)).contains("router month"));
+    }
+
+    /// Source transitions and resets, each against the figure it must leave.
+    #[test]
+    fn budget_cycle_figure_follows_resets_and_source_changes() {
+        // Local to router: the counter appears mid-cycle.
+        let mut u = Usage::default();
+        observe_day(&mut u, 1_000, day(20_700, 4), &tr(9_000, 0), None, 1);
+        observe_day(
+            &mut u,
+            1_200,
+            day(20_700, 4),
+            &tr(9_100, 0),
+            Some(&month(70 * GIB, 0)),
+            1,
+        );
+        assert_eq!(u.source, 1);
+        assert_eq!(
+            cycle_beyond_baseline(&u, Some(&month(70 * GIB, 0))),
+            Some(70 * GIB)
+        );
+
+        // Router to local: the firmware refuses the counter, no cycle figure.
+        observe_day(&mut u, 1_400, day(20_700, 4), &tr(9_200, 0), None, 1);
+        assert_eq!(u.source, 0);
+        assert_eq!(cycle_beyond_baseline(&u, None), None);
+        assert_eq!(budget_report(&u, 100, false).cycle_bytes, None);
+
+        // A manual reset is the user's own budget window: the verdict counts
+        // from it and no cycle figure replaces it.
+        let mut m = Usage::default();
+        observe_day(
+            &mut m,
+            1_000,
+            day(20_700, 4),
+            &tr(1, 0),
+            Some(&month(0, 0)),
+            1,
+        );
+        reset(&mut m, 2_000, 30 * GIB, true);
+        assert!(m.manual);
+        assert_eq!(cycle_beyond_baseline(&m, Some(&month(30 * GIB, 0))), None);
+
+        // A new router: its own month counter, mid-cycle.
+        switch_router(&mut m, 3_000, &tr(1, 0), Some(&month(5 * GIB, 0)));
+        assert_eq!(
+            cycle_beyond_baseline(&m, Some(&month(5 * GIB, 0))),
+            Some(5 * GIB)
+        );
+
+        // The router cleared its counter: the baseline drops to the first
+        // reading below it, and the cycle figure is what the router reports.
+        observe_day(
+            &mut m,
+            3_200,
+            day(20_700, 4),
+            &tr(2, 0),
+            Some(&month(GIB, 0)),
+            1,
+        );
+        assert_eq!(m.base_bytes, GIB);
+        assert_eq!(cycle_beyond_baseline(&m, Some(&month(GIB, 0))), Some(GIB));
+
+        // A new billing cycle: the first sample in it is the baseline, and the
+        // router month already holds what the cycle spent before that sample.
+        let mut c = Usage::default();
+        observe_day(
+            &mut c,
+            1_000,
+            day(20_700, 4),
+            &tr(1, 0),
+            Some(&month(50 * GIB, 0)),
+            1,
+        );
+        observe_day(
+            &mut c,
+            1_000 + 40 * 86_400,
+            day(20_740, 2),
+            &tr(2, 0),
+            Some(&month(GIB, 0)),
+            1,
+        );
+        assert_eq!(c.base_bytes, GIB, "the new cycle restarted the baseline");
+        assert_eq!(
+            cycle_beyond_baseline(&c, Some(&month(2 * GIB, 0))),
+            Some(2 * GIB)
+        );
+    }
+
+    /// A failed month read holds the cycle figure; the recovery moves it; a
+    /// restart reads it back from the file.
+    #[test]
+    fn budget_cycle_figure_holds_through_a_failed_read_and_a_restart() {
+        let mut u = Usage::default();
+        observe_day(
+            &mut u,
+            1_000,
+            day(20_700, 4),
+            &tr(1_000, 0),
+            Some(&month(80 * GIB, 0)),
+            1,
+        );
+        observe_held(&mut u, 1_100, &tr(2_000, 0));
+        let r = budget_report(&u, 100, false);
+        assert_eq!(
+            r.cycle_bytes,
+            Some(80 * GIB),
+            "a failed read is not a reset"
+        );
+        observe_day(
+            &mut u,
+            1_200,
+            day(20_700, 4),
+            &tr(3_000, 0),
+            Some(&month(81 * GIB, 0)),
+            1,
+        );
+        assert_eq!(budget_report(&u, 100, false).cycle_bytes, Some(81 * GIB));
+        let back: Usage =
+            serde_json::from_str(&serde_json::to_string(&u).expect("save")).expect("load");
+        assert_eq!(
+            budget_report(&back, 100, false),
+            budget_report(&u, 100, false)
+        );
     }
 }

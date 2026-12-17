@@ -158,8 +158,8 @@ pub fn rows() -> Vec<HelpRow> {
         Heading("SETTINGS (overlay)"),
         Key(KeyRow {
             keys: "- / +",
-            short: "budget ±10 GB",
-            full: "traffic budget in 10 GB steps, inside settings",
+            short: "budget ±10 GiB",
+            full: "traffic budget in 10 GiB steps, inside settings",
         }),
         Key(KeyRow {
             keys: "w",
@@ -222,9 +222,9 @@ pub fn rows() -> Vec<HelpRow> {
         }),
         Heading("CLIENTS (Tab 5)"),
         Key(KeyRow {
-            keys: "s / c",
-            short: "sort / copy MAC",
-            full: "sort by name/ip/band/time / copy the MAC",
+            keys: "s c / f Esc",
+            short: "sort, copy, find",
+            full: "sort name/ip/band/time, copy MAC, / search, f filter, Esc clear",
         }),
         Heading("SMS (Tab 6)"),
         Key(KeyRow {

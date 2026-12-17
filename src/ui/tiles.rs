@@ -5,7 +5,7 @@
 //! uptime, `TEMP` needs a firmware that answers `device/temperature`. The band
 //! re-flows to 4, 5 or 6 equal cells instead of leaving a hole.
 
-use crate::app::App;
+use crate::app::{wifi_band, App, WifiBand};
 use crate::theme::Theme;
 use crate::ui::tabs::panel;
 use crate::ui::widgets::dur;
@@ -246,30 +246,14 @@ fn truncate(text: &str, room: usize) -> String {
         .collect()
 }
 
-/// Which radio a client's frequency belongs to: `0` 5 GHz, `1` 2.4 GHz,
-/// `2` unknown.
-///
-/// The firmware writes `"5GHz"` / `"2.4GHz"` on some builds and a bare
-/// `"5180"` / `"2437"` on others, so a numeric value is read as MHz.
+/// Which square a client's radio takes: `0` 5 GHz, `1` 2.4 GHz, `2` any
+/// other band or none sent. The band is read by [`wifi_band`], the one
+/// classification the Clients filters and summaries use too.
 fn band_index(freq: Option<&str>) -> usize {
-    let Some(freq) = freq else { return 2 };
-    let lower = freq.to_ascii_lowercase();
-    if lower.starts_with("5") {
-        return 0;
-    }
-    if lower.starts_with("2.4") {
-        return 1;
-    }
-    let mhz: u32 = lower
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0);
-    match mhz {
-        0 => 2,
-        3000.. => 0,
-        _ => 1,
+    match wifi_band(freq) {
+        WifiBand::Ghz5 => 0,
+        WifiBand::Ghz24 => 1,
+        WifiBand::Other | WifiBand::Unknown => 2,
     }
 }
 
@@ -502,6 +486,22 @@ mod tests {
         let text = frame(&app);
         assert!(text.contains("5 ×2 · 2.4 ×1"), "band split missing: {text}");
         assert!(text.contains('■'), "one square per client");
+    }
+
+    /// A 6 GHz radio or a client with no band is never drawn as 5 GHz or
+    /// 2.4 GHz: the tile splits by the same classification as the filters.
+    #[test]
+    fn an_unknown_band_takes_its_own_square() {
+        for (freq, slot) in [
+            (Some("5955"), 2),
+            (Some("6GHz"), 2),
+            (None, 2),
+            (Some(""), 2),
+            (Some("5180"), 0),
+            (Some("2437"), 1),
+        ] {
+            assert_eq!(super::band_index(freq), slot, "{freq:?}");
+        }
     }
 
     #[test]

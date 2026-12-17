@@ -28,6 +28,8 @@ pub enum Profile {
     NoHostList,
     /// A configurable wired response with a working Wi-Fi host endpoint.
     WiredReadError(u16, &'static str),
+    /// A configurable `wlan/host-list` response with the reference cable list.
+    HostListReadError(u16, &'static str),
     /// A firmware that answers both quota endpoints
     /// (`monitoring/month_statistics`, `monitoring/start_date`). Otherwise the
     /// H122-373 shape.
@@ -119,7 +121,11 @@ impl Profile {
             ("/api/sms/sms-count", SMS_REFUSED),
         ];
         match self {
-            Profile::H122373 | Profile::DnsEcho | Profile::Quota | Profile::WiredReadError(..) => {
+            Profile::H122373
+            | Profile::DnsEcho
+            | Profile::Quota
+            | Profile::WiredReadError(..)
+            | Profile::HostListReadError(..) => {
                 routes.push(("/api/wlan/host-list", HOST_LIST));
                 routes.push(("/api/lan/HostInfo", HOST_INFO));
             }
@@ -1000,6 +1006,15 @@ fn serve(
             };
             (200, body)
         }
+        ("GET", "/api/wlan/host-list") if matches!(profile, Profile::HostListReadError(..)) => {
+            let Profile::HostListReadError(status, body) = profile else {
+                unreachable!()
+            };
+            if status == 0 {
+                return Ok(());
+            }
+            (status, body.to_string())
+        }
         ("GET", "/api/lan/HostInfo") if matches!(profile, Profile::WiredReadError(..)) => {
             let Profile::WiredReadError(status, body) = profile else {
                 unreachable!()
@@ -1164,6 +1179,49 @@ mod tests {
         assert!(baseline.wired_hosts.is_some_and(|hosts| hosts.is_empty()));
     }
 
+    /// A busy, failed or dropped `wlan/host-list` read says nothing about who is
+    /// connected, so the measured Wi-Fi list survives it; only a refusal empties
+    /// it, and that refusal is recorded. The known-host rows come from the cable
+    /// document and follow its own rule.
+    #[test]
+    fn a_busy_host_list_keeps_the_last_clients() {
+        let _home = crate::test_env::isolate_data_home("mock-host-list-busy");
+        let read = |client: &mut HuaweiClient, snap: &mut crate::model::Snapshot| {
+            headless::collect_tier(
+                client,
+                snap,
+                crate::worker::Tier::Clients,
+                &|| 1_000,
+                &mut |_, _| {},
+            )
+            .expect("client tier");
+        };
+        let (_good, mut good) = signed_in(Profile::H122373);
+        let mut baseline = crate::model::Snapshot::default();
+        read(&mut good, &mut baseline);
+        assert_eq!(baseline.clients.len(), 2);
+        let known = baseline.known_hosts.clone().expect("lan/HostInfo was read");
+        assert_eq!(known.len(), 1, "{known:?}");
+        assert_eq!(known[0].name.as_deref(), Some("old-laptop"));
+        for (status, body) in [(200, BUSY_100004), (500, "<response/>"), (0, "")] {
+            let (_mock, mut client) = signed_in(Profile::HostListReadError(status, body));
+            let mut snap = baseline.clone();
+            read(&mut client, &mut snap);
+            assert_eq!(snap.clients.len(), 2, "{status}");
+            assert!(!snap.unsupported.iter().any(|id| id == "clients"));
+        }
+        let (_refused, mut refused) = signed_in(Profile::HostListReadError(404, ""));
+        let mut snap = baseline.clone();
+        read(&mut refused, &mut snap);
+        assert!(snap.clients.is_empty());
+        assert!(snap.unsupported.iter().any(|id| id == "clients"));
+        // A busy cable read keeps the known rows beside the wired ones.
+        let (_busy, mut busy) = signed_in(Profile::WiredReadError(200, BUSY_100004));
+        let mut snap = baseline.clone();
+        read(&mut busy, &mut snap);
+        assert_eq!(snap.known_hosts.as_deref(), Some(known.as_slice()));
+    }
+
     /// The quota profile answers both month endpoints: the snapshot carries the
     /// router's own counters, not a guess.
     #[test]
@@ -1189,6 +1247,78 @@ mod tests {
             snap.unsupported.iter().any(|s| s.contains("quota")),
             "the refusal must be recorded, got {:?}",
             snap.unsupported
+        );
+    }
+
+    /// A transient failure of the month read is not news about the firmware:
+    /// emptying `quota` makes the budget ledger believe the counter vanished
+    /// and rebase its baseline, so the measured counter has to survive it.
+    #[test]
+    fn a_busy_month_read_keeps_the_last_quota() {
+        let _home = crate::test_env::isolate_data_home("mock-quota-busy");
+        let read = |client: &mut HuaweiClient, snap: &mut crate::model::Snapshot, at: u64| {
+            headless::collect_tier(
+                client,
+                snap,
+                crate::worker::Tier::Static,
+                &|| at,
+                &mut |_, _| {},
+            )
+            .expect("static tier");
+        };
+        let (_good, mut good) = signed_in(Profile::Quota);
+        let mut snap = crate::model::Snapshot::default();
+        read(&mut good, &mut snap, 1_000);
+        let measured = serde_json::to_value(&snap.quota).expect("quota json");
+        assert_eq!(
+            snap.quota.as_ref().map(|q| q.month_dl_bytes),
+            Some(10_737_418_240)
+        );
+
+        let (_busy, mut busy) = signed_in(Profile::CodesRefused);
+        assert!(matches!(
+            busy.get("monitoring/month_statistics").expect_err("busy"),
+            crate::error::ApiError::Busy(100004)
+        ));
+        read(&mut busy, &mut snap, 2_000);
+        // The held counter keeps the time it was read: the ledger must not
+        // date it as a reading of the second tick.
+        assert_eq!(snap.quota.as_ref().map(|q| q.read_at), Some(1_000));
+        assert_eq!(
+            serde_json::to_value(&snap.quota).expect("quota json"),
+            measured,
+            "a busy month read must not erase the measured counter"
+        );
+        assert!(
+            !snap.unsupported.iter().any(|id| id == "quota"),
+            "busy is not a refusal: {:?}",
+            snap.unsupported
+        );
+
+        // The counter comes back unchanged on the next good read, newly dated.
+        read(&mut good, &mut snap, 3_000);
+        assert_eq!(snap.quota.as_ref().map(|q| q.read_at), Some(3_000));
+        assert_eq!(
+            serde_json::to_value(&snap.quota).expect("quota json"),
+            measured
+        );
+
+        // Nothing is invented: a run that never saw the counter still has none,
+        // and a firmware that refuses the endpoint is still recorded.
+        let mut unread = crate::model::Snapshot::default();
+        read(&mut busy, &mut unread, 4_000);
+        assert!(unread.quota.is_none());
+        let (_absent, mut absent) = signed_in(Profile::H122373);
+        let mut refused = crate::model::Snapshot::default();
+        read(&mut absent, &mut refused, 4_000);
+        assert!(refused.quota.is_none());
+        assert_eq!(
+            refused
+                .unsupported
+                .iter()
+                .filter(|id| *id == "quota")
+                .count(),
+            1
         );
     }
 

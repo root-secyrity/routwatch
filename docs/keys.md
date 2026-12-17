@@ -73,7 +73,8 @@ there. On Bands `s` and `Shift+S` both save the ticked merge, so `,` is the way 
 | `j` `k` `Enter` / `a` | DNS | choose a preset · apply it (then `y`) |
 | `t` | everywhere | next colour theme (nine: eight palettes plus `auto`, which follows your desktop) |
 | `T` | Network | speed test through this host (asks first; spends data, and the run is saved locally) |
-| `s` `c` | Clients | sort by name/ip/band/time · copy the MAC |
+| `s` `c` | Clients | sort by name/ip/band/time · copy the MAC (Wi-Fi and LAN rows alike) |
+| `/` `f` `Esc` | Clients | search name, IP or MAC (case-insensitive substring, no Unicode normalisation) · show all, Wi-Fi, LAN, 5G or 2.4G rows · clear the search and the filter |
 | `j` `k` `Enter` | Dashboard | move the row under the cursor in the clients table · open that client in the Clients section |
 | `s` `f` | Dashboard | sort the same table (the order is named in the notice) · narrow it to 5G, 2.4G or all |
 | `e` | SMS / Device | read the extras: inbox, SIM, data switch |

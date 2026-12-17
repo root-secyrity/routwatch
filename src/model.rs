@@ -93,6 +93,12 @@ pub struct Quota {
     pub data_limit_bytes: Option<u64>,
     /// `MonthLastClearTime` exactly as the firmware writes it.
     pub last_clear: Option<String>,
+    /// Unix time this counter was read; 0 when unknown (a recording, a
+    /// fixture). A read that fails keeps the last counter on screen, and this
+    /// stamp is what stops the budget ledger from dating that held figure as
+    /// a fresh one. Never serialized, so `--json` and recordings keep their shape.
+    #[serde(skip_serializing)]
+    pub read_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -168,6 +174,16 @@ pub struct WiredHost {
     pub speed_mbps: Option<u32>,
     /// The firmware's own spelling (`STATIC`, `DHCP`), mapped only when drawn.
     pub address_source: Option<String>,
+}
+
+/// A host `lan/HostInfo` lists as not active: a device the router leased an
+/// address to before, on any interface. The document sends no time for these
+/// rows, so none is kept.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KnownHost {
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub mac: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -435,6 +451,11 @@ pub struct Snapshot {
     /// which the UI never draws as zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wired_hosts: Option<Vec<WiredHost>>,
+    /// Hosts the router lists as not active, for the Clients tab only. Never
+    /// serialised: the `--json` contract does not carry them, so a recording
+    /// replays without these rows.
+    #[serde(default, skip_serializing)]
+    pub known_hosts: Option<Vec<KnownHost>>,
 }
 
 #[cfg(test)]

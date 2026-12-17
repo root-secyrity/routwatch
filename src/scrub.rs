@@ -50,9 +50,13 @@ pub const IDENTITY_TAGS: &[&str] = &[
     // status document uses for the same thing.
     "mccmnc",
     "plmn",
+    // The same operator repeated in a status document. Unverified on a device:
+    // the mock CPE answers it, and the parsed snapshot already hides it.
+    "currentplmnname",
+    "currentplmncode",
     // The resolvers the LAN hands out: a custom pair names a provider or a
-    // private resolver, not router behaviour. `lan_ip` is deliberately absent,
-    // being the router's own address, which every report prints anyway.
+    // private resolver, not router behaviour. The router's LAN address
+    // (`DhcpIPAddress`) needs no entry: the `*ipaddress` suffix rule hides it.
     "primarydns",
     "secondarydns",
     "primaryipv6dns",
@@ -294,6 +298,15 @@ mod tests {
 </response>"#;
 
     #[test]
+    fn the_lan_address_is_hidden_by_the_suffix_rule() {
+        let raw = "<response><DhcpIPAddress>10.250.77.31</DhcpIPAddress>\
+<DnsStatus>1</DnsStatus></response>";
+        let out = crate::scrub::scrub_xml(raw);
+        assert!(!out.contains("10.250.77.31"), "the LAN address survived");
+        assert!(out.contains("<DnsStatus>1</DnsStatus>"), "{out}");
+    }
+
+    #[test]
     fn tr069_credentials_never_survive_the_scrub() {
         let raw = "<response><Tr069Enable>1</Tr069Enable><Tr069ACSURL>http://acs.example/x</Tr069ACSURL><Tr069Password>hunter2</Tr069Password></response>";
         let out = crate::scrub::scrub_xml(raw);
@@ -492,5 +505,12 @@ mod tests {
             assert!(!out.contains(s), "{out}");
         }
         assert!(out.contains("<Numeric>(hidden)</Numeric>"), "{out}");
+        let status = "<response><CurrentPlmnName>OperatorNet</CurrentPlmnName><CurrentPlmnCode>00101</CurrentPlmnCode><SignalIcon>4</SignalIcon></response>";
+        let out = scrub_xml(status);
+        assert!(
+            !out.contains("OperatorNet") && !out.contains("00101"),
+            "{out}"
+        );
+        assert!(out.contains("<SignalIcon>4</SignalIcon>"), "{out}");
     }
 }

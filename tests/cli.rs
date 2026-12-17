@@ -222,6 +222,295 @@ fn preview_ansi_paints_the_theme() {
     assert!(text.contains("46"), "no theme background in the frame");
 }
 
+/// `preview --redact` hides the SMS sender and body read from an extras
+/// fixture, the same way it hides client names from the snapshot.
+#[test]
+fn preview_redact_hides_the_sms_sender_and_body() {
+    let cfg = config("sms-redact", 250);
+    let base = [
+        "--config",
+        cfg.to_str().unwrap(),
+        "preview",
+        "--tab",
+        "sms",
+        "--fixture",
+        "fixtures/sample-snapshot.json",
+        "--extras-fixture",
+        "fixtures/sample-extras.json",
+        "--size",
+        "120x36",
+    ];
+    let open = run(&base, &[]);
+    assert!(open.status.success(), "stderr: {}", stderr(&open));
+    assert!(
+        stdout(&open).contains("+0000000001"),
+        "the plain frame must show the sender, or this test proves nothing"
+    );
+    let mut args = base.to_vec();
+    args.push("--redact");
+    let out = run(&args, &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(!text.contains("+0000000001"), "{text}");
+    assert!(!text.contains("Synthetic message one"), "{text}");
+    assert!(text.contains("(hidden)"), "{text}");
+}
+
+/// `--redact` masks who the devices are, never how many there are: the count
+/// line and the known-hosts panel read the same with and without it, and no
+/// MAC or LAN address of the fixture reaches the masked frame.
+#[test]
+fn preview_redact_keeps_the_device_count_and_the_known_hosts() {
+    let cfg = config("clients-redact", 250);
+    let base = [
+        "--config",
+        cfg.to_str().unwrap(),
+        "preview",
+        "--tab",
+        "clients",
+        "--fixture",
+        "fixtures/sample-snapshot.json",
+        "--size",
+        "160x45",
+    ];
+    let count = |text: &str| {
+        text.lines()
+            .find(|l| l.contains(" devices · Wi-Fi "))
+            .and_then(|l| l.split('┃').find(|part| part.contains(" devices · Wi-Fi ")))
+            .map(|part| part.trim().to_string())
+    };
+    let open = run(&base, &[]);
+    assert!(open.status.success(), "stderr: {}", stderr(&open));
+    let plain = stdout(&open);
+    assert!(
+        plain.contains("02:00:00:00:00:01"),
+        "the plain frame shows a MAC"
+    );
+    let mut args = base.to_vec();
+    args.push("--redact");
+    let out = run(&args, &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let masked = stdout(&out);
+    let line = count(&plain);
+    assert!(line.is_some(), "no count line:\n{plain}");
+    assert_eq!(count(&masked), line, "masked frame:\n{masked}");
+    for text in [&plain, &masked] {
+        assert!(
+            text.contains("KNOWN"),
+            "the known hosts panel is drawn:\n{text}"
+        );
+    }
+    for raw in ["02:00:00:00:00", "192.168.8.1", "living-room-tv", "TestNet"] {
+        assert!(!masked.contains(raw), "{raw} leaked:\n{masked}");
+    }
+    assert!(
+        masked.contains("(mac 5)"),
+        "five devices keep five stand-ins"
+    );
+}
+
+/// `--redact` on a preview hides the router address on every tab, in the Full
+/// and the Dense view, as text and as ANSI: the status row names it hidden and
+/// no other row prints it. The fixture carries a synthetic address so a hit
+/// cannot be a coincidence, and the plain frames prove the panels that carry it
+/// (Network LINK and PATH, the Dense CONNECTION line) were drawn.
+#[test]
+fn preview_redact_hides_the_router_address_on_every_tab() {
+    const ADDR: &str = "10.250.77.31";
+    let cfg = config("router-redact", 250);
+    let fixture = cfg.parent().unwrap().join("snapshot.json");
+    let text = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("fixture");
+    let text = text.replacen(
+        "\"router\": \"192.168.8.1\"",
+        &format!("\"router\": \"{ADDR}\""),
+        1,
+    );
+    assert!(text.contains(ADDR), "the fixture router field moved");
+    std::fs::write(&fixture, text).expect("write fixture");
+    let tabs = [
+        "dashboard",
+        "bands",
+        "traffic",
+        "network",
+        "clients",
+        "sms",
+        "device",
+        "dns",
+        "signal",
+        "align",
+    ];
+    let mut carriers = Vec::new();
+    for view in ["full", "dense"] {
+        for ansi in [false, true] {
+            for tab in tabs {
+                let args = |redact: bool| {
+                    let mut v = vec!["--config", cfg.to_str().unwrap(), "--view", view];
+                    if redact {
+                        v.push("--redact");
+                    }
+                    v.extend([
+                        "preview",
+                        "--tab",
+                        tab,
+                        "--fixture",
+                        fixture.to_str().unwrap(),
+                        "--size",
+                        "200x55",
+                    ]);
+                    if ansi {
+                        v.push("--ansi");
+                    }
+                    v
+                };
+                let at = format!("{view} {tab} ansi {ansi}");
+                let plain = run(&args(false), &[]);
+                assert!(plain.status.success(), "{at}: {}", stderr(&plain));
+                let plain = stdout(&plain);
+                let rows: Vec<&str> = plain.lines().collect();
+                let (status, body) = rows.split_last().expect("a frame");
+                assert!(status.contains(ADDR), "{at} plain: {status}");
+                if body.iter().any(|r| r.contains(ADDR)) {
+                    carriers.push(format!("{view} {tab}"));
+                }
+
+                let masked = run(&args(true), &[]);
+                assert!(masked.status.success(), "{at}: {}", stderr(&masked));
+                let masked = stdout(&masked);
+                let status = masked.lines().last().unwrap_or_default();
+                assert!(
+                    status.contains("router (hidden)") && !status.contains(ADDR),
+                    "{at} masked: {status}"
+                );
+                assert!(!masked.contains(ADDR), "{at} leaked:\n{masked}");
+                assert_eq!(
+                    plain.lines().count(),
+                    masked.lines().count(),
+                    "{at}: the masked frame lost rows"
+                );
+            }
+        }
+    }
+    for want in ["full network", "dense network", "dense dashboard"] {
+        assert!(carriers.iter().any(|c| c == want), "{want}: {carriers:?}");
+    }
+}
+
+/// `--redact` on a preview hides the router's LAN address where the DNS block
+/// carries it, in the DNS tab and the Traffic DNS summary, in the Full and the
+/// Dense view, as text and as ANSI, and the masked frame reads the DNS mode
+/// the plain one reads. The fixture's router, LAN address and resolvers are
+/// one synthetic address: the router answering for itself.
+#[test]
+fn preview_redact_hides_the_lan_address_and_keeps_the_dns_mode() {
+    const ADDR: &str = "10.250.77.31";
+    let cfg = config("lan-redact", 250);
+    let dir = cfg.parent().unwrap();
+    let text = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("fixture");
+    let mut base: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
+    base["router"] = ADDR.into();
+    let cases = [
+        (
+            "auto",
+            serde_json::json!({"status": "1", "primary": ADDR, "secondary": ADDR, "lan_ip": ADDR, "editable": true}),
+            "router as resolver",
+        ),
+        (
+            "manual",
+            serde_json::json!({"status": "0", "primary": "198.51.100.53", "secondary": "198.51.100.54", "lan_ip": ADDR, "editable": true}),
+            "manual",
+        ),
+    ];
+    for (name, dns, mode) in cases {
+        let mut snap = base.clone();
+        snap["dns"] = dns;
+        let fixture = dir.join(format!("snapshot-{name}.json"));
+        std::fs::write(&fixture, snap.to_string()).expect("write fixture");
+        for view in ["full", "dense"] {
+            for ansi in [false, true] {
+                for tab in ["dns", "traffic"] {
+                    let args = |redact: bool| {
+                        let mut v = vec!["--config", cfg.to_str().unwrap(), "--view", view];
+                        if redact {
+                            v.push("--redact");
+                        }
+                        v.extend([
+                            "preview",
+                            "--tab",
+                            tab,
+                            "--fixture",
+                            fixture.to_str().unwrap(),
+                            "--size",
+                            "200x55",
+                        ]);
+                        if ansi {
+                            v.push("--ansi");
+                        }
+                        v
+                    };
+                    let at = format!("{name} {view} {tab} ansi {ansi}");
+                    let plain = run(&args(false), &[]);
+                    assert!(plain.status.success(), "{at}: {}", stderr(&plain));
+                    let plain = stdout(&plain);
+                    let masked = run(&args(true), &[]);
+                    assert!(masked.status.success(), "{at}: {}", stderr(&masked));
+                    let masked = stdout(&masked);
+                    assert!(!masked.contains(ADDR), "{at}: the router address leaked");
+                    assert!(!masked.contains("198.51.100.5"), "{at}: a resolver leaked");
+                    if tab == "dns" && view == "full" {
+                        let reading = |frame: &str| {
+                            frame
+                                .lines()
+                                .find(|l| l.contains("current "))
+                                .map(|l| l.contains(mode))
+                        };
+                        assert_eq!(reading(&plain), Some(true), "{at}: plain reads {mode}");
+                        assert_eq!(reading(&masked), Some(true), "{at}: masked reads {mode}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A ledger kept for the fixture's router stays that router's ledger under
+/// `--redact`: the masked address is not a router change, so the budget, the
+/// coverage and the baseline read as the plain frame reads them.
+#[test]
+fn preview_redact_keeps_the_ledger_of_the_router() {
+    let cfg = config("ledger-redact", 250);
+    let args = |redact: bool| {
+        let mut v = vec!["--config", cfg.to_str().unwrap()];
+        if redact {
+            v.push("--redact");
+        }
+        v.extend([
+            "preview",
+            "--tab",
+            "traffic",
+            "--fixture",
+            "fixtures/sample-snapshot.json",
+            "--usage-fixture",
+            "fixtures/sample-usage.json",
+            "--size",
+            "140x45",
+        ]);
+        v
+    };
+    let plain = run(&args(false), &[]);
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    let masked = run(&args(true), &[]);
+    assert!(masked.status.success(), "{}", stderr(&masked));
+    let (plain, masked) = (stdout(&plain), stdout(&masked));
+    for key in ["budget ", "coverage ", "reset "] {
+        let line = |frame: &str| frame.lines().find(|l| l.contains(key)).map(str::to_string);
+        assert!(
+            line(&plain).is_some(),
+            "the plain frame has no {key:?} line"
+        );
+        assert_eq!(line(&masked), line(&plain), "{key:?} moved under --redact");
+    }
+}
+
 #[test]
 fn preview_needs_no_config_file_but_the_router_commands_still_do() {
     let absent = "/tmp/routwatch-absent-dir/config.toml";
@@ -750,7 +1039,7 @@ fn temp_data_home(name: &str) -> TempDataHome {
 
 #[test]
 fn preview_with_a_fixture_never_reads_the_real_ledger() {
-    // A ledger day no fixture carries (777 GiB, rendered "777.00 GB", two days
+    // A ledger day no fixture carries (777 GiB, rendered "777.00 GiB", two days
     // before the fixture clock so no time zone makes it today): if it shows up
     // in a fixture frame, the preview read the ledger in XDG_DATA_HOME.
     let home = temp_data_home("preview-ledger");
@@ -784,9 +1073,9 @@ fn preview_with_a_fixture_never_reads_the_real_ledger() {
     let out = run(&plain, &envs);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.contains("USAGE"), "the usage panel vanished\n{text}");
+    assert!(text.contains("LEDGER"), "the ledger panel vanished\n{text}");
     assert!(
-        !text.contains("777.00 GB"),
+        !text.contains("777.00 GiB"),
         "a fixture preview read the real ledger\n{text}"
     );
 
@@ -796,12 +1085,12 @@ fn preview_with_a_fixture_never_reads_the_real_ledger() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(
-        !text.contains("777.00 GB"),
+        !text.contains("777.00 GiB"),
         "the usage fixture replaces the ledger\n{text}"
     );
     // 02-01 of fixtures/sample-usage.json: 8.8e9 bytes down.
     assert!(
-        text.contains("8.20 GB"),
+        text.contains("8.20 GiB"),
         "the rows come from the usage fixture\n{text}"
     );
 }
@@ -841,8 +1130,12 @@ fn the_budget_command_reports_the_ledger() {
         .expect("run");
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.contains("Budget · 100 GB"), "{}", text);
-    assert!(text.contains("used 1.9 GB of 100 GB"), "{}", text);
+    assert!(text.contains("Budget · 100 GiB"), "{}", text);
+    assert!(
+        text.contains("used 1.86 GiB of 100 GiB (1.86%)"),
+        "{}",
+        text
+    );
     assert!(text.contains("rate "), "{}", text);
     assert!(text.contains("/day"), "{}", text);
     assert!(text.contains("coverage measured"), "{}", text);
@@ -865,7 +1158,7 @@ fn the_budget_command_needs_no_config() {
     // The default must say it is a default: a limit read from nowhere is not
     // the configured limit and must not look like it.
     assert!(text.contains("default: no config file"), "{}", text);
-    assert!(text.contains("Budget · 100 GB"), "{}", text);
+    assert!(text.contains("Budget · 100 GiB"), "{}", text);
 }
 
 #[derive(serde::Deserialize)]
@@ -909,6 +1202,54 @@ fn the_budget_command_json_parses() {
     assert!(!r.budget_default);
     assert!(r.percent > 1.8 && r.percent < 1.9, "{}", r.percent);
     assert!(!r.as_of.is_empty());
+}
+
+/// A baseline taken mid-cycle on the router's month counter: 0 B since the
+/// baseline, 119 GiB in the cycle. The JSON verdict is the cycle's, as the
+/// Traffic tab and the text report say, and the twelve keys keep their names.
+#[test]
+fn the_budget_json_verdict_follows_the_router_cycle() {
+    let home = temp_data_home("budget-cycle-json");
+    let gib = 1024 * 1024 * 1024u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    // A cycle that started yesterday by any time zone's day number, so the
+    // last sample's cycle has not ended when the command runs.
+    let cycle_start = now / 86_400 - 1;
+    let body = format!(
+        r#"{{"version":1,"base_bytes":{t},"reset_at":{now},"source":1,"cycle_start":{cycle_start},"last_at":{now},"last_dl":0,"last_ul":0,"last_total":{t},"total_at":{now},"thr_80":false,"thr_95":false,"days":[],"gaps":[]}}"#,
+        t = 119 * gib
+    );
+    write_ledger(&home, &body);
+    let cfg = config("budget-cycle-json", 2000);
+    let run = |json: bool| {
+        let mut args = vec!["--config", cfg.to_str().expect("path"), "budget"];
+        if json {
+            args.push("--json");
+        }
+        let out = bin()
+            .env("XDG_DATA_HOME", &*home)
+            .args(&args)
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+        stdout(&out)
+    };
+    let json = run(true);
+    let r: BudgetJson = serde_json::from_str(&json).expect("the twelve keys parse");
+    assert_eq!(r.used_bytes, 0, "nothing since the baseline");
+    assert!(r.over, "119 of 100 GiB is over: {json}");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(v["cycle_bytes"], 119 * gib);
+    assert_eq!(v["cycle_percent"], 119.0);
+    assert!(v.get("cycle_ended").is_none(), "{json}");
+    let text = run(false);
+    assert!(
+        text.contains("router month 119.00 GiB (119.00%) · over by 19.00 GiB"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1516,6 +1857,16 @@ fn a_report_names_an_incident_and_can_hide_its_detail() {
         "a redacted report must not carry the detail line: {text}"
     );
 
+    // The global flag, written before the subcommand, asks for the same mask.
+    let out = run(&["--redact", "report", "--incident", "read-1000"], &envs);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("(hidden)"), "{text}");
+    assert!(
+        !text.contains("signal read: failed"),
+        "the global --redact must hide the detail line too: {text}"
+    );
+
     let out = run(&["incidents", "show", "wan-9999"], &envs);
     assert!(!out.status.success(), "an unknown id must fail");
     assert!(
@@ -1523,6 +1874,37 @@ fn a_report_names_an_incident_and_can_hide_its_detail() {
         "{}",
         stderr(&out)
     );
+}
+
+/// `--redact` reaches `incidents show` and `incidents list --json`: a row is a
+/// log line, and a log line can carry an address.
+#[test]
+fn incidents_under_redact_hide_every_row() {
+    let home = log_home("incidents-redact");
+    let body = concat!(
+        r#"{"v":1,"at_unix":1000,"tier":"signal","kind":"read","outcome":"failed","detail":"connect 203.0.113.9 refused"}"#,
+        "\n",
+        r#"{"v":1,"at_unix":1060,"tier":"signal","kind":"read","outcome":"failed","detail":"connect 203.0.113.9 refused"}"#,
+        "\n"
+    );
+    std::fs::write(home.join("routwatch").join("events.jsonl"), body).expect("events");
+    let h = home.to_str().unwrap();
+    let envs = [("XDG_DATA_HOME", h), ("XDG_CONFIG_HOME", h)];
+    let open = run(&["incidents", "show", "read-1000"], &envs);
+    assert!(open.status.success(), "{}", stderr(&open));
+    assert!(stdout(&open).contains("203.0.113.9"), "{}", stdout(&open));
+    for args in [
+        &["--redact", "incidents", "show", "read-1000"][..],
+        &["--redact", "incidents", "show", "read-1000", "--json"][..],
+        &["--redact", "incidents", "list", "--json"][..],
+    ] {
+        let out = run(args, &envs);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let text = stdout(&out);
+        assert!(!text.contains("203.0.113.9"), "{args:?}: {text}");
+        assert!(text.contains("(hidden)"), "{args:?}: {text}");
+        assert!(text.contains("read-1000"), "{args:?}: {text}");
+    }
 }
 
 fn cells_file(home: &std::path::Path) -> PathBuf {

@@ -72,10 +72,14 @@ Section 5 carries a pane under the client table for the selected host:
 - the three columns this firmware does not report (per-client traffic, signal and
   uptime), named `not reported` rather than printed as a zero.
 
-Below the Wi-Fi table, the Clients tab lists the active wired hosts from
-`lan/HostInfo` (name, IP, MAC, link speed, address source). `--redact`, `share`
-and the redacted report hide their names, IPs and MACs exactly like the Wi-Fi
-clients; the link speed and the address source stay.
+The same list carries the active wired hosts from `lan/HostInfo` (name, IP, MAC,
+link speed, address source), and a `KNOWN, NOT CONNECTED` panel lists the hosts
+that read marks as not active. `--redact`, `share` and the redacted report hide
+the names, IPs and MACs of all three: a name becomes `(client N)`, `(wired N)` or `(known N)`,
+and each distinct MAC or IP becomes `(mac N)` or `(ip N)`, numbered once across
+the three lists, so five devices stay five and the known list is still drawn.
+The numbers start again in every output and lead back to no address. The link
+speed and the address source stay.
 
 There is no per-client detail endpoint on the H122-373, so the inspector is the
 30 s client read and nothing faster. The numbers behind that sentence are in

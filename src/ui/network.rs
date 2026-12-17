@@ -602,7 +602,7 @@ fn overview(f: &mut Frame, r: Rect, a: &App) {
                 Rect::new(body.x, body.y + line, body.width, 6),
                 a,
                 s,
-                super::tabs::path_hops(s, t),
+                super::tabs::path_hops(s, super::tabs::router_shown(a, s), t),
             );
             line += 6;
         } else {
@@ -704,7 +704,7 @@ fn topology(f: &mut Frame, r: Rect, a: &App) {
         row(f, r, 0, "Collecting", t.dim);
         return;
     };
-    let mut nodes = super::tabs::path_hops(s, t);
+    let mut nodes = super::tabs::path_hops(s, super::tabs::router_shown(a, s), t);
     nodes[1].0 = s
         .device
         .name

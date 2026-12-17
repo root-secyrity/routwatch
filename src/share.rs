@@ -32,7 +32,6 @@ fn row(out: &mut String, cells: &[&str]) {
 /// the caller, so no call site can forget and ship an IMEI.
 pub fn render(
     version: &str,
-    router: &str,
     when: u64,
     report: &DoctorReport,
     snapshot: &Snapshot,
@@ -48,8 +47,10 @@ pub fn render(
     );
     let _ = writeln!(
         out,
-        "Serial, IMEI, MACs, WAN IP, client names, the resolvers, the operator \
-         name and the serving cell identity are `(hidden)`."
+        "Serial, IMEI, MACs, WAN IP, client names, the operator name and the \
+         serving cell identity are `(hidden)`. The router's address and the \
+         resolvers are numbered stand-ins, equal where the router reported \
+         them equal."
     );
     let _ = writeln!(
         out,
@@ -57,7 +58,8 @@ pub fn render(
          tower address on their own, and a parser cannot be written without them."
     );
     let _ = writeln!(out);
-    let _ = writeln!(out, "- router: `{router}`");
+    let redacted = report::redacted(snapshot);
+    let _ = writeln!(out, "- router: `{}`", redacted.router);
     let _ = writeln!(out, "- generated_at: {when}");
     let _ = writeln!(out, "- platform: {}", std::env::consts::OS);
     let _ = writeln!(out);
@@ -95,7 +97,6 @@ pub fn render(
 
     let _ = writeln!(out, "\n## Snapshot, redacted\n");
     let _ = writeln!(out, "```json");
-    let redacted = report::redacted(snapshot);
     match serde_json::to_string_pretty(&redacted) {
         Ok(json) => {
             let _ = writeln!(out, "{json}");
@@ -215,18 +216,34 @@ mod tests {
         ]
     }
 
+    /// The shared document names the router by its stand-in, in the header
+    /// and in the snapshot, and the DNS block keeps the router's own pair equal.
+    #[test]
+    fn the_shared_document_hides_the_router_address() {
+        const LAN: &str = "10.250.77.31";
+        let mut snap = snapshot();
+        snap.router = LAN.into();
+        snap.dns = Some(crate::model::DnsInfo {
+            status: Some("1".into()),
+            primary: Some(LAN.into()),
+            secondary: Some(LAN.into()),
+            lan_ip: Some(LAN.into()),
+            editable: Some(true),
+        });
+        let text = render("0.2.4", 0, &report(), &snap, &endpoints());
+        assert!(!text.contains(LAN), "the shared document names the router");
+        assert!(text.contains("- router: `(address 1)`"), "the key stays");
+        assert!(
+            text.contains("\"primary\": \"(address 1)\""),
+            "the router's own pair stays the router's"
+        );
+    }
+
     /// The document is meant to be pasted in a public issue: no identity, but
     /// everything a parser writer needs.
     #[test]
     fn the_shared_document_has_no_identity_and_keeps_the_shapes() {
-        let text = render(
-            "0.2.4",
-            "192.168.8.1",
-            1_700_000_000,
-            &report(),
-            &snapshot(),
-            &endpoints(),
-        );
+        let text = render("0.2.4", 1_700_000_000, &report(), &snapshot(), &endpoints());
 
         for secret in [
             "SER123",
@@ -263,7 +280,7 @@ mod tests {
     /// table, or the reader cannot tell what to retry.
     #[test]
     fn endpoints_state_is_carried_through() {
-        let text = render("0.2.4", "r", 0, &report(), &snapshot(), &endpoints());
+        let text = render("0.2.4", 0, &report(), &snapshot(), &endpoints());
         assert!(
             text.contains("| device/information | ok | DeviceName, SerialNumber |"),
             "{text}"
