@@ -184,6 +184,17 @@ pub fn source_total(tr: &Traffic, quota: Option<&Quota>) -> u64 {
     }
 }
 
+/// When the budget figure was read: the month counter carries its own read
+/// time, which a failed read leaves where it was, and the lifetime counters
+/// are read with the sample. A pace divides the figure by the window that ends
+/// here, so a held figure is never spread over seconds it did not count.
+pub fn counted_at(quota: Option<&Quota>, now: u64) -> u64 {
+    quota
+        .map(|q| q.read_at)
+        .filter(|at| *at != 0)
+        .map_or(now, |at| at.min(now))
+}
+
 pub fn used(tr: &Traffic, quota: Option<&Quota>, u: &Usage) -> u64 {
     source_total(tr, quota).saturating_sub(u.base_bytes)
 }
@@ -421,10 +432,7 @@ pub fn observe_day(
     u.last_total = src;
     // The month counter carries the time it was read; a counter held over a
     // failed read keeps that time, so the ledger never dates it as new.
-    u.total_at = quota
-        .map(|q| q.read_at)
-        .filter(|at| *at != 0)
-        .map_or(now, |at| at.min(now));
+    u.total_at = counted_at(quota, now);
     dirty
 }
 
@@ -644,7 +652,14 @@ pub fn budget_report(u: &Usage, budget_gb: u64, budget_default: bool) -> BurnRep
 pub fn budget_report_at(u: &Usage, budget_gb: u64, budget_default: bool, now: u64) -> BurnReport {
     let budget_bytes = budget_gb.saturating_mul(1024 * 1024 * 1024);
     let used_bytes = u.last_total.saturating_sub(u.base_bytes);
-    let p = projection(u, u.last_at, used_bytes, budget_bytes);
+    // `last_total` was read at `total_at`; samples that could not read the
+    // month counter moved `last_at` alone.
+    let counted = if u.total_at != 0 {
+        u.total_at
+    } else {
+        u.last_at
+    };
+    let p = projection(u, counted, used_bytes, budget_bytes);
     let cycle_ended = u.cycle_start != 0
         && u.last_at != 0
         && local_day(now.max(u.last_at)).num >= next_cycle_start(u.cycle_start);
@@ -1650,6 +1665,96 @@ mod tests {
         };
         let r = budget_report(&old, 100, false);
         assert_eq!(r.as_of, crate::signal_history::local_stamp(1_700_003_600));
+    }
+
+    /// The month counter is the figure as of its own read. Samples that could
+    /// not read it move `last_at` alone, so the pace divides the held figure by
+    /// the window that ends at that read: a stretched window would slow the
+    /// pace and lengthen the days left while no new byte was counted.
+    #[test]
+    fn a_held_month_counter_keeps_the_pace_of_its_own_read() {
+        let q = |dl: u64, at: u64| Quota {
+            month_dl_bytes: dl,
+            month_ul_bytes: 0,
+            start_day: 1,
+            data_limit_bytes: None,
+            last_clear: None,
+            read_at: at,
+        };
+        let t0 = 1_000_000;
+        let t1 = t0 + 3_600;
+        let mut u = Usage::default();
+        // An hour of sound samples, one a minute, the last one at one GiB.
+        for i in 0..=60 {
+            let (at, bytes) = (t0 + 60 * i, GIB / 60 * i);
+            observe_day(
+                &mut u,
+                at,
+                day(20_700, 4),
+                &tr(bytes, 0),
+                Some(&q(bytes, at)),
+                1,
+            );
+        }
+        observe_day(
+            &mut u,
+            t1,
+            day(20_700, 4),
+            &tr(GIB, 0),
+            Some(&q(GIB, t1)),
+            1,
+        );
+        assert!(u.gaps.is_empty(), "{:?}", u.gaps);
+        let fresh = budget_report(&u, 100, false);
+        assert_eq!(fresh.per_day_bytes, Some(24 * GIB));
+        assert_eq!(fresh.days_left, Some(5));
+        // Three hours of samples whose month read failed, one a minute.
+        let mut dl = GIB;
+        for i in 1..=180 {
+            dl += 1_000;
+            observe_held(&mut u, t1 + 60 * i, &tr(dl, 0));
+        }
+        assert_eq!((u.total_at, u.last_at), (t1, t1 + 10_800));
+        let held = budget_report(&u, 100, false);
+        assert_eq!(
+            (held.per_day_bytes, held.days_left, held.window_secs),
+            (fresh.per_day_bytes, fresh.days_left, fresh.window_secs)
+        );
+        assert_eq!(held.coverage, fresh.coverage);
+        // The window still starts at the baseline: a later counter read
+        // paces the cycle from there again.
+        let t2 = t1 + 10_800 + 60;
+        observe_day(
+            &mut u,
+            t2,
+            day(20_700, 4),
+            &tr(dl, 0),
+            Some(&q(2 * GIB, t2)),
+            1,
+        );
+        let next = budget_report(&u, 100, false);
+        assert_eq!(next.window_secs, t2 - t0);
+        assert_eq!(next.per_day_bytes, Some(2 * GIB * 86_400 / (t2 - t0)));
+        // A ledger written before `total_at` existed keeps the sample's time.
+        let old = Usage {
+            total_at: 0,
+            ..u.clone()
+        };
+        assert_eq!(budget_report(&old, 100, false).window_secs, t2 - t0);
+    }
+
+    /// The read time a projection ends at: the month counter's own, never
+    /// later than the sample, and the sample's for the lifetime counters.
+    #[test]
+    fn counted_at_is_the_read_time_of_the_figure() {
+        let q = |at: u64| Quota {
+            read_at: at,
+            ..Default::default()
+        };
+        assert_eq!(counted_at(Some(&q(500)), 900), 500);
+        assert_eq!(counted_at(Some(&q(0)), 900), 900);
+        assert_eq!(counted_at(Some(&q(1_200)), 900), 900);
+        assert_eq!(counted_at(None, 900), 900);
     }
 
     const GIB: u64 = 1024 * 1024 * 1024;

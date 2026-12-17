@@ -369,10 +369,12 @@ impl Budget {
         let cycle = known
             .then(|| usage::cycle_beyond_baseline(&app.usage, s.quota.as_ref()))
             .flatten();
-        // The pace divides the bytes since the baseline by the seconds since
-        // it; the verdict and what is left come from `usage::BudgetVerdict`,
+        // The pace divides the bytes since the baseline by the seconds from it
+        // to the read of those bytes (a held month counter keeps its own read
+        // time); the verdict and what is left come from `usage::BudgetVerdict`,
         // the same figure `routwatch budget` and the log judge.
-        let mut proj = usage::projection(&app.usage, s.generated_at, used.unwrap_or(0), limit);
+        let counted = usage::counted_at(s.quota.as_ref(), s.generated_at);
+        let mut proj = usage::projection(&app.usage, counted, used.unwrap_or(0), limit);
         if let Some(v) = used.map(|u| usage::BudgetVerdict::new(u, cycle, limit)) {
             proj.over = v.over();
             proj.days_left = v.days_left(proj.per_day);
@@ -1562,6 +1564,36 @@ mod tests {
         );
         let head = text.lines().nth(2).unwrap_or_default();
         assert!(!head.contains('%'), "no share of an unknown figure: {head}");
+    }
+
+    /// The Traffic tab paces a held month counter as of its own read, the
+    /// figure `routwatch budget` prints: later frames that could not read the
+    /// counter do not stretch the window under the same bytes.
+    #[test]
+    fn a_held_month_counter_keeps_the_tab_pace_of_its_own_read() {
+        let mut app = fixture_app();
+        let mut s = app.snap.clone().expect("snapshot");
+        let read = s.generated_at;
+        s.quota = Some(crate::model::Quota {
+            month_dl_bytes: 1024 * 1024 * 1024,
+            start_day: 1,
+            read_at: read,
+            ..Default::default()
+        });
+        app.budget_gb = 100.0;
+        app.usage.source = 1;
+        app.usage.base_bytes = 0;
+        app.usage.manual = false;
+        app.usage.gaps.clear();
+        app.usage.reset_at = read - 3_600;
+        let fresh = Budget::new(&app, &s).proj;
+        assert_eq!(fresh.per_day, Some(24 * 1024 * 1024 * 1024));
+        s.generated_at = read + 10_800;
+        let held = Budget::new(&app, &s).proj;
+        assert_eq!(
+            (held.per_day, held.days_left, held.window_secs),
+            (fresh.per_day, fresh.days_left, fresh.window_secs)
+        );
     }
 
     #[test]

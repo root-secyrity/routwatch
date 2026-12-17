@@ -3178,7 +3178,8 @@ impl App {
             self.usage.thr_95 = true;
         }
         self.usage_dirty = true;
-        let p = crate::usage::projection(&self.usage, now, used, budget_bytes);
+        let counted = crate::usage::counted_at(snap.quota.as_ref(), now);
+        let p = crate::usage::projection(&self.usage, counted, used, budget_bytes);
         let detail = Some(budget_detail(
             verdict.counted,
             budget_bytes,

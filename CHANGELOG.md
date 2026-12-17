@@ -43,6 +43,11 @@ The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and 
   it down) and the amount over, names its source, and keeps the figure since the baseline on its own
   row. A baseline set by hand with `b` stays the user's own window. `routwatch budget` adds a
   router month line and `--json` adds `cycle_bytes` and `cycle_percent`, only in that case.
+- **A held month counter no longer slows the budget pace**: when the month counter read failed
+  and later samples held the last figure, `routwatch budget`, the Traffic tab and the threshold
+  log divided that figure by a window that kept growing, so `per_day_bytes` fell and
+  `days_left` rose while no new byte was counted. The pace now ends at the counter's own read
+  time; the JSON keys are unchanged.
 - **One budget verdict everywhere**: Traffic, the Dashboard, `routwatch budget` (text and
   `--json`) and the 80% and 95% log rows judge the same figure, so `over` is `true` at 119 of
   100 GiB on the router month, and 100% is over. A budget of 0 writes no log row.
