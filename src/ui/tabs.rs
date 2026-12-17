@@ -18,19 +18,23 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// `s` cut to `n` cells with `…` as the last one; empty when `n` is 0, so
+/// the result never takes more cells than it was given.
 pub(crate) fn truncate(s: &str, n: usize) -> String {
-    if UnicodeWidthStr::width(s) <= n {
+    if width_of(s) <= n {
         return s.to_string();
+    }
+    if n == 0 {
+        return String::new();
     }
     let mut out = String::new();
     let mut w = 0usize;
-    let room = n.saturating_sub(1);
-    for ch in s.chars() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+    let room = n - 1;
+    for (g, cw) in crate::ui::widgets::graphemes(s) {
         if w + cw > room {
             break;
         }
-        out.push(ch);
+        out.push_str(&g);
         w += cw;
     }
     out + "…"

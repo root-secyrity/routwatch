@@ -184,23 +184,49 @@ pub fn title_style(color: Color) -> Style {
     Style::default().fg(color).add_modifier(Modifier::BOLD)
 }
 
-/// Display width, so Arabic host names (double-width in most fonts' cell count)
-/// do not break column alignment.
+/// The graphemes of `s` with the cells each takes, split and measured the
+/// way ratatui's buffer writes them (`Span::styled_graphemes`, then
+/// `CellWidth`). A column measured here is the column the frame draws: a
+/// whole-string width disagrees with the buffer on text such as Arabic
+/// lam-alef, which one string rule counts as one cell and the buffer writes
+/// as two graphemes of one cell each. Control characters are dropped, as the
+/// buffer drops them.
+pub fn graphemes(s: &str) -> Vec<(String, usize)> {
+    use ratatui::buffer::CellWidth;
+    let span = Span::raw(s);
+    span.styled_graphemes(Style::default())
+        .map(|g| (g.symbol.to_string(), usize::from(g.symbol.cell_width())))
+        .collect()
+}
+
+fn printable_ascii(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// Display width in terminal cells, as the frame draws `s` (see
+/// [`graphemes`]), so names in any script keep the columns aligned.
 pub fn width_of(s: &str) -> usize {
-    unicode_width::UnicodeWidthStr::width(s)
+    if printable_ascii(s) {
+        return s.len();
+    }
+    graphemes(s).iter().map(|(_, w)| w).sum()
 }
 
 /// Pad to an exact display width, cutting from the end when the text is wider.
 pub fn pad(s: &str, width: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
-    for c in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w > width {
-            break;
+    if printable_ascii(s) {
+        out.push_str(&s[..s.len().min(width)]);
+        used = out.len();
+    } else {
+        for (g, w) in graphemes(s) {
+            if used + w > width {
+                break;
+            }
+            out.push_str(&g);
+            used += w;
         }
-        out.push(c);
-        used += w;
     }
     while used < width {
         out.push(' ');
@@ -212,6 +238,51 @@ pub fn pad(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The width a column is measured with is the width the buffer writes,
+    /// for every script the SMS and client names carry. A sample whose
+    /// whole-string width differs from the buffer's (lam-alef) is the one
+    /// that shifted a column before.
+    #[test]
+    fn a_measured_width_is_the_drawn_width() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let samples = [
+            "plain ascii",
+            "لا",
+            "الاستقبال لا يعمل",
+            "مَرْحَبًا",
+            "e\u{301}te\u{301}",
+            "مرحبا hello 123",
+            "日本語のテキスト",
+            "ok 👍 done",
+            "👨‍👩‍👧 family",
+            "ｶﾞｷﾞ",
+            "tab\there",
+        ];
+        for s in samples {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+            let (x, _) = buf.set_stringn(0, 0, s, 80, Style::default());
+            assert_eq!(width_of(s), usize::from(x), "{s:?}");
+            for n in 0..=width_of(s) + 1 {
+                let padded = pad(s, n);
+                assert_eq!(width_of(&padded), n, "pad {s:?} to {n}");
+                let cut = crate::ui::tabs::truncate(s, n);
+                assert!(width_of(&cut) <= n, "truncate {s:?} to {n}: {cut:?}");
+            }
+        }
+        assert_eq!(width_of("لا"), 2);
+    }
+
+    /// Every step divides by 1024, so every label is the binary one: a GiB
+    /// is 7.4% larger than a GB, and a budget set in GiB must read in GiB.
+    #[test]
+    fn bytes_label_binary_units() {
+        assert_eq!(bytes(1024 * 1024 * 1024), "1.00 GiB");
+        assert_eq!(bytes(1_000_000_000), "953.7 MiB");
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(5 * 1024 * 1024 * 1024 * 1024 / 2), "2.50 TiB");
+    }
 
     #[test]
     fn byte_and_rate_formatting() {
