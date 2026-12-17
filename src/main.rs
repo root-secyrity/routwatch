@@ -2723,6 +2723,8 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             }
             app.net.preview = true;
             app.on_snapshot(snap, 0);
+            // The fixture is one client read; a preview shows that one, not a history.
+            app.note_clients_read();
             if let Some(p) = extras_fixture {
                 let raw = std::fs::read_to_string(p)
                     .map_err(|e| ApiError::Config(format!("{}: {e}", p.display())))?;
@@ -4259,8 +4261,24 @@ fn drain(app: &mut App, rx: &Receiver<Ev>) {
                 poll_ms,
                 stamps,
             } => {
+                let tier = routwatch::worker::Tier::Clients;
+                let clients_read =
+                    stamps.get(tier).is_some() && stamps.get(tier) != app.stamps.get(tier);
+                // The tiers this read refreshed: one for a tier read, all of
+                // them for a full collect, which the ring files under no tier.
+                let read: Vec<_> = routwatch::worker::Tier::ALL
+                    .into_iter()
+                    .filter(|t| stamps.get(*t).is_some() && stamps.get(*t) != app.stamps.get(*t))
+                    .collect();
+                if !read.is_empty() {
+                    let tier = (read.len() == 1).then(|| read[0]);
+                    app.reads.push(tier, poll_ms);
+                }
                 app.stamps = stamps;
                 app.on_snapshot(*snap, poll_ms);
+                if clients_read {
+                    app.note_clients_read();
+                }
             }
             Ev::Session(s) => app.session = s,
             Ev::Error(e) => app.on_error(e),
@@ -4377,6 +4395,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                             if let Err(e) = app.begin_dns_confirm(&value) {
                                 app.note(e);
                             }
+                        }
+                        InputKind::ClientSearch => {
+                            app.client_query = value.trim().to_string();
                         }
                         InputKind::RestartConfirm => {
                             if !app.allow_write {
@@ -4694,6 +4715,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
         // Esc closes the overlay first; the sections below get it afterwards.
         KeyCode::Esc if app.help => app.help = false,
+        KeyCode::Esc if app.tab == Tab::Clients && app.client_narrowed() => {
+            app.client_clear();
+            app.note("clients: search and filter cleared");
+        }
         KeyCode::Char('v') => app.cycle_view(),
         KeyCode::Char('l') => app.toggle_lite(),
         KeyCode::Char('r') if shift && matches!(app.tab, Tab::Sms | Tab::Device) => {
@@ -4764,6 +4789,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             app.note(format!("clients: {} only", app.dash_filter.name()));
         }
         KeyCode::Char('c') if app.tab == Tab::Clients => copy_selected(app),
+        KeyCode::Char('f') if app.tab == Tab::Clients && !shift => {
+            app.client_filter_next();
+            app.note(format!("clients: {}", app.client_filter.name()));
+        }
+        KeyCode::Char('/') if app.tab == Tab::Clients => app.open_input(InputKind::ClientSearch),
         // --- Device: dump / restart prompt ---
         KeyCode::Char('x') if app.tab == Tab::Device => {
             let path = dump_path();
@@ -5104,14 +5134,17 @@ fn clipboard_copy(text: &str) -> Option<&'static str> {
 
 /// Copy the selected client's MAC (or IP) with wl-copy/xclip/xsel.
 fn copy_selected(app: &mut App) {
-    let Some(idx) = app.selected_client() else {
+    let picked = {
+        let rows = routwatch::ui::hosts_view::host_rows(app);
+        app.selected_host(&rows).map(|idx| {
+            rows.get(idx)
+                .and_then(|r| r.mac().or(r.ip()).map(str::to_string))
+        })
+    };
+    let Some(value) = picked else {
         app.note("no client selected");
         return;
     };
-    let value = app
-        .sorted_clients()
-        .get(idx)
-        .and_then(|c| c.mac.clone().or_else(|| c.ip.clone()));
     let Some(value) = value else {
         app.note("selected client has no MAC/IP");
         return;
@@ -6153,6 +6186,54 @@ mod key_tests {
         );
     }
 
+    /// Search, filter and Esc on Clients change the view only: nothing goes
+    /// to the worker, and Esc drops exactly what narrowed the list.
+    #[test]
+    fn searching_and_filtering_clients_stays_in_the_ui() {
+        let (tx, rx) = channel();
+        let mut app = bare_app();
+        app.tab = Tab::Clients;
+        let script = [
+            key(KeyCode::Char('/')),
+            key(KeyCode::Char('a')),
+            key(KeyCode::Char('b')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('f')),
+            key(KeyCode::Char('f')),
+        ];
+        let mut keys = Keys::new(script.iter().cloned().map(Event::Key).collect());
+        drain_events(&mut app, &tx, || keys.next());
+        assert_eq!(app.client_query, "ab");
+        assert_eq!(app.client_filter, routwatch::app::ClientFilter::Cable);
+        assert!(app.client_narrowed());
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert_eq!(app.client_query, "");
+        assert_eq!(app.client_filter, routwatch::app::ClientFilter::All);
+        assert!(!app.client_narrowed());
+        assert!(rx.try_recv().is_err(), "the worker was never asked");
+    }
+
+    #[test]
+    fn the_client_filter_visits_every_choice_once() {
+        use routwatch::app::ClientFilter;
+        let mut f = ClientFilter::All;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            f = f.next();
+            seen.push(f);
+        }
+        assert_eq!(
+            seen,
+            [
+                ClientFilter::Wifi,
+                ClientFilter::Cable,
+                ClientFilter::Only5,
+                ClientFilter::Only24,
+                ClientFilter::All
+            ]
+        );
+    }
+
     #[test]
     fn the_retired_key_is_not_bound_and_not_in_help_or_the_status_bar() {
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -6485,16 +6566,14 @@ mod key_tests {
         app.dash_filter = routwatch::app::DashFilter::All;
         app.dash_sel = 0;
         app.dash_cursor(1);
-        let wanted = app
-            .dash_clients()
+        let wanted = routwatch::ui::hosts_view::dash_rows(&app)
             .get(app.dash_sel)
-            .and_then(|c| c.ip.clone());
+            .and_then(|r| r.key());
         assert!(wanted.is_some(), "the fixture ships client addresses");
         handle_key(&mut app, key(KeyCode::Enter), &tx);
         assert_eq!(app.tab, Tab::Clients, "enter opens the Clients tab");
-        let shown = app
-            .selected_client()
-            .and_then(|i| app.sorted_clients()[i].ip.clone());
+        let rows = routwatch::ui::hosts_view::host_rows(&app);
+        let shown = app.selected_host(&rows).and_then(|i| rows[i].key());
         assert_eq!(shown, wanted, "the opened row is the one under the cursor");
         assert!(
             rx.try_recv().is_err(),

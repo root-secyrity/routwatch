@@ -108,7 +108,7 @@ impl Tab {
             }
             Tab::Traffic => "d edit DNS · D auto DNS · b reset budget · e report",
             Tab::Network => "p ping host · T speed test · c Classic · e report",
-            Tab::Clients => "j/k select · s sort · c copy mac · e report",
+            Tab::Clients => "j/k · / search · f filter · s sort · c copy mac · e report",
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
             Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
             Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
@@ -385,7 +385,7 @@ impl DerivedCache {
         }
         let mut order: Vec<usize> = (0..clients.len()).collect();
         match sort {
-            SortKey::Name => order.sort_by_key(|&i| {
+            SortKey::Name => order.sort_by_cached_key(|&i| {
                 let name = clients[i].name.clone().unwrap_or_default().to_lowercase();
                 // unnamed hosts sort last: they are the least useful rows
                 (name.is_empty(), name)
@@ -452,13 +452,183 @@ impl DashFilter {
     }
 
     pub fn matches(&self, client: &Client) -> bool {
-        let band = client.freq.as_deref().unwrap_or("");
         match self {
             DashFilter::All => true,
-            DashFilter::Only5 => band.contains('5'),
-            DashFilter::Only24 => band.contains("2.4"),
+            DashFilter::Only5 => wifi_band(client.freq.as_deref()) == WifiBand::Ghz5,
+            DashFilter::Only24 => wifi_band(client.freq.as_deref()) == WifiBand::Ghz24,
         }
     }
+}
+
+/// The band a Wi-Fi client was reported on, the one classification the
+/// header counts, the filters and the band column share, so a client the
+/// summary counts as 2.4 GHz is one the 2.4 GHz filter finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiBand {
+    Ghz24,
+    Ghz5,
+    /// A frequency the firmware sent that is neither band, such as 6 GHz.
+    Other,
+    /// No frequency sent, or an empty one.
+    Unknown,
+}
+
+/// `freq` as the firmware wrote it: `"5GHz"` and `"2.4GHz"` on some builds,
+/// a bare MHz figure such as `"5180"` or `"2437"` on others, so a number
+/// from 1000 up is read as MHz and a smaller one as GHz.
+pub fn wifi_band(freq: Option<&str>) -> WifiBand {
+    let text = freq.map(str::trim).unwrap_or_default();
+    let number: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let Ok(value) = number.parse::<f64>() else {
+        return if text.is_empty() {
+            WifiBand::Unknown
+        } else {
+            WifiBand::Other
+        };
+    };
+    let ghz = if value >= 1000.0 {
+        value / 1000.0
+    } else {
+        value
+    };
+    if (2.3..2.6).contains(&ghz) {
+        WifiBand::Ghz24
+    } else if (4.9..5.925).contains(&ghz) {
+        WifiBand::Ghz5
+    } else {
+        WifiBand::Other
+    }
+}
+
+/// Which rows the Clients list shows. `f` cycles it; the search narrows
+/// whatever the filter leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientFilter {
+    All,
+    Wifi,
+    Cable,
+    Only5,
+    Only24,
+}
+
+impl ClientFilter {
+    pub fn next(self) -> ClientFilter {
+        match self {
+            ClientFilter::All => ClientFilter::Wifi,
+            ClientFilter::Wifi => ClientFilter::Cable,
+            ClientFilter::Cable => ClientFilter::Only5,
+            ClientFilter::Only5 => ClientFilter::Only24,
+            ClientFilter::Only24 => ClientFilter::All,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ClientFilter::All => "all",
+            ClientFilter::Wifi => "Wi-Fi",
+            ClientFilter::Cable => "LAN",
+            ClientFilter::Only5 => "5G",
+            ClientFilter::Only24 => "2.4G",
+        }
+    }
+}
+
+/// How many read times the Device tab keeps: four minutes of radio reads at
+/// the one second refresh, and every slower read among them.
+pub const READ_RING_CAP: usize = 240;
+
+/// The time each answered read took, newest last, with the tier it read
+/// (`None` for a full collect). Bounded: the oldest entry leaves first. A
+/// failed read has no entry, because the worker does not say which tier a
+/// failure belonged to.
+#[derive(Debug, Clone, Default)]
+pub struct ReadRing {
+    entries: VecDeque<(Option<crate::worker::Tier>, u32)>,
+    answered: u64,
+}
+
+impl ReadRing {
+    pub fn push(&mut self, tier: Option<crate::worker::Tier>, ms: u128) {
+        if self.entries.len() == READ_RING_CAP {
+            self.entries.pop_front();
+        }
+        self.entries
+            .push_back((tier, u32::try_from(ms).unwrap_or(u32::MAX)));
+        self.answered = self.answered.saturating_add(1);
+    }
+
+    /// The kept read times of one tier, or of every read for `None`.
+    pub fn read_durations(&self, tier: Option<crate::worker::Tier>) -> Vec<u32> {
+        self.entries
+            .iter()
+            .filter(|(t, _)| tier.is_none() || *t == tier)
+            .map(|(_, ms)| *ms)
+            .collect()
+    }
+
+    /// Entries kept now; never above `READ_RING_CAP`.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Every answered read this run, including the ones the ring dropped.
+    pub fn answered(&self) -> u64 {
+        self.answered
+    }
+}
+
+/// A device counts as gone after this many client reads in a row that did
+/// not list it: one failed or empty read is not a disconnection.
+pub const CLIENT_GONE_AFTER: u8 = 2;
+/// Devices this run remembers; the oldest gone ones leave first.
+pub const CLIENT_SEEN_CAP: usize = 256;
+/// Presence and identity changes kept for the ACTIVITY panel.
+pub const CLIENT_EVENTS_CAP: usize = 64;
+
+/// What this run has seen of one device, keyed by its MAC. Memory only: the
+/// router sends no history, so none outlives the app.
+#[derive(Debug, Clone, Default)]
+pub struct ClientSeen {
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub wired: bool,
+    /// Snapshot time of the first and the latest read that listed it.
+    pub first_at: u64,
+    pub last_at: u64,
+    /// One bit per client read since it was first listed, newest in bit 0.
+    pub marks: u128,
+    /// Client reads since it was first listed, and how many listed it.
+    pub reads: u32,
+    pub listed: u32,
+    /// Reads in a row that did not list it.
+    pub missed: u8,
+    pub gone: bool,
+    /// IP changes this run saw.
+    pub changes: u32,
+}
+
+/// One change the client reads showed, for the ACTIVITY panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientEvent {
+    pub at: u64,
+    pub kind: &'static str,
+    pub key: Option<String>,
+    pub text: String,
+}
+
+/// The identity a MAC gives across both host documents: trimmed and in
+/// lower case, `None` when the firmware sent none.
+pub fn mac_key(mac: Option<&str>) -> Option<String> {
+    mac.map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_ascii_lowercase)
 }
 
 impl SortKey {
@@ -488,6 +658,8 @@ pub enum InputKind {
     Dns,
     /// Type the word that unlocks the restart. Never a keystroke.
     RestartConfirm,
+    /// Narrow the Clients list by name, IP or MAC.
+    ClientSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,6 +795,17 @@ pub struct App {
     pub history_rsrp: VecDeque<f64>,
     pub history_rsrq: VecDeque<f64>,
     pub history_sinr: VecDeque<f64>,
+    /// When each sample of `history_dl` and `history_ul` was read, unix ms,
+    /// one stamp per sample. The plots place a sample by its own read time,
+    /// so a late read, a pause or a missed tier leaves a gap where the time
+    /// went instead of sliding every older sample one interval to the right.
+    pub history_at: VecDeque<u64>,
+    /// The read times of `history_rsrp`, `history_rsrq` and `history_sinr`,
+    /// kept apart because a radio ring skips a read whose value is out of
+    /// range while the rate rings keep every read.
+    pub history_rsrp_at: VecDeque<u64>,
+    pub history_rsrq_at: VecDeque<u64>,
+    pub history_sinr_at: VecDeque<u64>,
     pub last_ok: Option<Instant>,
     pub last_poll_ms: u128,
     /// When each tier last answered, from the worker's event. Empty on a
@@ -758,6 +941,20 @@ pub struct App {
     /// Owner of the TUI ping run.
     pub ping_runs: crate::network::RunLedger,
     pub client_sort: SortKey,
+    pub client_filter: ClientFilter,
+    /// The Clients search over name, IP and MAC; empty means none.
+    pub client_query: String,
+    /// The device the Clients cursor is on, so a re-read, a sort, a filter or a
+    /// resize keeps it selected. `client_sel` is the fallback index when the
+    /// device is not in the list.
+    pub client_key: Option<String>,
+    pub client_seen: std::collections::BTreeMap<String, ClientSeen>,
+    /// Client reads this run has seen.
+    pub client_reads: u32,
+    /// Newest first, at most `CLIENT_EVENTS_CAP`.
+    pub client_events: VecDeque<ClientEvent>,
+    /// Read times for the Device tab, filled by the event loop.
+    pub reads: ReadRing,
     /// Row under the cursor in the dashboard table, which is filtered, so it
     /// cannot share `client_sel` with the Clients tab's unfiltered list.
     pub dash_sel: usize,
@@ -767,6 +964,8 @@ pub struct App {
     // --- M5 ---
     pub extras: Option<DeviceExtras>,
     pub extras_requested: bool,
+    /// When the last extras answer or inbox page arrived, in this process.
+    pub extras_at: Option<Instant>,
     pub event_log: VecDeque<LogEntry>,
     /// The events feed: a window over `event_log` that can hold its place.
     pub events_open: bool,
@@ -910,6 +1109,10 @@ impl App {
             history_rsrp: VecDeque::with_capacity(HISTORY),
             history_rsrq: VecDeque::with_capacity(HISTORY),
             history_sinr: VecDeque::with_capacity(HISTORY),
+            history_at: VecDeque::with_capacity(HISTORY),
+            history_rsrp_at: VecDeque::with_capacity(HISTORY),
+            history_rsrq_at: VecDeque::with_capacity(HISTORY),
+            history_sinr_at: VecDeque::with_capacity(HISTORY),
             last_ok: None,
             last_poll_ms: 0,
             align_samples: VecDeque::new(),
@@ -975,12 +1178,20 @@ impl App {
             net: Default::default(),
             ping_runs: crate::network::RunLedger::default(),
             client_sort: SortKey::Name,
+            client_filter: ClientFilter::All,
+            client_query: String::new(),
+            client_key: None,
+            client_seen: Default::default(),
+            client_reads: 0,
+            client_events: VecDeque::new(),
+            reads: ReadRing::default(),
             dash_sel: 0,
             dash_filter: DashFilter::All,
             notice: None,
             dns_preset: 0,
             extras: None,
             extras_requested: false,
+            extras_at: None,
             event_log: VecDeque::new(),
             events_open: false,
             detail_open: false,
@@ -1046,6 +1257,7 @@ impl App {
         // would both duplicate the sample and break the spacing the plots assume.
         let radio_at = self.stamps.get(crate::worker::Tier::Radio);
         let new_sample = radio_at.is_none() || self.last_sample_at != radio_at;
+        let mut sample_at = 0;
         if new_sample {
             self.last_sample_at = radio_at;
             let observed = self
@@ -1122,13 +1334,20 @@ impl App {
                     }
                 }
             }
+            // The read's own time: the replayed instant, the moment the radio
+            // tier answered, or the preview's snapshot time; a frame with none
+            // of them is stamped when it arrives.
+            sample_at = observed.unwrap_or_else(|| self.net.now());
             self.history_dl.push_back(snap.traffic.dl_rate_bytes as f64);
             self.history_ul.push_back(snap.traffic.ul_rate_bytes as f64);
-            while self.history_dl.len() > HISTORY {
-                self.history_dl.pop_front();
+            self.history_at.push_back(sample_at);
+            for q in [&mut self.history_dl, &mut self.history_ul] {
+                while q.len() > HISTORY {
+                    q.pop_front();
+                }
             }
-            while self.history_ul.len() > HISTORY {
-                self.history_ul.pop_front();
+            while self.history_at.len() > HISTORY {
+                self.history_at.pop_front();
             }
         }
         // What the device itself reported while a test ran: a consistency check
@@ -1138,24 +1357,41 @@ impl App {
             self.speed_peak_ul = self.speed_peak_ul.max(snap.traffic.ul_rate_bytes);
         }
         // A value outside the accept range is not a reading a chart may draw.
-        let push =
-            |q: &mut VecDeque<f64>, v: Option<f32>, range: crate::network::radio::MetricRange| {
-                if let Some(x) = v.filter(|x| range.holds(*x)) {
-                    q.push_back(x as f64);
-                    while q.len() > HISTORY {
-                        q.pop_front();
-                    }
+        let push = |q: &mut VecDeque<f64>,
+                    at: &mut VecDeque<u64>,
+                    v: Option<f32>,
+                    range: crate::network::radio::MetricRange| {
+            if let Some(x) = v.filter(|x| range.holds(*x)) {
+                q.push_back(x as f64);
+                at.push_back(sample_at);
+                while q.len() > HISTORY {
+                    q.pop_front();
                 }
-            };
+                while at.len() > HISTORY {
+                    at.pop_front();
+                }
+            }
+        };
         if new_sample {
             let accept = crate::network::radio::RADIO_ACCEPT_RANGE;
             push(
                 &mut self.history_rsrp,
+                &mut self.history_rsrp_at,
                 snap.signal.rsrp_dbm,
                 accept.rsrp_dbm,
             );
-            push(&mut self.history_rsrq, snap.signal.rsrq_db, accept.rsrq_db);
-            push(&mut self.history_sinr, snap.signal.sinr_db, accept.sinr_db);
+            push(
+                &mut self.history_rsrq,
+                &mut self.history_rsrq_at,
+                snap.signal.rsrq_db,
+                accept.rsrq_db,
+            );
+            push(
+                &mut self.history_sinr,
+                &mut self.history_sinr_at,
+                snap.signal.sinr_db,
+                accept.sinr_db,
+            );
         }
 
         if let Some(c) = snap.clients.len().checked_sub(1) {
@@ -1257,6 +1493,7 @@ impl App {
             }
         }
         self.extras_requested = false;
+        self.extras_at = Some(Instant::now());
         self.extras = Some(extras);
     }
 
@@ -1273,6 +1510,7 @@ impl App {
         if total.is_some() {
             self.sms.total = total;
         }
+        self.extras_at = Some(Instant::now());
         let extras = self.extras.get_or_insert_with(DeviceExtras::default);
         extras.sms_inbox = messages;
         extras.sms_error = error;
@@ -1809,12 +2047,37 @@ impl App {
             .samples()
             .next_back()
             .map_or_else(|| self.net.now().saturating_add(cadence), |s| s.at_ms);
+        // A ring whose stamps do not pair one to one with its values (a test
+        // filled the values by hand) stays unstamped, so the plots fall back
+        // to the cadence instead of pairing a value with another one's time.
+        let rates_stamped = self.history_at.len() == self.history_dl.len();
+        let radio_stamped = [
+            self.history_rsrp_at.len() == self.history_rsrp.len(),
+            self.history_rsrq_at.len() == self.history_rsrq.len(),
+            self.history_sinr_at.len() == self.history_sinr.len(),
+        ];
+        if !rates_stamped {
+            self.history_at.clear();
+        }
+        for (ok, at) in radio_stamped.into_iter().zip([
+            &mut self.history_rsrp_at,
+            &mut self.history_rsrq_at,
+            &mut self.history_sinr_at,
+        ]) {
+            if !ok {
+                at.clear();
+            }
+        }
         for i in 0..samples {
+            let stamp = end.saturating_sub(((samples - i) as u64).saturating_mul(cadence));
             let phase = i as f64 * 0.17;
             let swing = 0.25 + 0.6 * phase.sin().abs() + 0.15 * noise();
             self.history_dl.push_back(dl * swing);
             self.history_ul
                 .push_back(ul * (0.5 + 0.5 * (phase * 1.7).sin().abs()));
+            if rates_stamped {
+                self.history_at.push_back(stamp);
+            }
             // Clamped to the fixed domains the signal charts draw with, so a
             // sample never falls outside the scale and leaves a hole in the row.
             let p = (rsrp + 14.0 * (phase * 0.6).sin() + 3.0 * noise()).clamp(-139.0, -45.0);
@@ -1823,6 +2086,15 @@ impl App {
             self.history_rsrp.push_back(p);
             self.history_rsrq.push_back(q);
             self.history_sinr.push_back(n);
+            for (ok, at) in radio_stamped.into_iter().zip([
+                &mut self.history_rsrp_at,
+                &mut self.history_rsrq_at,
+                &mut self.history_sinr_at,
+            ]) {
+                if ok {
+                    at.push_back(stamp);
+                }
+            }
             let back = (samples - i) as u64 * cadence;
             if let Some(at_ms) = end.checked_sub(back) {
                 self.net.radio.push(crate::network::radio::RadioSample {
@@ -1843,6 +2115,16 @@ impl App {
         ] {
             while q.len() > HISTORY {
                 q.pop_front();
+            }
+        }
+        for at in [
+            &mut self.history_at,
+            &mut self.history_rsrp_at,
+            &mut self.history_rsrq_at,
+            &mut self.history_sinr_at,
+        ] {
+            while at.len() > HISTORY {
+                at.pop_front();
             }
         }
         // The alignment tab reads the same synthetic session, one sample a
@@ -2254,15 +2536,9 @@ impl App {
         self.needs_draw = true;
     }
 
+    /// The radio read has gone unanswered past [`late`] at this period.
     pub fn stale(&self) -> bool {
-        // Three periods, but never less than three seconds: the signal read is
-        // bimodal on this firmware (measured 2026-11-19: p95 1575 ms, max
-        // 1640 ms), so a 600 ms period with a bare 1.8 s rule would flag the
-        // firmware's own tail as a dead session.
-        let floor = self.refresh_ms.max(2_000);
-        self.age()
-            .map(|a| a.as_millis() as u64 > floor.saturating_mul(3))
-            .unwrap_or(false)
+        self.age().is_some_and(|a| late(a, self.refresh_ms))
     }
 
     pub fn signal_quality(&self) -> &'static str {
@@ -2304,12 +2580,32 @@ impl App {
         }
     }
 
+    /// Move the Clients cursor over the unified list the tab draws, and pin
+    /// the device it lands on.
     pub fn client_cursor(&mut self, delta: isize) {
-        let len = self.sorted_len() as isize;
-        if len == 0 {
-            return;
+        let (sel, key) = {
+            let rows = crate::ui::hosts_view::host_rows(self);
+            if rows.is_empty() {
+                return;
+            }
+            let at = self.selected_host(&rows).unwrap_or(0) as isize;
+            let sel = (at + delta).clamp(0, rows.len() as isize - 1) as usize;
+            (sel, rows[sel].key())
+        };
+        self.client_sel = sel;
+        self.client_key = key;
+    }
+
+    /// The row of `rows` under the Clients cursor: the pinned device when the
+    /// list holds it, else the fallback index.
+    pub fn selected_host(&self, rows: &[crate::ui::hosts_view::HostRow]) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
         }
-        self.client_sel = (self.client_sel as isize + delta).clamp(0, len - 1) as usize;
+        self.client_key
+            .as_ref()
+            .and_then(|key| rows.iter().position(|r| r.key().as_ref() == Some(key)))
+            .or(Some(self.client_sel.min(rows.len() - 1)))
     }
 
     pub fn sort_next(&mut self) {
@@ -2326,8 +2622,187 @@ impl App {
             .collect()
     }
 
+    pub fn client_filter_next(&mut self) {
+        self.client_filter = self.client_filter.next();
+    }
+
+    /// Whether a search or a filter narrows the Clients list.
+    pub fn client_narrowed(&self) -> bool {
+        self.client_filter != ClientFilter::All || !self.client_query.is_empty()
+    }
+
+    /// Esc on Clients: drop the search and the filter. `false` when neither
+    /// was set, so the key can fall through.
+    pub fn client_clear(&mut self) -> bool {
+        let set = self.client_filter != ClientFilter::All || !self.client_query.is_empty();
+        self.client_filter = ClientFilter::All;
+        self.client_query.clear();
+        set
+    }
+
+    /// Fold one client read into what this run has seen: who is listed, who
+    /// has been missing for `CLIENT_GONE_AFTER` reads, whose IP moved. A list
+    /// the firmware refused this time is not read as everyone leaving.
+    pub fn note_clients_read(&mut self) {
+        let Some(snap) = self.snap.as_ref() else {
+            return;
+        };
+        let at = snap.generated_at;
+        let wifi_read = !snap.unsupported.iter().any(|id| id == "clients");
+        let wired_read = snap.wired_hosts.is_some();
+        let mut now: std::collections::BTreeMap<String, (Option<String>, Option<String>, bool)> =
+            Default::default();
+        if wifi_read {
+            for c in &snap.clients {
+                if let Some(key) = mac_key(c.mac.as_deref()) {
+                    now.entry(key)
+                        .or_insert((c.name.clone(), c.ip.clone(), false));
+                }
+            }
+        }
+        for h in snap.wired_hosts.iter().flatten() {
+            if let Some(key) = mac_key(h.mac.as_deref()) {
+                now.entry(key)
+                    .or_insert((h.name.clone(), h.ip.clone(), true));
+            }
+        }
+        let first = self.client_reads == 0;
+        self.client_reads = self.client_reads.saturating_add(1);
+        let mut events = Vec::new();
+        let label = |name: &Option<String>| name.clone().unwrap_or_else(|| "(unnamed)".into());
+        for (key, seen) in self.client_seen.iter_mut() {
+            if now.contains_key(key) {
+                continue;
+            }
+            let read = if seen.wired { wired_read } else { wifi_read };
+            if !read {
+                // A list the firmware did not send this time is no read for
+                // its devices: no mark, no miss.
+                continue;
+            }
+            seen.marks <<= 1;
+            seen.reads = seen.reads.saturating_add(1);
+            seen.missed = seen.missed.saturating_add(1);
+            if seen.missed == CLIENT_GONE_AFTER && !seen.gone {
+                seen.gone = true;
+                events.push(ClientEvent {
+                    at,
+                    kind: "left",
+                    key: Some(key.clone()),
+                    text: format!(
+                        "{} · not listed for {} client reads",
+                        label(&seen.name),
+                        seen.missed
+                    ),
+                });
+            }
+        }
+        let (mut n_wifi, mut n_wired) = (0, 0);
+        for (key, (name, ip, wired)) in now {
+            if wired {
+                n_wired += 1;
+            } else {
+                n_wifi += 1;
+            }
+            let via = if wired { "LAN" } else { "Wi-Fi" };
+            match self.client_seen.get_mut(&key) {
+                Some(seen) => {
+                    seen.marks = (seen.marks << 1) | 1;
+                    seen.reads = seen.reads.saturating_add(1);
+                    seen.listed = seen.listed.saturating_add(1);
+                    if seen.gone {
+                        events.push(ClientEvent {
+                            at,
+                            kind: "back",
+                            key: Some(key.clone()),
+                            text: format!("{} · {via}", label(&name)),
+                        });
+                    }
+                    if let (Some(old), Some(new)) = (&seen.ip, &ip) {
+                        if old != new {
+                            seen.changes = seen.changes.saturating_add(1);
+                            events.push(ClientEvent {
+                                at,
+                                kind: "ip",
+                                key: Some(key.clone()),
+                                text: format!("{} · {old} → {new}", label(&name)),
+                            });
+                        }
+                    }
+                    seen.name = name;
+                    seen.ip = ip.or(seen.ip.take());
+                    seen.wired = wired;
+                    seen.last_at = at;
+                    seen.missed = 0;
+                    seen.gone = false;
+                }
+                None => {
+                    if !first {
+                        events.push(ClientEvent {
+                            at,
+                            kind: "joined",
+                            key: Some(key.clone()),
+                            text: format!(
+                                "{} · {via} · {}",
+                                label(&name),
+                                ip.as_deref().unwrap_or("no IP")
+                            ),
+                        });
+                    }
+                    self.client_seen.insert(
+                        key,
+                        ClientSeen {
+                            name,
+                            ip,
+                            wired,
+                            first_at: at,
+                            last_at: at,
+                            marks: 1,
+                            reads: 1,
+                            listed: 1,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        if first {
+            events.push(ClientEvent {
+                at,
+                kind: "start",
+                key: None,
+                text: format!(
+                    "{} with a MAC · {n_wifi} Wi-Fi + {n_wired} LAN",
+                    n_wifi + n_wired
+                ),
+            });
+        }
+        while self.client_seen.len() > CLIENT_SEEN_CAP {
+            // The device listed longest ago leaves first, gone ones before
+            // any that is still listed.
+            let Some(oldest) = self
+                .client_seen
+                .iter()
+                .min_by_key(|(_, s)| (!s.gone, s.last_at))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.client_seen.remove(&oldest);
+        }
+        for event in events {
+            self.client_events.push_front(event);
+        }
+        self.client_events.truncate(CLIENT_EVENTS_CAP);
+    }
+
+    /// Seconds this run has been watching the router.
+    pub fn watching_secs(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+
     pub fn dash_cursor(&mut self, delta: isize) {
-        let len = self.dash_clients().len() as isize;
+        let len = crate::ui::hosts_view::dash_rows(self).len() as isize;
         if len == 0 {
             self.dash_sel = 0;
             return;
@@ -2340,23 +2815,27 @@ impl App {
         self.dash_sel = 0;
     }
 
-    /// Open the row under the dashboard cursor in its own section, with that
-    /// client still selected there. `false` when the table is empty.
+    /// Open the row under the dashboard cursor in the Clients section, with
+    /// that device still selected there. `false` when the table is empty.
     pub fn dash_open_client(&mut self) -> bool {
-        let Some(ip) = self
-            .dash_clients()
-            .get(self.dash_sel)
-            .and_then(|c| c.ip.clone())
-        else {
-            return false;
+        let (key, ip) = {
+            let rows = crate::ui::hosts_view::dash_rows(self);
+            let Some(row) = rows.get(self.dash_sel) else {
+                return false;
+            };
+            (row.key(), row.ip().map(str::to_string))
         };
         if let Some(i) = self
             .sorted_clients()
             .iter()
-            .position(|c| c.ip.as_ref() == Some(&ip))
+            .position(|c| ip.is_some() && c.ip == ip)
         {
             self.client_sel = i;
         }
+        // The Clients list must show the row the dashboard opened.
+        self.client_filter = ClientFilter::All;
+        self.client_query.clear();
+        self.client_key = key;
         self.tab = Tab::Clients;
         true
     }
@@ -2657,6 +3136,13 @@ impl App {
         }
     }
 
+    /// True while a recording plays. A recording keeps snapshots and Network
+    /// data only: read timings, client reads and writes do not exist in it, so
+    /// a panel built on them says "not recorded" instead of "not yet".
+    pub fn replaying(&self) -> bool {
+        self.net.replay.is_some()
+    }
+
     /// A snapshot without the month counter on a ledger that counts against it,
     /// while the firmware never refused the counter: the read failed, the
     /// counter was not withdrawn. A refusal names `quota` in `unsupported`
@@ -2854,6 +3340,7 @@ impl App {
                 ("dns primary,secondary", format!("{p},{s}"))
             }
             InputKind::RestartConfirm => ("type REBOOT to restart the router", String::new()),
+            InputKind::ClientSearch => ("search name, IP or MAC", self.client_query.clone()),
         };
         self.input = Some(Input { kind, label, value });
     }
@@ -2946,7 +3433,7 @@ pub fn restart_allowed(typed: &str) -> bool {
 }
 
 /// Sort addresses numerically, not lexically (192.168.8.104 < 192.168.8.20 is wrong).
-fn ip_key(ip: &str) -> (u32, u32, u32, u32) {
+pub(crate) fn ip_key(ip: &str) -> (u32, u32, u32, u32) {
     let mut parts = ip.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
@@ -2962,6 +3449,15 @@ pub fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// An answer is late after three periods, the period counted as no less than
+/// two seconds: the signal read is bimodal on H122-373 (WEBUI 11.0.2.21,
+/// measured 2026-11-19: p95 1575 ms, max 1640 ms), so a 600 ms period with a bare 1.8 s
+/// rule would flag the firmware's own tail as a dead session. The header and
+/// every FRESHNESS row use this one rule.
+pub(crate) fn late(age: Duration, period_ms: u64) -> bool {
+    age.as_millis() > u128::from(period_ms.max(2_000)) * 3
 }
 
 /// The frozen snapshot every render and state test starts from. Public so the
@@ -3941,6 +4437,110 @@ mod tests {
         }
         assert_eq!(app.history_dl.len(), HISTORY);
         assert_eq!(*app.history_dl.back().unwrap(), (HISTORY + 39) as f64);
+        assert_eq!(app.history_at.len(), HISTORY, "one stamp per sample");
+    }
+
+    /// A replayed frame stamps its samples with the recorded instant, so the
+    /// plots measure the recording and not how fast it is played back, and a
+    /// radio ring that skips an out-of-range read skips its stamp with it.
+    #[test]
+    fn every_sample_carries_the_time_it_was_read() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            600,
+        );
+        let start = 1_765_000_000u64;
+        for i in 0..(HISTORY as u64 + 10) {
+            // Recorded 5 s apart with one late read: the gap stays in the stamps.
+            let at = start + i * 5 + if i >= 100 { 40 } else { 0 };
+            app.net.replay_frame(at, None);
+            let mut s = Snapshot::default();
+            s.signal.rsrp_dbm = Some(if i % 4 == 0 { 20.0 } else { -95.0 });
+            s.signal.sinr_db = Some(8.0);
+            app.on_snapshot(s, 0);
+        }
+        for (values, stamps) in [
+            (&app.history_dl, &app.history_at),
+            (&app.history_sinr, &app.history_sinr_at),
+            (&app.history_rsrp, &app.history_rsrp_at),
+        ] {
+            assert_eq!(values.len(), stamps.len(), "one stamp per value");
+            assert!(stamps.len() <= HISTORY, "bounded like the values");
+        }
+        let newest = start + (HISTORY as u64 + 9) * 5 + 40;
+        assert_eq!(app.history_at.back(), Some(&(newest * 1000)));
+        let steps: Vec<u64> = app
+            .history_at
+            .iter()
+            .zip(app.history_at.iter().skip(1))
+            .map(|(a, b)| b - a)
+            .collect();
+        assert_eq!(
+            steps.iter().filter(|d| **d == 45_000).count(),
+            1,
+            "the late read keeps its 45 s step"
+        );
+        assert!(steps.iter().all(|d| *d == 5_000 || *d == 45_000));
+        assert!(
+            app.history_rsrp_at
+                .iter()
+                .all(|at| !(at / 1000 - start).is_multiple_of(20)),
+            "an out-of-range RSRP read leaves no stamp"
+        );
+        assert!(app.history_rsrp.len() < app.history_dl.len());
+    }
+
+    /// A pause and a new interval stay in the stamps: the pause is one long
+    /// step, and the reads after it are spaced by the interval they were taken
+    /// at, so the charts place them by time whatever the setting was.
+    #[test]
+    fn a_pause_and_a_new_interval_stay_in_the_stamps() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            600,
+        );
+        let read = |app: &mut App, at: u64| {
+            app.net.replay_frame(at, None);
+            let mut s = Snapshot::default();
+            s.signal.sinr_db = Some(8.0);
+            app.on_snapshot(s, 0);
+        };
+        let mut at = 1_765_000_000u64;
+        for _ in 0..20 {
+            at += 1;
+            read(&mut app, at);
+        }
+        at += 30;
+        app.adjust_refresh(1_400);
+        assert_eq!(app.refresh_ms, 2_000);
+        for _ in 0..10 {
+            at += 2;
+            read(&mut app, at);
+        }
+        let steps: Vec<u64> = app
+            .history_at
+            .iter()
+            .zip(app.history_at.iter().skip(1))
+            .map(|(a, b)| b - a)
+            .collect();
+        assert_eq!(steps.len(), 29);
+        assert_eq!(steps.iter().filter(|d| **d == 1_000).count(), 19);
+        assert_eq!(
+            steps.iter().filter(|d| **d == 32_000).count(),
+            1,
+            "the pause"
+        );
+        assert_eq!(steps.iter().filter(|d| **d == 2_000).count(), 9);
+        assert_eq!(
+            app.history_sinr_at, app.history_at,
+            "one clock for both rings"
+        );
     }
 
     #[test]
@@ -3977,6 +4577,29 @@ mod tests {
         assert!(!app.stale(), "1.9 s is not stale at a 600 ms period");
         app.last_ok = Some(Instant::now() - Duration::from_secs(7));
         assert!(app.stale(), "seven seconds is past three periods");
+    }
+
+    /// The header and the FRESHNESS row of the radio read call the same age
+    /// stale: one rule, not one per panel.
+    #[test]
+    fn the_header_and_the_freshness_rows_share_one_stale_rule() {
+        use crate::worker::Tier;
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            600,
+        );
+        for (secs, stale) in [(4u64, false), (7, true)] {
+            let at = Instant::now() - Duration::from_secs(secs);
+            app.last_ok = Some(at);
+            app.stamps.set(Tier::Radio, at);
+            let rows = crate::ui::device_view::freshness_rows(&app);
+            let radio = &rows[Tier::ALL.iter().position(|t| *t == Tier::Radio).unwrap()];
+            assert_eq!(app.stale(), stale, "{secs} s header");
+            assert_eq!(radio.3, Some(!stale), "{secs} s FRESHNESS {radio:?}");
+        }
     }
 
     /// The history rings are the signal series: a clients tick carries the same
@@ -4229,6 +4852,14 @@ mod tests {
             2000,
         );
         app.demo_history(120);
+        assert_eq!(app.history_at.len(), 120, "the synthetic reads are stamped");
+        assert!(
+            app.history_at
+                .iter()
+                .zip(app.history_at.iter().skip(1))
+                .all(|(a, b)| b - a == 2_000),
+            "one radio cadence apart"
+        );
         assert_eq!(app.history_rsrp.len(), 120);
         assert_eq!(app.history_sinr.len(), 120);
         assert_eq!(app.history_dl.len(), 120);

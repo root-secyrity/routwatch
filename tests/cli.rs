@@ -256,6 +256,59 @@ fn preview_redact_hides_the_sms_sender_and_body() {
     assert!(text.contains("(hidden)"), "{text}");
 }
 
+/// `--redact` masks who the devices are, never how many there are: the count
+/// line and the known-hosts panel read the same with and without it, and no
+/// MAC or LAN address of the fixture reaches the masked frame.
+#[test]
+fn preview_redact_keeps_the_device_count_and_the_known_hosts() {
+    let cfg = config("clients-redact", 250);
+    let base = [
+        "--config",
+        cfg.to_str().unwrap(),
+        "preview",
+        "--tab",
+        "clients",
+        "--fixture",
+        "fixtures/sample-snapshot.json",
+        "--size",
+        "160x45",
+    ];
+    let count = |text: &str| {
+        text.lines()
+            .find(|l| l.contains(" devices · Wi-Fi "))
+            .and_then(|l| l.split('┃').find(|part| part.contains(" devices · Wi-Fi ")))
+            .map(|part| part.trim().to_string())
+    };
+    let open = run(&base, &[]);
+    assert!(open.status.success(), "stderr: {}", stderr(&open));
+    let plain = stdout(&open);
+    assert!(
+        plain.contains("02:00:00:00:00:01"),
+        "the plain frame shows a MAC"
+    );
+    let mut args = base.to_vec();
+    args.push("--redact");
+    let out = run(&args, &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let masked = stdout(&out);
+    let line = count(&plain);
+    assert!(line.is_some(), "no count line:\n{plain}");
+    assert_eq!(count(&masked), line, "masked frame:\n{masked}");
+    for text in [&plain, &masked] {
+        assert!(
+            text.contains("KNOWN"),
+            "the known hosts panel is drawn:\n{text}"
+        );
+    }
+    for raw in ["02:00:00:00:00", "192.168.8.1", "living-room-tv", "TestNet"] {
+        assert!(!masked.contains(raw), "{raw} leaked:\n{masked}");
+    }
+    assert!(
+        masked.contains("(mac 5)"),
+        "five devices keep five stand-ins"
+    );
+}
+
 /// `--redact` on a preview hides the router address on every tab, in the Full
 /// and the Dense view, as text and as ANSI: the status row names it hidden and
 /// no other row prints it. The fixture carries a synthetic address so a hit
@@ -904,7 +957,7 @@ fn preview_with_a_fixture_never_reads_the_real_ledger() {
     let out = run(&plain, &envs);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.contains("USAGE"), "the usage panel vanished\n{text}");
+    assert!(text.contains("LEDGER"), "the ledger panel vanished\n{text}");
     assert!(
         !text.contains("777.00 GiB"),
         "a fixture preview read the real ledger\n{text}"

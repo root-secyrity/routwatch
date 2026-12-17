@@ -1,14 +1,19 @@
 //! Frame composition: header, tab bar, body, status line, help overlay.
 
+pub(crate) mod adapt;
 pub mod chart;
 pub mod dash;
 #[cfg(test)]
 mod dash_tests;
+pub mod device_view;
 pub mod help;
+pub mod hosts_view;
+pub mod inbox_view;
 pub mod kitty;
 pub mod network;
 pub mod tabs;
 pub mod tiles;
+pub mod usage_view;
 pub mod widgets;
 
 use crate::app::{App, Tab};
@@ -192,7 +197,11 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
         ("view", app.view.name().to_string(), "v cycles"),
         ("graph", app.graph.name().to_string(), "config only"),
         ("refresh", format!("{} ms", app.refresh_ms), "[ / ] adjust"),
-        ("budget", format!("{:.0} GB", app.budget_gb), "- / + adjust"),
+        (
+            "budget",
+            format!("{:.0} GiB", app.budget_gb),
+            "- / + adjust",
+        ),
         (
             "report",
             if app.report_identity {
@@ -854,7 +863,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // This section's own keys sit next to the global ones. They are the first
     // thing to give up space on a narrow terminal (never `q quit · ? help`).
     // `i events` is discoverability, not a requirement: it is advertised only
-    // when the line can still hold it and still leave room for a hint.
+    // when the line has room left for it (the rule per tab is below).
     const GLOBAL_TAIL: &str = " · q quit · ? help";
     // A notice is bounded by the keys behind it, not by half the row: half the
     // row plus a router name and a key list still overflows 80 columns, and then
@@ -872,15 +881,6 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(text, Style::default().fg(t.danger)));
     }
 
-    let wide_tail = " · i events · q quit · ? help";
-    let tail = if (area.width as usize) > used + wide_tail.chars().count() + 6 {
-        wide_tail
-    } else {
-        GLOBAL_TAIL
-    };
-    let available = (area.width as usize)
-        .saturating_sub(used + tail.chars().count())
-        .saturating_sub(1);
     let hint: std::borrow::Cow<str> = if app.radio_details && app.on_radio_tab() {
         crate::app::Tab::RADIO_DETAILS_HINTS.into()
     } else if app.on_radio_tab() && !app.radio_details_ready() {
@@ -894,6 +894,37 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     } else {
         app.tab.hints().into()
     };
+    let wide_tail = " · i events · q quit · ? help";
+    let hint_cols = if hint.is_empty() {
+        0
+    } else {
+        hint.chars().count() + 3
+    };
+    // On the redesigned tabs the whole hint outranks `i events`, and the wide
+    // tail also keeps the one spare column the line ends with. Bands, Network,
+    // Signal, Align and DNS keep their own status line: `i events` shows as
+    // soon as six columns of hint fit beside it.
+    let own_keys_first = matches!(
+        app.tab,
+        crate::app::Tab::Dashboard
+            | crate::app::Tab::Traffic
+            | crate::app::Tab::Clients
+            | crate::app::Tab::Sms
+            | crate::app::Tab::Device
+    );
+    let wide_room = if own_keys_first {
+        used + hint_cols + wide_tail.chars().count()
+    } else {
+        used + wide_tail.chars().count() + 6
+    };
+    let tail = if (area.width as usize) > wide_room {
+        wide_tail
+    } else {
+        GLOBAL_TAIL
+    };
+    let available = (area.width as usize)
+        .saturating_sub(used + tail.chars().count())
+        .saturating_sub(1);
     if !hint.is_empty() && available >= 20 {
         // " · " costs three columns; the hint gets what is left, no more.
         let room = available.saturating_sub(3);
@@ -914,6 +945,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
         crate::app::InputKind::Target => "Enter select · Esc cancel",
         crate::app::InputKind::PingHost => "Enter run · Esc cancel",
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
+        crate::app::InputKind::ClientSearch => "Enter keeps it · empty clears · Esc cancel",
         crate::app::InputKind::RestartConfirm => {
             "Enter runs it · Esc cancels · this drops the connection"
         }
@@ -1158,10 +1190,24 @@ pub fn render_to_string(app: &App, width: u16, height: u16) -> String {
     let buffer = terminal.backend().buffer();
     let mut out = String::new();
     for y in 0..height {
-        for x in 0..width {
+        for x in printed_cells(buffer, y, width) {
             out.push_str(buffer[(x, y)].symbol());
         }
         out.push('\n');
+    }
+    out
+}
+
+/// The columns of row `y` a terminal prints, as ratatui's own diff does: a
+/// wide glyph covers the cells after it, and the blank the buffer keeps in
+/// them is not printed, so a row is exactly `width` cells on screen.
+fn printed_cells(buffer: &ratatui::buffer::Buffer, y: u16, width: u16) -> Vec<u16> {
+    let mut out = Vec::with_capacity(width as usize);
+    let mut x = 0;
+    while x < width {
+        out.push(x);
+        let w = widgets::width_of(buffer[(x, y)].symbol()).max(1);
+        x = x.saturating_add(w as u16);
     }
     out
 }
@@ -1182,7 +1228,7 @@ pub fn render_ansi(app: &App, width: u16, height: u16) -> String {
     let mut out = String::new();
     for y in 0..height {
         let mut current: Option<Style> = None;
-        for x in 0..width {
+        for x in printed_cells(buffer, y, width) {
             let cell = &buffer[(x, y)];
             let style = Style::default()
                 .fg(cell.fg)
@@ -1475,6 +1521,81 @@ mod tests {
         );
         app.on_snapshot(snap, 432);
         app
+    }
+
+    /// A wide glyph covers two cells and the buffer keeps a blank behind it;
+    /// that blank is not a character of its own. Every preview row is the
+    /// frame's width on every tab, in text and in ANSI, with CJK, emoji,
+    /// Arabic (lam-alef among it) and a combining mark in a client name and
+    /// in a synthetic SMS.
+    #[test]
+    fn preview_rows_keep_the_frame_width_with_wide_glyphs() {
+        let mut snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../../fixtures/sample-snapshot.json"))
+                .expect("fixture snapshot");
+        snap.clients[0].name = Some("桌面电脑🎮 الاستقبال cafe\u{301}".into());
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        app.on_snapshot(snap, 432);
+        app.on_extras(crate::model::DeviceExtras {
+            sms_inbox: vec![crate::model::SmsMessage {
+                index: Some("1".into()),
+                phone: Some("لا 桌".into()),
+                content: Some("الاستقبال لا يعمل 桌面 👍 cafe\u{301}".into()),
+                date: Some("2026-01-02 03:04:05".into()),
+                unread: true,
+            }],
+            ..Default::default()
+        });
+        let plain = |ansi: &str| {
+            let mut out = String::new();
+            let mut esc = false;
+            for c in ansi.chars() {
+                match (esc, c) {
+                    (false, '\x1b') => esc = true,
+                    (true, 'm') => esc = false,
+                    (true, _) => {}
+                    (false, c) => out.push(c),
+                }
+            }
+            out
+        };
+        let mut wide_seen = std::collections::BTreeSet::new();
+        for tab in Tab::ALL {
+            app.select_tab(tab);
+            for (w, h) in [(80, 24), (120, 36)] {
+                let text = render_to_string(&app, w, h);
+                if text.contains('桌') && text.contains("لا") {
+                    wide_seen.insert(format!("{tab:?}"));
+                }
+                for line in text.lines() {
+                    assert_eq!(
+                        widgets::width_of(line),
+                        w as usize,
+                        "{tab:?} {w}x{h} {line:?}"
+                    );
+                }
+                for line in render_ansi(&app, w, h).lines() {
+                    let line = plain(line);
+                    assert_eq!(
+                        widgets::width_of(&line),
+                        w as usize,
+                        "{tab:?} {w}x{h} {line:?}"
+                    );
+                }
+            }
+        }
+        for tab in ["Clients", "Sms"] {
+            assert!(
+                wide_seen.contains(tab),
+                "{tab} drew the samples: {wide_seen:?}"
+            );
+        }
     }
 
     /// Panel titles drawn in a frame: the capital run after a top-left corner.
@@ -2019,7 +2140,7 @@ mod tests {
         let rows: Vec<&str> = frame.lines().collect();
         let top = rows
             .iter()
-            .position(|r| r.contains("CLIENTS"))
+            .position(|r| r.contains("DEVICES"))
             .expect("the clients panel is named");
         let body: Vec<&str> = rows[top + 1..]
             .iter()
@@ -2809,40 +2930,54 @@ mod tests {
 
         let text = render_to_string(&app, 100, 20);
         assert!(
-            text.contains("not exposed by this firmware"),
+            text.contains("Wi-Fi not exposed by this firmware"),
             "the reason is missing:\n{text}"
         );
-        for zero in ["WI-FI · 0", "CLIENTS · 0"] {
-            assert!(
-                !text.contains(zero),
-                "an unmeasured list is still titled as zero:\n{text}"
-            );
-        }
+        assert!(
+            !text.contains("Wi-Fi 0"),
+            "an unmeasured list is still counted as zero:\n{text}"
+        );
 
         // The plain empty case keeps its own wording: no hosts is not a refusal.
         app.snap.as_mut().expect("fixture").unsupported.clear();
         let text = render_to_string(&app, 100, 20);
-        assert!(text.contains("no associated hosts reported"), "{text}");
+        assert!(text.contains("Wi-Fi 0 (5 GHz 0"), "{text}");
         assert!(!text.contains("not exposed by this firmware"), "{text}");
+        let snap = app.snap.as_mut().expect("fixture");
+        snap.wired_hosts = Some(Vec::new());
+        let text = render_to_string(&app, 100, 20);
+        assert!(
+            text.contains("no device in the lists the router sent"),
+            "{text}"
+        );
     }
 
     #[test]
-    fn the_clients_tab_lists_wired_hosts_under_wifi() {
+    fn the_clients_tab_lists_wired_hosts_after_wifi() {
         let mut app = fixture_app();
         app.tab = Tab::Clients;
         let text = render_to_string(&app, 120, 36);
-        let wifi = text.find("WI-FI · 3").unwrap_or_else(|| panic!("{text}"));
-        let wired = text.find("WIRED · 2").unwrap_or_else(|| panic!("{text}"));
-        assert!(wifi < wired, "WIRED sits under WI-FI:\n{text}");
+        assert!(
+            text.contains("Wi-Fi 3 (5 GHz 2 · 2.4 GHz 1) · LAN 2"),
+            "{text}"
+        );
+        let wifi = text
+            .find("living-room-tv")
+            .unwrap_or_else(|| panic!("{text}"));
+        let wired = text.find("nas-box").unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            wifi < wired,
+            "the cable rows follow the Wi-Fi rows:\n{text}"
+        );
         let below = &text[wired..];
-        for cell in ["nas-box", "desk-pc", "1000 Mb/s", "static", "DHCP"] {
-            assert!(below.contains(cell), "{cell}:\n{text}");
+        for cell in ["desk-pc", "1000 Mb/s", "static", "DHCP"] {
+            assert!(text.contains(cell), "{cell}:\n{text}");
         }
-        // At 80 columns every column stays whole.
+        assert!(below.lines().next().unwrap_or("").contains("LAN"), "{text}");
+        // At 80 columns the address source stays in the table.
         let text = render_to_string(&app, 80, 24);
-        let below = &text[text.find("WIRED · 2").unwrap_or_else(|| panic!("{text}"))..];
-        for cell in ["source", "static", "DHCP"] {
-            assert!(below.contains(cell), "{cell} cut at 80x24:\n{text}");
+        for cell in ["conn/addr", "static", "DHCP"] {
+            assert!(text.contains(cell), "{cell} cut at 80x24:\n{text}");
         }
     }
 
@@ -2854,7 +2989,10 @@ mod tests {
         snap.clients.clear();
         snap.unsupported = vec!["clients".into()];
         let text = render_to_string(&app, 120, 36);
-        assert!(text.contains("WI-FI · not exposed"), "{text}");
+        assert!(
+            text.contains("Wi-Fi not exposed by this firmware"),
+            "{text}"
+        );
         assert!(
             text.contains("nas-box"),
             "the cable list is its own read:\n{text}"
@@ -2867,15 +3005,9 @@ mod tests {
         snap.wired_hosts = None;
         snap.unsupported = vec!["wired".into()];
         let text = render_to_string(&app, 120, 36);
-        assert!(text.contains("WI-FI · 3"), "{text}");
+        assert!(text.contains("Wi-Fi 3"), "{text}");
         assert!(text.contains("living-room-tv"), "{text}");
-        let wired = text
-            .find("WIRED · not exposed")
-            .unwrap_or_else(|| panic!("{text}"));
-        assert!(
-            text[wired..].contains("not exposed by this firmware"),
-            "{text}"
-        );
+        assert!(text.contains("LAN not exposed by this firmware"), "{text}");
     }
 
     #[test]
@@ -2919,7 +3051,7 @@ mod tests {
         let mut app = fixture_app();
         app.tab = Tab::Sms;
         let text = render_to_string(&app, 100, 26);
-        assert!(text.contains("COUNTERS"));
+        assert!(text.contains("STORAGE"), "\n{text}");
         assert!(text.contains("press R to read the inbox"));
 
         app.on_extras(crate::model::DeviceExtras {
@@ -4024,6 +4156,64 @@ mod tests {
                 "{tab:?}: global keys must survive"
             );
         }
+        // At the widths the project screenshots, the Clients line still
+        // names every key of its own.
+        app.select_tab(Tab::Clients);
+        for width in [120u16, 160] {
+            let text = render_to_string(&app, width, 36);
+            let status = text.lines().last().unwrap_or_default();
+            for key in Tab::Clients.hints().split(" · ") {
+                assert!(
+                    status.contains(key),
+                    "{width} columns drop {key:?}: {status}"
+                );
+            }
+        }
+
+        // On a redesigned tab `i events` shows from the first width that
+        // holds the whole line plus its one spare column, and not before.
+        for tab in [
+            Tab::Dashboard,
+            Tab::Traffic,
+            Tab::Clients,
+            Tab::Sms,
+            Tab::Device,
+        ] {
+            app.select_tab(tab);
+            let wide = render_to_string(&app, 300, 36);
+            let line = wide
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim_end()
+                .to_string();
+            if !line.contains("i events") {
+                continue;
+            }
+            let need = crate::ui::widgets::width_of(&line) as u16 + 1;
+            let text = render_to_string(&app, need, 36);
+            let status = text.lines().last().unwrap_or_default().trim_end();
+            assert_eq!(status, line, "{tab:?} at {need} columns");
+            let text = render_to_string(&app, need - 1, 36);
+            let status = text.lines().last().unwrap_or_default();
+            assert!(
+                !status.contains("i events"),
+                "{tab:?} at {}: {status}",
+                need - 1
+            );
+        }
+
+        // The tabs outside the redesign keep `i events` ahead of their own
+        // keys: at 120 columns it is shown and the Bands hint is cut first.
+        for tab in [Tab::Bands, Tab::Network, Tab::Signal, Tab::Align, Tab::Dns] {
+            app.select_tab(tab);
+            let text = render_to_string(&app, 120, 36);
+            let status = text.lines().last().unwrap_or_default();
+            assert!(status.contains("i events"), "{tab:?}: {status}");
+            if tab == Tab::Bands {
+                assert!(status.contains("a apply…"), "{status}");
+            }
+        }
 
         // A narrow terminal drops keys, never the global ones.
         app.select_tab(Tab::Bands);
@@ -4797,25 +4987,13 @@ mod tests {
     }
 
     #[test]
-    fn the_traffic_tab_shows_the_usage_table_when_tall() {
+    fn the_traffic_tab_shows_the_ledger_when_tall() {
         let mut app = fixture_app();
         app.tab = Tab::Traffic;
         let text = render_to_string(&app, 120, 34);
-        assert!(text.contains("USAGE"), "{text}");
-        assert!(text.contains("today"));
-        assert!(text.contains("week"));
-        assert!(text.contains("month"));
-    }
-
-    #[test]
-    fn a_short_traffic_tab_names_the_missing_table_instead_of_clipping() {
-        let mut app = fixture_app();
-        app.tab = Tab::Traffic;
-        let text = render_to_string(&app, 80, 24);
-        assert!(text.contains("usage table needs 24 rows"), "{text}");
-        for line in text.lines() {
-            assert!(line.chars().count() <= 80, "a line overflowed: {line:?}");
-        }
+        assert!(text.contains("LEDGER"), "{text}");
+        assert!(text.contains("COUNTERS"), "{text}");
+        assert!(text.contains("cycle"), "{text}");
     }
 
     #[test]
@@ -5152,6 +5330,34 @@ mod tests {
         seen
     }
 
+    /// Value colours of one block on a row: from the label to the block's
+    /// width, so a block drawn beside it on the same row is not counted.
+    fn block_value_colours(
+        buf: &ratatui::buffer::Buffer,
+        y: u16,
+        width: u16,
+        label: &str,
+        label_colour: ratatui::style::Color,
+    ) -> Vec<ratatui::style::Color> {
+        let line: String = (0..width).map(|x| buf[(x, y)].symbol()).collect();
+        let start = line
+            .find(label)
+            .map(|b| line[..b].chars().count() as u16)
+            .unwrap_or_else(|| panic!("{label:?} is not on row {y}"));
+        let end = (start + 36).min(width);
+        let mut seen = Vec::new();
+        for x in start..end {
+            let cell = &buf[(x, y)];
+            if !cell.symbol().trim().is_empty()
+                && cell.fg != label_colour
+                && !seen.contains(&cell.fg)
+            {
+                seen.push(cell.fg);
+            }
+        }
+        seen
+    }
+
     /// Colours of the value part only: everything that is not the dim label.
     fn value_colours(
         buf: &ratatui::buffer::Buffer,
@@ -5180,7 +5386,7 @@ mod tests {
         app.select_tab(Tab::Device);
         let buf = buffer_of(&app, 120, 34);
         let y = row_with(&buf, 120, 34, "uptime");
-        let colours = value_colours(&buf, y, 120, app.theme.dim);
+        let colours = block_value_colours(&buf, y, 120, "uptime", app.theme.dim);
         assert!(
             !colours.is_empty(),
             "the uptime row carries no value glyphs at all"
@@ -5222,7 +5428,7 @@ mod tests {
         let buf = buffer_of(&app, 120, 34);
         for label in ["imei", "serial"] {
             let y = row_with(&buf, 120, 34, label);
-            let colours = value_colours(&buf, y, 120, app.theme.dim);
+            let colours = block_value_colours(&buf, y, 120, label, app.theme.dim);
             assert_eq!(
                 colours.len(),
                 1,
