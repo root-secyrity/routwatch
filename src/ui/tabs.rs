@@ -7586,12 +7586,13 @@ mod tests {
     }
 
     /// Contract pin: wired rows do not alter the Wi-Fi-only output surfaces.
+    /// The dashboard is not one of them: it counts every device, so its count
+    /// follows the same total as the Network tab.
     #[test]
     fn network_hosts_do_not_change_wifi_outputs() {
         let mut app = fixture_app();
         app.tab = Tab::Dashboard;
         let baseline = app.snap.as_ref().unwrap().clone();
-        let dashboard = draw_network(&app, 120, 36);
         let status = crate::headless::status_json(&baseline);
         let waybar =
             serde_json::to_value(crate::headless::status_waybar(Some(&baseline), None)).unwrap();
@@ -7606,7 +7607,9 @@ mod tests {
                 serde_json::to_value(crate::headless::status_waybar(Some(snap), None)).unwrap(),
                 waybar
             );
-            assert_eq!(draw_network(&app, 120, 36), dashboard);
+            let dashboard = draw_network(&app, 120, 36);
+            let devices = format!("devices {} (", super::host_total(snap));
+            assert!(dashboard.contains(&devices), "{devices}\n{dashboard}");
         }
     }
 

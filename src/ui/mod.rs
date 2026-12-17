@@ -1388,7 +1388,7 @@ mod tests {
         let mut app = fixture_app();
         app.history_dl.clear();
         app.history_ul.clear();
-        let frame = crate::ui::render_to_string(&app, 120, 40);
+        let frame = crate::ui::render_to_string(&app, 120, 46);
         assert!(
             frame.contains("waiting for the first sample"),
             "an empty plot must say so"
@@ -1418,7 +1418,8 @@ mod tests {
             app.history_rsrq.push_back(-12.0);
             app.history_sinr.push_back(4.0);
         }
-        let frame = crate::ui::render_to_string(&app, 120, 42);
+        // Two columns: the map has a column wide enough for its statistics.
+        let frame = crate::ui::render_to_string(&app, 200, 55);
         assert!(
             frame.contains("SIGNAL MAP · 240s"),
             "the panel names the window it draws"
@@ -1598,6 +1599,31 @@ mod tests {
         }
     }
 
+    /// A busy inbox, a long event log and the fixture snapshot: the content
+    /// that makes the adaptive tabs trade panels for rows.
+    fn busy_app() -> App {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        for i in 0..150 {
+            app.log(
+                crate::app::LogLevel::Info,
+                format!("synthetic event {i}: a line long enough to need its own row"),
+            );
+        }
+        let mut extras = app.extras.clone().unwrap_or_default();
+        extras.sms_inbox = (0..20)
+            .map(|i| crate::model::SmsMessage {
+                index: Some(format!("{}", 5000 + i)),
+                phone: Some(format!("+00000000{:02}", i % 5)),
+                content: Some("synthetic message body ".repeat(1 + i % 4)),
+                date: Some(format!("2026-01-{:02} 10:{:02}:00", 1 + i, i)),
+                unread: i % 2 == 0,
+            })
+            .collect();
+        app.on_extras(extras);
+        app
+    }
+
     /// Panel titles drawn in a frame: the capital run after a top-left corner.
     fn panel_titles(frame: &str) -> std::collections::BTreeSet<String> {
         let mut out = std::collections::BTreeSet::new();
@@ -1617,6 +1643,215 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The panels a step loses, less the two trades the layouts make by
+    /// priority with no hysteresis: in one dashboard column freshness,
+    /// counters and throughput take turns for the same rows, and on Traffic
+    /// the gaps panel outranks the ledger when a row lets it in.
+    fn lost_panels(tab: Tab, small: &str, big: &str, w: u16) -> Vec<String> {
+        let (a, b) = (panel_titles(small), panel_titles(big));
+        let lost: Vec<String> = a.difference(&b).cloned().collect();
+        let gained: Vec<&String> = b.difference(&a).collect();
+        let only = |names: &[&str]| lost.iter().all(|p| names.contains(&p.as_str()));
+        let traded = !gained.is_empty()
+            && b.len() >= a.len()
+            && match tab {
+                Tab::Dashboard => {
+                    (w < crate::ui::dash::DASH_TWO_COL_W
+                        && only(&["FRESHNESS", "COUNTERS", "THROUGHPUT"]))
+                        // The step onto three columns on a short terminal
+                        // gives FRESHNESS's rows to the map and THROUGHPUT.
+                        || (w == crate::ui::dash::DASH_THREE_COL_W
+                            && only(&["FRESHNESS"])
+                            && gained.len() > lost.len())
+                }
+                Tab::Traffic => only(&["LEDGER"]) && gained.iter().any(|g| *g == "GAPS"),
+                _ => false,
+            };
+        if traded {
+            Vec::new()
+        } else {
+            lost
+        }
+    }
+
+    const ADAPTIVE_TABS: [Tab; 5] = [
+        Tab::Dashboard,
+        Tab::Traffic,
+        Tab::Clients,
+        Tab::Sms,
+        Tab::Device,
+    ];
+
+    /// One column wider never hides a panel the narrower frame drew.
+    #[test]
+    fn a_wider_step_keeps_every_panel() {
+        let mut app = busy_app();
+        for tab in ADAPTIVE_TABS {
+            app.select_tab(tab);
+            for h in [24u16, 36, 46, 60] {
+                let mut prev = render_to_string(&app, 80, h);
+                for w in 81u16..=240 {
+                    let next = render_to_string(&app, w, h);
+                    let lost = lost_panels(tab, &prev, &next, w);
+                    assert!(
+                        lost.is_empty(),
+                        "{tab:?} {}x{h} -> {w}x{h} loses {lost:?}\n{next}",
+                        w - 1
+                    );
+                    prev = next;
+                }
+            }
+        }
+    }
+
+    /// On a short terminal the step onto three columns gives FRESHNESS's rows
+    /// to SIGNAL MAP and THROUGHPUT, and loses nothing else.
+    #[test]
+    fn the_step_onto_three_columns_trades_only_freshness() {
+        let mut app = fixture_app();
+        app.demo_history(480);
+        app.select_tab(Tab::Dashboard);
+        let w = crate::ui::dash::DASH_THREE_COL_W;
+        let mut traded = 0;
+        for h in 24u16..=60 {
+            let (prev, next) = (
+                render_to_string(&app, w - 1, h),
+                render_to_string(&app, w, h),
+            );
+            let lost = lost_panels(Tab::Dashboard, &prev, &next, w);
+            assert!(lost.is_empty(), "{}x{h} -> {w}x{h} loses {lost:?}", w - 1);
+            if panel_titles(&prev).contains("FRESHNESS")
+                && !panel_titles(&next).contains("FRESHNESS")
+            {
+                traded += 1;
+                assert!(
+                    panel_titles(&next).contains("SIGNAL MAP"),
+                    "{w}x{h}\n{next}"
+                );
+                assert!(
+                    panel_titles(&next).contains("THROUGHPUT"),
+                    "{w}x{h}\n{next}"
+                );
+            }
+        }
+        assert!(traded > 0, "the short three-column frame is reached");
+    }
+
+    /// One row taller never hides a panel the shorter frame drew.
+    #[test]
+    fn a_taller_step_keeps_every_panel() {
+        let mut app = busy_app();
+        for tab in ADAPTIVE_TABS {
+            app.select_tab(tab);
+            for w in [80u16, 104, 105, 139, 140, 200, 240] {
+                let mut prev = render_to_string(&app, w, 24);
+                for h in 25u16..=70 {
+                    let next = render_to_string(&app, w, h);
+                    let lost = lost_panels(tab, &prev, &next, w);
+                    assert!(
+                        lost.is_empty(),
+                        "{tab:?} {w}x{} -> {w}x{h} loses {lost:?}\n{next}",
+                        h - 1
+                    );
+                    prev = next;
+                }
+            }
+        }
+    }
+
+    /// A taller Dashboard never lists fewer devices and never drops a panel,
+    /// with a few devices or more than the screen holds, in one, two or
+    /// three columns: an extra row is never paid for with what was shown.
+    #[test]
+    fn a_taller_dashboard_never_lists_fewer_devices() {
+        let few = busy_app();
+        let mut many = busy_app();
+        let mut snap = many.snap.clone().expect("fixture snapshot");
+        let first = snap.clients[0].clone();
+        snap.clients = (0..64u8)
+            .map(|i| {
+                let mut c = first.clone();
+                c.name = Some(format!("zz-device-{i:02}"));
+                c.mac = Some(format!("02:00:00:00:10:{i:02x}"));
+                c.ip = Some(format!("192.168.8.{}", 100 + u16::from(i)));
+                c
+            })
+            .collect();
+        many.on_snapshot(snap, 432);
+        // A device row opens with the heavy wall of the focused list, then
+        // the cursor or its blank, then the name.
+        let listed = |frame: &str| {
+            frame
+                .split("┃ ")
+                .skip(1)
+                .filter(|rest| {
+                    rest.starts_with('▶')
+                        || (rest.starts_with("  ")
+                            && !rest[2..].starts_with([' ', '│'])
+                            && !rest[2..].starts_with("name"))
+                })
+                .count()
+        };
+        for mut app in [few, many] {
+            app.select_tab(Tab::Dashboard);
+            for w in [86u16, 100, 120, 129, 130, 160, 199, 200, 220, 240] {
+                let mut prev = render_to_string(&app, w, 24);
+                for h in 25u16..=70 {
+                    let next = render_to_string(&app, w, h);
+                    let lost: Vec<String> = panel_titles(&prev)
+                        .difference(&panel_titles(&next))
+                        .cloned()
+                        .collect();
+                    assert!(lost.is_empty(), "{w}x{} -> {w}x{h} drops {lost:?}", h - 1);
+                    assert!(
+                        listed(&next) >= listed(&prev),
+                        "{w}x{} -> {w}x{h} lists {} -> {} devices",
+                        h - 1,
+                        listed(&prev),
+                        listed(&next)
+                    );
+                    prev = next;
+                }
+            }
+        }
+    }
+
+    /// A recording keeps snapshots and Network data only. During a replay the
+    /// panels built on read timings, client reads and writes say so, and none
+    /// claims a live session or offers a write key.
+    #[test]
+    fn a_replay_names_what_the_recording_does_not_keep() {
+        let mut app = fixture_app();
+        app.net.replay_frame(1_765_000_000, None);
+        app.select_tab(Tab::Device);
+        let device = render_to_string(&app, 120, 36);
+        for want in [
+            "replay · the router is not contacted",
+            "not recorded · a recording keeps snapshots",
+            "replay: no key writes to a router",
+        ] {
+            assert!(device.contains(want), "{want:?} missing:\n{device}");
+        }
+        for gone in [
+            "not read by this run",
+            "restart the router",
+            "session   live",
+        ] {
+            assert!(
+                !device.contains(gone),
+                "{gone:?} shown in a replay:\n{device}"
+            );
+        }
+        app.select_tab(Tab::Clients);
+        let clients = render_to_string(&app, 120, 36);
+        assert!(
+            clients.contains("client reads are not recorded"),
+            "{clients}"
+        );
+        assert!(!clients.contains("not read yet"), "{clients}");
+        assert!(!clients.contains("no client read yet"), "{clients}");
     }
 
     #[test]
@@ -2675,56 +2910,59 @@ mod tests {
     fn a_short_dashboard_keeps_sinr_before_rsrq() {
         let mut app = fixture_app();
         app.tab = Tab::Dashboard;
-        // The rows of the box whose top border carries `title`, borders included.
-        let boxed = |text: &str, title: &str| -> String {
-            let lines: Vec<&str> = text.lines().collect();
-            let start = lines
-                .iter()
-                .position(|l| l.contains(&format!("┌ {title}")))
-                .unwrap_or_else(|| panic!("{title} is drawn:\n{text}"));
-            let end = lines[start..]
-                .iter()
-                .position(|l| l.starts_with('└'))
-                .map(|i| start + i)
-                .unwrap_or(lines.len() - 1);
-            lines[start..=end].join("\n")
-        };
-        let text = render_to_string(&app, 80, 25);
-        for title in ["RADIO", "SIGNAL MAP"] {
-            let panel = boxed(&text, title);
-            assert!(panel.contains("SINR"), "{title} keeps SINR:\n{panel}");
-            assert!(
-                !panel.contains("RSRQ"),
-                "{title} drops RSRQ first:\n{panel}"
-            );
-        }
+        // METRICS lists SINR before RSRQ, and 80x24 keeps the whole table.
         let text = render_to_string(&app, 80, 24);
-        let radio = boxed(&text, "RADIO");
-        assert!(
-            radio.contains("SINR"),
-            "RADIO keeps SINR at 80x24:\n{radio}"
-        );
+        let at = |m: &str| {
+            text.lines()
+                .position(|l| l.contains(&format!("   {m} ")))
+                .unwrap_or_else(|| panic!("{m} row at 80x24:\n{text}"))
+        };
+        assert!(at("SINR") < at("RSRQ"), "{text}");
+        // The signal map, given fewer rows than it wants, gives up RSRQ before
+        // SINR at every height.
+        let mut seen_short = false;
+        for h in 3u16..=crate::ui::dash::MAP_ROWS {
+            let backend = TestBackend::new(80, h);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+            terminal
+                .draw(|f| {
+                    crate::ui::dash::signal_map(
+                        f,
+                        f.area(),
+                        &app,
+                        crate::ui::dash::Mode { stats: false },
+                    )
+                })
+                .expect("draw map");
+            let buf = terminal.backend().buffer();
+            let rows: Vec<String> = (0..h)
+                .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let has = |m: &str| rows.iter().any(|r| r.contains(&format!("▍{m}")));
+            assert!(!has("RSRQ") || has("SINR"), "{h} rows: {rows:#?}");
+            seen_short |= has("SINR") && !has("RSRQ");
+        }
+        assert!(seen_short, "some short map keeps SINR alone of the two");
     }
 
     #[test]
-    fn a_short_dashboard_drops_the_instrument_band() {
+    fn a_short_dashboard_keeps_its_core_panels() {
         let mut app = fixture_app();
         let mut snap = crate::model::Snapshot::default();
         snap.signal.rsrp_dbm = Some(-95.0);
         app.snap = Some(snap);
         let text = render_to_string(&app, 100, 24);
-        // The instrument band is gone from this layout; what a short terminal
-        // still owes the reader is every zone, one column, no statistics block.
-        for title in ["RADIO", "LINK / SESSION", "SIGNAL MAP", "THROUGHPUT"] {
+        // A short terminal keeps the table, the devices and the log; the
+        // optional panels go first, and none is drawn cut.
+        for title in ["METRICS ·", "DEVICES ·", "EVENTS / ERRORS"] {
             assert!(text.contains(title), "{title} disappeared: {text}");
         }
+        let tops = text.matches('┌').count() + text.matches('┏').count();
+        let bottoms = text.matches('└').count() + text.matches('┗').count();
+        assert_eq!(tops, bottoms, "every panel closes: {text}");
         assert!(
-            !text.contains("min "),
-            "the statistics column needs a width this size does not have: {text}"
-        );
-        assert!(
-            text.contains("1 cell = ") && text.contains("last 240s"),
-            "the cell widens when the plot does not: {text}"
+            text.contains("no device in the lists the router sent"),
+            "{text}"
         );
     }
 
@@ -5499,19 +5737,19 @@ mod tests {
         );
 
         app.select_tab(Tab::Dashboard);
-        let dash = render_to_string(&app, 120, 42);
+        let dash = render_to_string(&app, 200, 55);
         assert!(
             dash.contains("▁▂▃▄▅▆▇█"),
             "the map legend still names its eight levels\n{dash}"
         );
         let radio = dash
             .lines()
-            .find(|l| l.contains("RSRP   -9"))
-            .unwrap_or_else(|| panic!("no radio gauge row\n{dash}"))
+            .find(|l| l.contains("   RSRP  "))
+            .unwrap_or_else(|| panic!("no RSRP metric row\n{dash}"))
             .to_string();
         assert!(
             radio.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
-            "the radio gauge lost its bar: {radio}"
+            "the RSRP trend lost its bar: {radio}"
         );
     }
 

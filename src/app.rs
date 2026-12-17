@@ -2613,15 +2613,6 @@ impl App {
         self.client_sel = 0;
     }
 
-    /// The dashboard table's rows: the client list in display order, narrowed by
-    /// the dashboard filter only.
-    pub fn dash_clients(&self) -> Vec<&Client> {
-        self.sorted_clients()
-            .into_iter()
-            .filter(|c| self.dash_filter.matches(c))
-            .collect()
-    }
-
     pub fn client_filter_next(&mut self) {
         self.client_filter = self.client_filter.next();
     }

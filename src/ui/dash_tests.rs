@@ -1,15 +1,22 @@
-//! The dashboard's seven regions, checked on the rendered buffer.
+//! The dashboard, checked on the rendered buffer.
 //!
-//! These tests read the frame the way a person does: the plot rows are found by
-//! their labels, and a column is a character position. Nothing here reaches the
-//! network. The map's three channels are checked separately: the glyph height
-//! must carry the reading without colour, and the colour is read from the
-//! buffer where the state channel lives.
+//! These tests read the frame the way a person does: rows are found by their
+//! labels, and a column is a character position. Nothing here reaches the
+//! network. The signal map is drawn alone at a fixed width for the tests that
+//! measure its geometry, so where `adapt` places it on the dashboard cannot
+//! move the row they read. The map's three channels are checked separately:
+//! the glyph height must carry the reading without colour, and the colour is
+//! read from the buffer where the state channel lives.
 
 use crate::app::{App, Tab};
 use crate::theme::{GraphStyle, Theme};
-use crate::ui::dash::{DASH_SPLIT_MIN_W, GAP_W, GUTTER_W, RADIO_ROW_MIN_W, STATS_W};
+use crate::ui::dash::{
+    dash_layout, dash_throughput, metric_rows, signal_map, DashNeeds, Mode, DASH_THREE_COL_MAX_H,
+    DASH_THREE_COL_W, DASH_TWO_COL_W, GAP_W, GUTTER_W, MAP_ROWS, STATS_W,
+};
 use crate::ui::{render_to_string, tab_from_key};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 /// The identity colours of the panel contract (see `dash.rs`).
@@ -83,7 +90,8 @@ fn row_in<'a>(frame: &'a str, panel: &str, needle: &str) -> &'a str {
         .iter()
         .position(|l| l.contains(panel))
         .unwrap_or_else(|| panic!("no panel {panel:?}:\n{frame}"));
-    lines[start..]
+    // The rows sit under the title line, which may name the same word.
+    lines[start + 1..]
         .iter()
         .find(|l| l.contains(needle))
         .copied()
@@ -112,14 +120,49 @@ fn is_bar(c: char) -> bool {
     BARS.contains(&c)
 }
 
-/// The frame as a buffer, for the one channel text cannot carry: colour.
-fn buffer_of(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+/// One panel drawn alone into a `width` x `height` buffer.
+fn panel_buffer(width: u16, height: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> Buffer {
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
-    terminal
-        .draw(|f| crate::ui::draw(f, app))
-        .expect("draw dashboard");
+    terminal.draw(|f| draw(f, f.area())).expect("draw panel");
     terminal.backend().buffer().clone()
+}
+
+fn text_of(buf: &Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The signal map alone, as tall as the dashboard draws it and with the
+/// statistics field the dashboard gives a panel of that width.
+fn map_buffer(app: &App, width: u16) -> Buffer {
+    panel_buffer(width, MAP_ROWS, |f, r| {
+        signal_map(
+            f,
+            r,
+            app,
+            Mode {
+                stats: width >= 110,
+            },
+        )
+    })
+}
+
+fn map_frame(app: &App, width: u16) -> String {
+    text_of(&map_buffer(app, width))
+}
+
+/// The dashboard's THROUGHPUT panel alone.
+fn throughput_frame(app: &App, width: u16, height: u16) -> String {
+    text_of(&panel_buffer(width, height, |f, r| {
+        dash_throughput(f, r, app)
+    }))
 }
 
 /// Row index of the line holding `needle`, so a buffer lookup starts from the
@@ -154,48 +197,6 @@ fn newest_cell_colour(
     buf[(1 + GUTTER_W as u16 + last as u16, y)].fg
 }
 
-#[test]
-fn seven_zones_and_no_duplicate_figure() {
-    let frame = render_to_string(&app(120), 120, 42);
-    for title in [
-        "RADIO",
-        "LINK / SESSION",
-        "SIGNAL MAP ·",
-        "THROUGHPUT",
-        "EVENTS / ERRORS",
-    ] {
-        assert_eq!(
-            frame.matches(&format!("┌ {title}")).count(),
-            1,
-            "{title} must own exactly one panel:\n{frame}"
-        );
-    }
-    assert_eq!(frame.matches("┌ CLIENTS · ").count(), 1, "{frame}");
-    // The WAN address lives in LINK / SESSION and nowhere else.
-    assert_eq!(frame.matches("203.0.113.43").count(), 1, "{frame}");
-    // The band and its width are stated once, in RADIO.
-    assert_eq!(frame.matches("2120/1930").count(), 1, "{frame}");
-}
-
-#[test]
-fn signal_map_and_throughput_share_one_time_axis() {
-    let frame = render_to_string(&app(40), 120, 42);
-    let down_row = row_of(&frame, "↓ down");
-    let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
-    // Absolute column of the first drawn cell in each row: the two plots must
-    // start their bar on the same column, not merely look similar.
-    let b = down_row.chars().position(is_bar);
-    let a = map_row.chars().position(is_bar);
-    let (a, b) = (
-        a.expect("the map draws a bar"),
-        b.expect("the strip draws a bar"),
-    );
-    assert_eq!(
-        a, b,
-        "the same sample must start the same column in both plots:\nmap  {map_row}\ndown {down_row}"
-    );
-}
-
 /// Seconds the legend says one cell stands for.
 fn cell_seconds(frame: &str) -> f64 {
     let at = frame
@@ -209,9 +210,9 @@ fn cell_seconds(frame: &str) -> f64 {
 
 #[test]
 fn the_window_stays_240s_while_the_cell_granularity_adapts() {
-    let narrow = render_to_string(&app(120), 80, 24);
+    let narrow = map_frame(&app(120), 80);
     assert!(narrow.contains("last 240s"), "{narrow}");
-    let wide = render_to_string(&app(120), 200, 50);
+    let wide = map_frame(&app(120), 200);
     assert!(wide.contains("last 240s"), "{wide}");
     assert!(
         cell_seconds(&narrow) > cell_seconds(&wide),
@@ -230,7 +231,7 @@ fn an_empty_cell_is_no_sample_not_good_and_not_the_neighbour() {
     // Ten polls at 2 s are twenty seconds of a 240-second window: the left of
     // the plot is blank, and blank is a space, not the newest reading copied
     // back and not a poor bar.
-    let frame = render_to_string(&app(10), 200, 50);
+    let frame = map_frame(&app(10), 200);
     let rsrp = map_cells(&frame, "RSRP");
     let filled = rsrp.chars().filter(|c| is_bar(*c)).count();
     assert!(filled > 0);
@@ -257,7 +258,7 @@ fn a_bucket_shows_its_worst_sample_not_its_average() {
         a.history_rsrp
             .push_back(if i == 60 { -130.0 } else { -60.0 });
     }
-    let frame = render_to_string(&a, 200, 50);
+    let frame = map_frame(&a, 200);
     let rsrp = map_cells(&frame, "RSRP");
     let glyphs: Vec<char> = rsrp.chars().filter(|c| is_bar(*c)).collect();
     let dip = glyphs.iter().filter(|c| **c == '▁').count();
@@ -272,7 +273,7 @@ fn a_bucket_shows_its_worst_sample_not_its_average() {
 fn the_bar_height_alone_separates_the_readings() {
     // The magnitude channel has to survive a terminal that draws every colour
     // the same, so one frame of three readings carries at least three heights.
-    let frame = render_to_string(&app(120), 200, 50);
+    let frame = map_frame(&app(120), 200);
     let rsrp = map_cells(&frame, "RSRP");
     let mut heights: Vec<char> = rsrp.chars().filter(|c| is_bar(*c)).collect();
     heights.sort_unstable();
@@ -284,72 +285,13 @@ fn the_bar_height_alone_separates_the_readings() {
 }
 
 #[test]
-fn a_panel_with_nothing_to_say_collapses_to_one_line() {
-    let frame = render_to_string(&app(120), 120, 42);
-    assert_eq!(
-        frame.matches("not exposed by this firmware").count(),
-        1,
-        "5G takes one line, not a panel:\n{frame}"
-    );
-    assert_eq!(
-        frame.matches("errors 0").count(),
-        1,
-        "no errors is one line inside EVENTS / ERRORS:\n{frame}"
-    );
-}
-
-#[test]
 fn the_insight_line_is_derived_and_disappears_when_samples_are_short() {
-    let short = render_to_string(&app(5), 120, 42);
+    let short = map_frame(&app(5), 120);
     assert!(!short.contains("worst"), "{short}");
 
-    let long = render_to_string(&app(120), 120, 42);
+    let long = map_frame(&app(120), 120);
     assert!(long.contains("worst"), "{long}");
     assert!(long.contains("dips"), "{long}");
-}
-
-#[test]
-fn client_columns_the_firmware_never_reported_are_dropped_not_faked() {
-    let frame = render_to_string(&app(120), 120, 42);
-    let header = row_of(&frame, "name ");
-    assert!(header.contains("ip"), "{header}");
-    assert!(header.contains("band"), "{header}");
-    // `Client` in the model carries no rssi and no rate: the columns are gone,
-    // and no dash stands in for a reading the firmware never sent.
-    assert!(!header.contains("rssi"), "{header}");
-    assert!(!header.contains("rate"), "{header}");
-}
-
-#[test]
-fn enter_on_a_client_opens_the_clients_tab_on_that_client() {
-    let mut a = app(120);
-    a.dash_cursor(1);
-    let wanted = a.dash_clients().get(1).and_then(|c| c.ip.clone());
-    assert!(a.dash_open_client());
-    assert_eq!(a.tab, Tab::Clients);
-    let shown = a.selected_client().and_then(|i| {
-        let list = a.sorted_clients();
-        list[i].ip.clone()
-    });
-    assert_eq!(shown, wanted);
-}
-
-#[test]
-fn the_body_is_filled_and_no_empty_run_exceeds_two_rows() {
-    let frame = render_to_string(&app(120), 120, 42);
-    let lines: Vec<&str> = frame.lines().collect();
-    // Every row of the body belongs to a panel: a gap would be a row with no
-    // box border and no text, and there must be none. Blank rows *inside* a
-    // panel are the padding under its content, not unused screen.
-    for (i, line) in lines.iter().enumerate().skip(2).take(lines.len() - 3) {
-        let has_wall = line.contains('│') || line.contains('┌') || line.contains('└');
-        assert!(has_wall, "row {i} is not part of any panel:\n{frame}");
-    }
-    let last_body = &lines[lines.len() - 2];
-    assert!(
-        last_body.contains('└'),
-        "the bottom panel must reach the status row"
-    );
 }
 
 #[test]
@@ -403,35 +345,6 @@ fn no_panic_from_40x12_to_240x60() {
     }
 }
 
-#[test]
-fn a_clients_panel_one_row_short_drops_the_footer_not_a_client() {
-    // 120x34 leaves the bottom band five rows: border, header, three clients.
-    // The footer is the line that goes, because the title already counts what
-    // the panel must show.
-    let frame = render_to_string(&app(4), 120, 34);
-    for name in ["living-room-tv", "phone-1", "(unnamed)"] {
-        assert!(
-            frame.contains(name),
-            "a client row was dropped for the footer:\n{frame}"
-        );
-    }
-    assert!(
-        !frame.contains("of 3 shown"),
-        "the footer took the row a client needed:\n{frame}"
-    );
-    // The duration column goes with the footer, so the header must not name it.
-    let clients = frame
-        .lines()
-        .find(|l| l.contains("CLIENTS ·"))
-        .expect("clients panel");
-    assert!(clients.contains("CLIENTS · 3"), "{clients}");
-    let header = row_of(&frame, "name")
-        .split("band")
-        .next()
-        .expect("band column");
-    assert!(!header.contains("connected"), "{header}");
-}
-
 /// One reading per series, so the frame carries exactly the samples named.
 fn one_sample(rsrp: f64, rsrq: f64, sinr: f64) -> App {
     let mut a = app(0);
@@ -443,7 +356,7 @@ fn one_sample(rsrp: f64, rsrq: f64, sinr: f64) -> App {
 
 #[test]
 fn the_map_row_is_the_gutter_then_its_cells_then_the_stats_field() {
-    let frame = render_to_string(&app(120), 120, 42);
+    let frame = map_frame(&app(120), 120);
     let row = row_of(&frame, "▍RSRP");
     let chars: Vec<char> = row.chars().collect();
     assert_eq!(chars.len(), 120, "the panel is the full width: {row}");
@@ -487,8 +400,8 @@ fn the_three_measured_readings_get_three_states_and_three_heights() {
     // old three-density encoding all three were the same red; the normalised
     // value puts each one in its own state and its own height.
     let a = one_sample(-96.0, -6.0, 1.0);
-    let frame = render_to_string(&a, 120, 42);
-    let buf = buffer_of(&a, 120, 42);
+    let frame = map_frame(&a, 120);
+    let buf = map_buffer(&a, 120);
     for (metric, bar, colour, state) in [
         ("RSRP", '▄', state_colour(1), "now fair"),
         ("RSRQ", '▇', state_colour(2), "now good"),
@@ -526,8 +439,8 @@ fn the_dashboard_state_colours_come_from_the_theme() {
     // palette could reach them.
     let a = themed("paper", -96.0, -6.0, 1.0);
     let paper = Theme::get("paper");
-    let frame = render_to_string(&a, 120, 42);
-    let buf = buffer_of(&a, 120, 42);
+    let frame = map_frame(&a, 120);
+    let buf = map_buffer(&a, 120);
     for (metric, step) in [("RSRP", 1u8), ("RSRQ", 2), ("SINR", 0)] {
         assert_eq!(
             newest_cell_colour(&frame, &buf, metric),
@@ -604,8 +517,8 @@ fn the_dashboard_identity_colours_come_from_the_theme() {
             "{ratio:.2}:1 on paper clears the floor"
         );
     }
-    let frame = render_to_string(&a, 120, 42);
-    let buf = buffer_of(&a, 120, 42);
+    let frame = map_frame(&a, 120);
+    let buf = map_buffer(&a, 120);
     for (metric, hue, slot) in [
         ("RSRP", ID_RSRP, paper.accent),
         ("RSRQ", ID_RSRQ, paper.value),
@@ -645,8 +558,8 @@ fn the_dashboard_identity_colours_come_from_the_theme() {
 #[test]
 fn the_identity_chip_keeps_its_colour_on_an_empty_row() {
     let a = app(0);
-    let frame = render_to_string(&a, 120, 42);
-    let buf = buffer_of(&a, 120, 42);
+    let frame = map_frame(&a, 120);
+    let buf = map_buffer(&a, 120);
     for (metric, colour) in [("RSRP", ID_RSRP), ("RSRQ", ID_RSRQ), ("SINR", ID_SINR)] {
         let y = row_index(&frame, &format!("▍{metric}"));
         assert_eq!(buf[(2, y)].symbol(), "▍", "{metric} chip exists");
@@ -667,8 +580,8 @@ fn one_normalised_value_colours_and_sizes_a_cell() {
     // threshold table would put the two on the same side of the line.
     for (value, colour) in [(-77.0, state_colour(1)), (-76.0, state_colour(2))] {
         let a = one_sample(value, -6.0, 1.0);
-        let frame = render_to_string(&a, 120, 42);
-        let buf = buffer_of(&a, 120, 42);
+        let frame = map_frame(&a, 120);
+        let buf = map_buffer(&a, 120);
         assert!(
             map_cells(&frame, "RSRP").contains('▆'),
             "{value} dBm must sit at the same height"
@@ -683,7 +596,7 @@ fn one_normalised_value_colours_and_sizes_a_cell() {
 
 #[test]
 fn the_legend_names_the_three_channels() {
-    let frame = render_to_string(&app(120), 120, 42);
+    let frame = map_frame(&app(120), 120);
     for word in [
         "▁▂▃▄▅▆▇█",
         "level in its own range",
@@ -700,23 +613,23 @@ fn the_legend_names_the_three_channels() {
 fn the_legend_shrinks_by_words_and_never_ends_mid_word() {
     // The three state words are the reason the legend exists, so every width
     // keeps them and drops the explanation instead of cutting a word in half.
-    for (w, h) in [(60u16, 24u16), (80, 24), (120, 42), (200, 50)] {
-        let frame = render_to_string(&app(120), w, h);
+    for w in [60u16, 80, 120, 200] {
+        let frame = map_frame(&app(120), w);
         let row = row_of(&frame, "last 240s");
         let text = row.trim_matches(['│', ' ']);
         for word in ["good", "fair", "poor"] {
-            assert!(text.contains(word), "{w}x{h} lost {word:?}: {row:?}");
+            assert!(text.contains(word), "{w} lost {word:?}: {row:?}");
         }
         assert!(
             text.ends_with("sample") || text.ends_with("blank") || text.ends_with("poor"),
-            "{w}x{h} ends mid-word: {row:?}"
+            "{w} ends mid-word: {row:?}"
         );
     }
 }
 
 #[test]
 fn the_stats_field_names_min_max_avg_and_now() {
-    let frame = render_to_string(&one_sample(-96.0, -6.0, 1.0), 120, 42);
+    let frame = map_frame(&one_sample(-96.0, -6.0, 1.0), 120);
     let row = row_of(&frame, "▍RSRP");
     assert!(row.contains("-96..-96"), "min..max: {row}");
     assert!(row.contains("avg -96"), "average: {row}");
@@ -728,8 +641,8 @@ fn the_signal_map_keeps_its_height_glyphs_and_its_three_channels() {
     // The height glyphs are the map's magnitude channel, not a renderer mode:
     // they must survive the removal of the block renderer untouched.
     let app = app(120);
-    let buf = buffer_of(&app, 120, 42);
-    let frame = render_to_string(&app, 120, 42);
+    let buf = map_buffer(&app, 120);
+    let frame = map_frame(&app, 120);
     for (metric, identity) in [("RSRP", ID_RSRP), ("RSRQ", ID_RSRQ), ("SINR", ID_SINR)] {
         let cells = map_cells(&frame, metric);
         let heights: std::collections::BTreeSet<char> =
@@ -763,59 +676,6 @@ fn the_signal_map_keeps_its_height_glyphs_and_its_three_channels() {
     );
 }
 
-#[test]
-fn throughput_still_renders_and_still_shares_the_time_axis() {
-    // The strips were the block renderer's other caller; with it gone they must
-    // still draw braille on the map's own columns.
-    let frame = render_to_string(&app(120), 120, 42);
-    for row in [row_of(&frame, "↓ down"), row_of(&frame, "↑ up")] {
-        let painted: Vec<char> = row
-            .chars()
-            .filter(|c| !c.is_whitespace() && !"│↓↑·".contains(*c) && !c.is_ascii())
-            .collect();
-        assert!(!painted.is_empty(), "the strip paints nothing: {row}");
-        for ch in painted {
-            assert!(
-                is_bar(ch) || ('\u{2801}'..='\u{28ff}').contains(&ch),
-                "the strip paints {ch:?}, neither a bar nor braille: {row}"
-            );
-        }
-    }
-    let down_row = row_of(&frame, "↓ down");
-    let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
-    let a = map_row.chars().position(is_bar);
-    let b = down_row
-        .chars()
-        .position(|c| is_bar(c) || ('\u{2801}'..='\u{28ff}').contains(&c));
-    assert_eq!(
-        a, b,
-        "the same sample starts both plots:\nmap  {map_row}\ndown {down_row}"
-    );
-}
-
-/// The panel footer and the status bar advertise the same dashboard keys. The
-/// footer names them in its own words, so the two strings are compared word by
-/// word: a key that leaves one list must leave both.
-#[test]
-fn the_clients_footer_names_the_same_keys_as_the_dashboard_hint() {
-    let frame = render_to_string(&app(120), 120, 42);
-    let footer = frame
-        .lines()
-        .find(|l| l.contains("j/k move"))
-        .unwrap_or_else(|| panic!("the clients panel footer is missing:\n{frame}"));
-    assert!(footer.contains("enter opens a client"), "{footer}");
-    assert!(footer.contains("s sort"), "{footer}");
-    assert!(footer.contains("f filter"), "{footer}");
-
-    let hint = Tab::Dashboard.hints();
-    for word in ["j/k", "enter open", "s sort", "f filter"] {
-        assert!(
-            hint.contains(word),
-            "the dashboard hint lost {word}: {hint}"
-        );
-    }
-}
-
 /// The panel takes the body width, so a sentence that still outruns it is the
 /// one that proves the wrap. The newest entry is the one a reader is looking
 /// at: it may spend the rows its tail needs.
@@ -828,22 +688,30 @@ fn the_newest_event_wraps_instead_of_losing_its_tail() {
          still authenticating, and the modem kept the previous mask until the \
          next poll reported it unchanged, so nothing on the air was lost here",
     );
-    let frame = render_to_string(&app, 150, 44);
-    assert!(
-        frame.contains("was lost here"),
-        "the tail of the newest entry is gone:\n{frame}"
-    );
-    let rows = frame
+    let frame = render_to_string(&app, 120, 42);
+    // The wrapped rows of the entry, borders and indent stripped, read as the
+    // stored sentence.
+    let rows: Vec<&str> = frame
         .lines()
-        .filter(|l| {
-            l.contains("write refused")
-                || l.contains("previous mask")
-                || l.contains("was lost here")
+        .skip_while(|l| !l.contains("write refused"))
+        .take_while(|l| !l.contains("session live") && !l.starts_with('└'))
+        .collect();
+    let joined = rows
+        .iter()
+        .map(|l| {
+            let inner = l.trim_matches(|c| c == '│' || c == ' ');
+            inner.trim_start_matches("0s error").trim()
         })
-        .count();
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        rows >= 2,
-        "a sentence wider than the pane takes more than one row, got {rows}:\n{frame}"
+        joined.ends_with("nothing on the air was lost here"),
+        "the tail of the newest entry is gone: {joined}\n{frame}"
+    );
+    assert!(
+        rows.len() >= 2,
+        "a sentence wider than the pane takes more than one row, got {}:\n{frame}",
+        rows.len()
     );
 }
 
@@ -859,7 +727,7 @@ fn an_older_event_keeps_one_row() {
          because an older row is given one row and no more than one",
     );
     app.log(crate::app::LogLevel::Info, "newest entry");
-    let frame = render_to_string(&app, 150, 44);
+    let frame = render_to_string(&app, 120, 42);
     let rows = frame.lines().filter(|l| l.contains("older entry")).count();
     assert_eq!(rows, 1, "an older entry keeps one row:\n{frame}");
     let row = frame
@@ -876,18 +744,19 @@ fn an_older_event_keeps_one_row() {
     );
 }
 
-/// The panel's border closes in the body's last column.
+/// Below the two-column width the panel's border closes in the body's last
+/// column.
 #[test]
-fn the_events_panel_spans_the_body_width() {
+fn the_events_panel_spans_a_one_column_body() {
     let app = app(120);
-    let frame = render_to_string(&app, 150, 44);
+    let frame = render_to_string(&app, 120, 42);
     let top = frame
         .lines()
         .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
         .expect("the events panel is drawn");
     assert_eq!(
         top.chars().count(),
-        150,
+        120,
         "the events panel takes the body width: {top}"
     );
     assert!(
@@ -899,38 +768,6 @@ fn the_events_panel_spans_the_body_width() {
     );
 }
 
-/// The clients pane keeps its rows above the events panel and still names
-/// every client it is given.
-#[test]
-fn the_clients_pane_sits_above_the_events_panel() {
-    let app = app(120);
-    let frame = render_to_string(&app, 150, 44);
-    let lines: Vec<&str> = frame.lines().collect();
-    let clients = lines
-        .iter()
-        .position(|l| l.starts_with("┌ CLIENTS"))
-        .expect("the clients panel is drawn");
-    let events = lines
-        .iter()
-        .position(|l| l.starts_with("┌ EVENTS / ERRORS"))
-        .expect("the events panel is drawn");
-    assert!(
-        clients < events,
-        "the clients pane sits above the log:\n{frame}"
-    );
-    assert_eq!(
-        lines[clients].chars().count(),
-        150,
-        "the clients pane takes the body width too"
-    );
-    for name in ["living-room-tv", "phone-1", "(unnamed)"] {
-        assert!(
-            frame.contains(name),
-            "{name:?} is dropped by the shorter clients pane:\n{frame}"
-        );
-    }
-}
-
 /// A message wider than a side column reads on one row at body width.
 #[test]
 fn a_wide_events_panel_reads_a_long_message_on_one_row() {
@@ -940,7 +777,7 @@ fn a_wide_events_panel_reads_a_long_message_on_one_row() {
         "write refused by the router: band lock rejected while the session was \
          still authenticating",
     );
-    let frame = render_to_string(&app, 150, 44);
+    let frame = render_to_string(&app, 120, 42);
     let rows: Vec<&str> = frame
         .lines()
         .filter(|l| l.contains("write refused") || l.contains("still authenticating"))
@@ -969,7 +806,7 @@ fn an_incident_line_keeps_its_no_cause_clause() {
         lines: Vec::new(),
         caveat: None,
     });
-    let frame = render_to_string(&app, 150, 44);
+    let frame = render_to_string(&app, 120, 42);
     let row = frame
         .lines()
         .find(|l| l.contains("signal-1764419000"))
@@ -980,125 +817,11 @@ fn an_incident_line_keeps_its_no_cause_clause() {
     );
 }
 
-/// The row threshold is a promise the docs state, so both sides of it are read:
-/// one row shorter and the band keeps the side by side shape.
-#[test]
-fn the_dashboard_band_splits_only_at_its_row_threshold() {
-    let app = app(120);
-    let wide = render_to_string(&app, 150, 44);
-    let events = wide
-        .lines()
-        .find(|l| l.starts_with("┌ EVENTS / ERRORS"))
-        .expect("the events panel owns its row at the threshold");
-    let corners: Vec<usize> = events
-        .chars()
-        .enumerate()
-        .filter(|(_, c)| *c == '┐')
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(
-        corners,
-        vec![149],
-        "the events panel spans the body: {events}"
-    );
-
-    let short = render_to_string(&app, 150, 43);
-    assert!(
-        short.lines().all(|l| !l.starts_with("┌ EVENTS / ERRORS")),
-        "one row short of the threshold the panel shares the clients row\n{short}"
-    );
-    assert!(
-        short
-            .lines()
-            .any(|l| l.contains("┌ CLIENTS") && l.contains("┌ EVENTS / ERRORS")),
-        "below the threshold the two panels sit side by side\n{short}"
-    );
-}
-
-/// The three domains a meter row measures against, each with the unit of its
-/// own row: a number without a unit is not a reading.
-const RADIO_DOMAINS: [(&str, &str); 3] = [
-    ("RSRP", "-140..-44 dBm"),
-    ("RSRQ", "-20..-3 dB"),
-    ("SINR", "-10..30 dB"),
-];
-
-/// Interior columns of the panel a row belongs to: the row is split on the
-/// panel border, so a frame holding two panels side by side is measured on the
-/// panel that carries the row.
-fn panel_interior(row: &str) -> usize {
-    row.split('\u{2502}')
-        .find(|seg| !seg.trim().is_empty())
-        .map(|seg| seg.chars().count())
-        .unwrap_or(0)
-}
-
-/// The meter row of one metric in RADIO, not the plot row of the same name in
-/// SIGNAL MAP. A short panel may draw no row for a metric at all.
-fn meter_row<'a>(frame: &'a str, metric: &str) -> Option<&'a str> {
-    let lines: Vec<&str> = frame.lines().collect();
-    let start = lines.iter().position(|l| l.contains("RADIO"))?;
-    lines[start..]
-        .iter()
-        .find(|l| l.contains(&format!(" {metric} ")))
-        .copied()
-}
-
-#[test]
-fn the_radio_range_names_its_unit() {
-    let frame = render_to_string(&app(40), 120, 42);
-    for (metric, clause) in RADIO_DOMAINS {
-        let row = meter_row(&frame, metric).expect("the panel draws every meter row");
-        assert!(
-            row.contains(clause),
-            "the {metric} domain must name its unit, got:\n{row}"
-        );
-    }
-}
-
-#[test]
-fn the_radio_range_is_whole_at_its_threshold() {
-    let a = app(40);
-    let mut narrowest_with = usize::MAX;
-    let mut widest_without = 0usize;
-    // The height is fixed well above the floor: width is the budget under
-    // test, and a short frame drops meter rows for a different reason. Both
-    // layouts are swept, so the panel interior is read from the frame instead
-    // of assumed equal to the terminal width.
-    for w in 30u16..=160 {
-        let frame = render_to_string(&a, w, 42);
-        for (metric, clause) in RADIO_DOMAINS {
-            let Some(row) = meter_row(&frame, metric) else {
-                continue;
-            };
-            let budget = panel_interior(row);
-            if row.contains(clause) {
-                narrowest_with = narrowest_with.min(budget);
-            } else {
-                // Either the whole clause or none of it: a domain is never cut.
-                assert!(
-                    !row.contains(".."),
-                    "at {w} columns the {metric} domain is cut:\n{row}"
-                );
-                widest_without = widest_without.max(budget);
-            }
-        }
-    }
-    assert_eq!(
-        narrowest_with, RADIO_ROW_MIN_W,
-        "the constant must be the measured budget, not an estimate"
-    );
-    assert!(
-        widest_without < RADIO_ROW_MIN_W,
-        "no panel wide enough for the domain may drop it, dropped at {widest_without}"
-    );
-}
-
 #[test]
 fn the_stats_field_holds_the_longest_state_word() {
     // The widest field the format can produce: a three digit negative reading
     // in every slot and the state word that follows it.
-    let frame = render_to_string(&one_sample(-140.0, -20.0, -10.0), 120, 42);
+    let frame = map_frame(&one_sample(-140.0, -20.0, -10.0), 120);
     let row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
     let worst = "-140..-140  avg -140  now poor";
     assert!(
@@ -1112,53 +835,582 @@ fn the_stats_field_holds_the_longest_state_word() {
     );
 }
 
-/// Read both panel bodies without the outer borders or right padding.
-fn top_panel_rows(frame: &str) -> Vec<(String, String)> {
-    frame
-        .lines()
-        .skip_while(|l| !l.contains("┌ RADIO"))
-        .skip(1)
-        .take_while(|l| l.starts_with('│'))
-        .map(|line| {
-            let (radio, link) = line
-                .strip_prefix('│')
-                .unwrap()
-                .strip_suffix('│')
-                .unwrap()
-                .split_once("│ │")
-                .expect("side-by-side panel bodies");
-            (radio.trim_end().to_owned(), link.trim_end().to_owned())
-        })
-        .collect()
+/// The panel whose top border carries `title`, as (first row, column, rows
+/// tall including both borders), read from the frame.
+fn panel_at(frame: &str, title: &str) -> Option<(usize, usize, usize)> {
+    let lines: Vec<Vec<char>> = frame.lines().map(|l| l.chars().collect()).collect();
+    let needle: Vec<char> = title.chars().collect();
+    for (y, row) in lines.iter().enumerate() {
+        let Some(x) = row
+            .windows(needle.len())
+            .position(|w| w == needle.as_slice())
+        else {
+            continue;
+        };
+        // The corner sits two cells left of the title text.
+        let x = x.checked_sub(2)?;
+        let tall = lines[y + 1..]
+            .iter()
+            .take_while(|r| matches!(r.get(x), Some('│' | '┃')))
+            .count();
+        return Some((y, x, tall + 2));
+    }
+    None
 }
 
 #[test]
-fn the_dashboard_splits_only_at_its_column_threshold() {
-    let a = app(40);
-    let reference = top_panel_rows(&render_to_string(&a, 160, 42));
-    assert!(!reference.is_empty());
-    let radio = reference.iter().map(|r| r.0.chars().count()).max().unwrap();
-    let link = reference.iter().map(|r| r.1.chars().count()).max().unwrap();
-    // Four borders and the separator are unavailable for text. An odd
-    // spare column goes to RADIO, the first panel.
-    for w in 60u16..=160 {
-        let width = usize::from(w);
-        let fits = width.div_ceil(2) - 2 >= radio && width / 2 - 3 >= link;
-        let frame = render_to_string(&a, w, 42);
-        let split = frame
-            .lines()
-            .any(|l| l.contains("┌ RADIO") && l.contains("┌ LINK / SESSION"));
-        assert_eq!(
-            split, fits,
-            "at {w} columns: RADIO needs {radio}, LINK needs {link}"
-        );
-        assert_eq!(split, w >= DASH_SPLIT_MIN_W);
-        if split {
+fn every_panel_is_drawn_once() {
+    for (w, h) in [(200u16, 55u16), (240, 40), (150, 44)] {
+        let frame = render_to_string(&app(120), w, h);
+        for title in [
+            "METRICS ·",
+            "DEVICES ·",
+            "EVENTS / ERRORS",
+            "COUNTERS ·",
+            "FRESHNESS ·",
+            "THROUGHPUT ·",
+            "SIGNAL MAP ·",
+        ] {
             assert_eq!(
-                top_panel_rows(&frame),
-                reference,
-                "panel text at {w} columns"
+                frame.matches(title).count(),
+                1,
+                "{w}x{h}: {title} must own exactly one panel:\n{frame}"
             );
         }
+    }
+}
+
+#[test]
+fn the_throughput_paints_solid_columns_on_the_map_grid() {
+    // Both plots resample the same store onto the same cells at the same panel
+    // width, so one sample starts the same column in both.
+    for (samples, width) in [(40usize, 120u16), (120, 200), (10, 90)] {
+        let a = app(samples);
+        let tput = throughput_frame(&a, width, 12);
+        let map = map_frame(&a, width);
+        for row in [row_of(&tput, "↓ down"), row_of(&tput, "↑ up")] {
+            for ch in row.chars().filter(|c| !c.is_ascii() && !"│↓↑".contains(*c)) {
+                assert!(is_bar(ch), "{width}: the strip paints {ch:?}: {row}");
+            }
+        }
+        // The bottom row of the download band always draws a floor glyph.
+        let floor = row_of(&tput, "│ 0 ");
+        let map_row = row_of(&map, "▍RSRP");
+        assert_eq!(
+            floor.chars().position(is_bar),
+            map_row.chars().position(is_bar),
+            "{samples} samples at {width}:\nmap  {map_row}\ndown {floor}"
+        );
+    }
+}
+
+#[test]
+fn the_throughput_grows_with_height() {
+    let short = render_to_string(&app(120), 150, 36);
+    let tall = render_to_string(&app(120), 150, 60);
+    let (_, _, a) = panel_at(&short, "THROUGHPUT ·").expect("drawn at 150x36");
+    let (_, _, b) = panel_at(&tall, "THROUGHPUT ·").expect("drawn at 150x60");
+    assert!(b > a, "24 more rows must reach the chart: {a} then {b}");
+    let bands = |f: &str| f.lines().filter(|l| l.contains('█')).count();
+    assert!(bands(&tall) > bands(&short), "the extra rows hold bars");
+}
+
+/// The latency row reads the Network tab's window, not the router ring, so the
+/// title names both spans, and the source legend goes when its column does.
+#[test]
+fn the_metrics_title_names_the_window_of_each_source() {
+    let app = app(120);
+    let top = |w: u16| {
+        let frame = render_to_string(&app, w, 55);
+        frame
+            .lines()
+            .find(|l| l.contains("METRICS"))
+            .expect("metrics panel")
+            .to_string()
+    };
+    let wide = top(200);
+    assert!(
+        wide.contains("router 4 min · latency 1 min (Network tab)"),
+        "{wide}"
+    );
+    assert!(wide.contains("src r router"), "{wide}");
+    let narrow = top(86);
+    assert!(narrow.contains("METRICS · router"), "{narrow}");
+    assert!(!narrow.contains("src r"), "{narrow}");
+}
+
+/// The radio panel is the map alone or the map with its whole history: never
+/// a height between, which would pad the map with blank rows.
+#[test]
+fn the_radio_panel_never_stops_between_the_map_and_its_history() {
+    let counters = |_: u16| 6u16;
+    let mut refits = 0;
+    for (devices, events) in [(4u16, 4u16), (30, 12)] {
+        let needs = DashNeeds {
+            metrics: 10,
+            devices,
+            events,
+            counters: &counters,
+            fresh: 6,
+        };
+        for w in (80u16..=240).step_by(10) {
+            for h in 20u16..=80 {
+                let area = Rect::new(0, 0, w, h);
+                let Some(r) = dash_layout(area, needs).radio else {
+                    continue;
+                };
+                assert!(
+                    r.height <= MAP_ROWS
+                        || r.height >= MAP_ROWS + crate::ui::dash::HISTORY_MIN_ROWS,
+                    "{w}x{h} ({devices} devices): radio {} rows",
+                    r.height
+                );
+                refits += usize::from(r.height == MAP_ROWS);
+            }
+        }
+    }
+    assert!(refits > 0, "the sweep reaches the map-only height");
+}
+
+#[test]
+fn the_dashboard_columns_follow_their_thresholds() {
+    let counters = |_: u16| 6u16;
+    let needs = DashNeeds {
+        metrics: 10,
+        devices: 8,
+        events: 6,
+        counters: &counters,
+        fresh: 6,
+    };
+    // The dashboard area is the body under the head line plus that line.
+    let at = |w: u16, body: u16| {
+        dash_layout(
+            Rect {
+                x: 0,
+                y: 0,
+                width: w,
+                height: body + 1,
+            },
+            needs,
+        )
+        .columns
+    };
+    assert_eq!(at(DASH_TWO_COL_W - 1, 40), 1);
+    assert_eq!(at(DASH_TWO_COL_W, 40), 2);
+    assert_eq!(at(DASH_THREE_COL_W - 1, 40), 2);
+    assert_eq!(at(DASH_THREE_COL_W, DASH_THREE_COL_MAX_H - 1), 3);
+    assert_eq!(at(DASH_THREE_COL_W, DASH_THREE_COL_MAX_H), 2);
+    // The frame agrees: the header, tab bar, head line and status row are the
+    // four rows that are not body.
+    let one = render_to_string(&app(120), DASH_TWO_COL_W - 1, 40);
+    assert!(!row_of(&one, "METRICS ·").contains("DEVICES ·"), "{one}");
+    let two = render_to_string(&app(120), DASH_TWO_COL_W, 40);
+    assert!(row_of(&two, "METRICS ·").contains("DEVICES ·"), "{two}");
+    let three = render_to_string(&app(120), DASH_THREE_COL_W, DASH_THREE_COL_MAX_H + 3);
+    let top = row_of(&three, "METRICS ·");
+    assert!(
+        top.contains("DEVICES ·") && top.contains("THROUGHPUT ·"),
+        "{three}"
+    );
+}
+
+/// The map and THROUGHPUT read one clock: in a one-column body the same read
+/// starts both plots on the same terminal column, with a partial or a full
+/// history.
+#[test]
+fn signal_map_and_throughput_share_one_time_axis() {
+    for samples in [40, 120] {
+        for (w, h) in [(120u16, 42u16), (100, 46), (86, 60)] {
+            let frame = render_to_string(&app(samples), w, h);
+            let down_row = row_of(&frame, "↓ down");
+            let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
+            // Absolute column of the first drawn cell in each row: the two
+            // plots must start their bar on the same column, not merely look
+            // similar.
+            let a = map_row.chars().position(is_bar);
+            let b = down_row.chars().position(is_bar);
+            let (a, b) = (
+                a.expect("the map draws a bar"),
+                b.expect("the strip draws a bar"),
+            );
+            assert_eq!(
+                a, b,
+                "{samples} reads at {w}x{h}: the same read must start the same \
+                 column in both plots:\nmap  {map_row}\ndown {down_row}"
+            );
+        }
+    }
+}
+
+/// Each direction is drawn to its own peak: an upload a twentieth of the
+/// download still fills a whole cell on the top row of its own band.
+#[test]
+fn each_throughput_band_reaches_its_own_peak() {
+    let mut a = app(120);
+    let dl: Vec<f64> = a.history_dl.iter().copied().collect();
+    a.history_ul = dl.iter().map(|v| v / 20.0).collect();
+    let frame = render_to_string(&a, 120, 46);
+    for label in ["↓ down", "↑ up"] {
+        let row = row_of(&frame, label);
+        assert!(
+            row.contains('█'),
+            "{label}: no full cell on the top row of its band, so it is not drawn to its own peak\n{frame}"
+        );
+    }
+}
+
+/// THROUGHPUT draws solid bars for both directions, and the newest read
+/// lands on the map's newest column.
+#[test]
+fn throughput_still_renders_and_still_shares_the_time_axis() {
+    let frame = render_to_string(&app(120), 120, 42);
+    for row in [row_of(&frame, "↓ down"), row_of(&frame, "↑ up")] {
+        let painted: Vec<char> = row
+            .chars()
+            .filter(|c| !c.is_whitespace() && !"│↓↑·".contains(*c) && !c.is_ascii())
+            .collect();
+        assert!(!painted.is_empty(), "the strip paints nothing: {row}");
+        assert!(
+            painted.iter().all(|c| is_bar(*c)),
+            "the strip paints something other than a bar: {row}"
+        );
+    }
+    let last = |row: &str| {
+        row.chars()
+            .collect::<Vec<_>>()
+            .iter()
+            .rposition(|c| is_bar(*c))
+    };
+    let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
+    let down_row = row_of(&frame, "↓ down");
+    assert_eq!(
+        last(map_row),
+        last(down_row),
+        "the newest read ends both plots:\nmap  {map_row}\ndown {down_row}"
+    );
+}
+
+/// From the height the approved one-column layout fills, the signal map is on
+/// the Dashboard at every taller height.
+#[test]
+fn the_signal_map_stays_on_a_one_column_dashboard() {
+    for w in [100u16, 120, 129] {
+        for h in 36u16..=70 {
+            let frame = render_to_string(&app(120), w, h);
+            assert!(
+                frame.contains("SIGNAL MAP"),
+                "{w}x{h} has no signal map:\n{frame}"
+            );
+        }
+    }
+}
+
+/// No errors is one line inside EVENTS / ERRORS, not a panel of its own, and
+/// the line counts what `on_error` records.
+#[test]
+fn the_errors_fold_into_one_line_of_the_events_panel() {
+    let mut a = app(120);
+    let frame = render_to_string(&a, 120, 42);
+    assert_eq!(frame.matches("ERRORS").count(), 1, "{frame}");
+    assert_eq!(frame.matches(" errors 0 · warnings ").count(), 1, "{frame}");
+    let row = row_in(&frame, "EVENTS / ERRORS", "errors 0");
+    assert!(row.contains("│ errors 0 · warnings "), "{row}");
+    assert!(!frame.contains("not exposed by this firmware"), "{frame}");
+    a.on_error("read refused".to_string());
+    let frame = render_to_string(&a, 120, 42);
+    assert_eq!(frame.matches(" errors 1 · warnings ").count(), 1, "{frame}");
+    assert!(!frame.contains(" errors 0 "), "{frame}");
+}
+
+/// The radio identity is stated once, in the head line, and the WAN address
+/// belongs to the Device tab.
+#[test]
+fn the_dashboard_states_band_and_pci_once_and_no_wan_address() {
+    let a = app(120);
+    let wan = a
+        .snap
+        .as_ref()
+        .and_then(|s| s.device.wan_ip.clone())
+        .expect("fixture WAN");
+    for (w, h) in [(120u16, 42u16), (150, 44), (200, 55), (240, 40)] {
+        let frame = render_to_string(&a, w, h);
+        let head = frame.lines().nth(2).expect("the head line");
+        assert!(
+            head.contains("LTE B1") && head.contains("PCI 481"),
+            "{w}x{h}: {head}"
+        );
+        assert_eq!(frame.matches("LTE B1").count(), 1, "{w}x{h}:\n{frame}");
+        assert_eq!(frame.matches("PCI 481").count(), 1, "{w}x{h}:\n{frame}");
+        assert!(!frame.contains(&wan), "{w}x{h}:\n{frame}");
+    }
+}
+
+/// DEVICES comes before EVENTS / ERRORS in every layout: above it when the
+/// panels stack, at the head of its column otherwise. A stacked DEVICES takes
+/// the body width, and every device is named.
+#[test]
+fn the_devices_panel_comes_before_the_events_panel() {
+    let a = app(120);
+    for (w, h) in [(100u16, 24u16), (120, 34), (120, 42), (129, 42), (150, 44)] {
+        let frame = render_to_string(&a, w, h);
+        let (dy, dx, _) = panel_at(&frame, "DEVICES ·").expect("devices");
+        let (ey, ex, _) = panel_at(&frame, "EVENTS / ERRORS").expect("events");
+        if dx == ex {
+            assert!(dy < ey, "{w}x{h}: devices above events:\n{frame}");
+            let top: String = frame.lines().nth(dy).expect("devices top").into();
+            assert_eq!(top.chars().count(), usize::from(w), "{w}x{h}");
+        } else {
+            assert!(dy <= ey, "{w}x{h}: devices head their column:\n{frame}");
+        }
+        // At 24 rows the list scrolls under the cursor; from 34 it is whole.
+        if h < 34 {
+            continue;
+        }
+        for name in [
+            "living-room-tv",
+            "phone-1",
+            "(unnamed)",
+            "desk-pc",
+            "nas-box",
+        ] {
+            assert!(frame.contains(name), "{w}x{h}: {name} dropped:\n{frame}");
+        }
+    }
+}
+
+/// Each history band of the RADIO panel names its range with its unit, and a
+/// panel without the statistics field drops the clause whole.
+#[test]
+fn the_radio_history_ranges_name_their_units() {
+    let a = app(120);
+    let frame = render_to_string(&a, 200, 55);
+    let sinr = row_in(&frame, "┌ RADIO ·", "│ SINR ");
+    let rsrp = row_in(&frame, "┌ RADIO ·", "│ RSRP ");
+    assert!(sinr.contains(" dB ") && sinr.contains(".."), "{sinr}");
+    assert!(rsrp.contains(" dBm ") && rsrp.contains(".."), "{rsrp}");
+    for row in [sinr, rsrp] {
+        assert!(!row.contains('…'), "the range is never cut: {row}");
+    }
+    let tall = MAP_ROWS + crate::ui::dash::HISTORY_MIN_ROWS + 6;
+    let narrow = text_of(&panel_buffer(100, tall, |f, r| {
+        crate::ui::dash::radio_panel(f, r, &a)
+    }));
+    assert!(
+        narrow.contains("RADIO ·"),
+        "the history is drawn:\n{narrow}"
+    );
+    assert!(
+        !narrow.lines().any(|l| l.contains("..")),
+        "no range clause without the field:\n{narrow}"
+    );
+}
+
+#[test]
+fn no_blank_run_in_the_body_exceeds_two_rows() {
+    // A blank row has no panel wall: rows the panels could not use. Content
+    // bound panels may leave a little, never a band of unused screen.
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 36),
+        (120, 42),
+        (150, 44),
+        (160, 45),
+        (200, 55),
+        (240, 40),
+        (240, 70),
+    ] {
+        let frame = render_to_string(&app(120), w, h);
+        let lines: Vec<&str> = frame.lines().collect();
+        let mut run = 0;
+        for line in &lines[3..lines.len() - 1] {
+            let wall = line.chars().any(|c| "│┃┌┐└┘┏┓┗┛".contains(c));
+            run = if wall { 0 } else { run + 1 };
+            assert!(run <= 2, "{w}x{h} leaves {run} blank rows:\n{frame}");
+        }
+    }
+}
+
+#[test]
+fn the_device_columns_hold_what_the_firmware_sent() {
+    let frame = render_to_string(&app(120), 200, 55);
+    let header = row_of(&frame, "┃   name")
+        .split('┃')
+        .nth(1)
+        .expect("the device table");
+    assert!(header.contains("ip"), "{header}");
+    assert!(header.contains("band/link"), "{header}");
+    // `Client` in the model carries no rssi and no rate: no column stands in
+    // for a reading the firmware never sent.
+    assert!(!header.contains("rssi"), "{header}");
+    assert!(!header.contains("rate"), "{header}");
+}
+
+#[test]
+fn the_device_count_is_the_network_tabs_count() {
+    let a = app(120);
+    let s = a.snap.as_ref().expect("fixture");
+    let total = crate::ui::tabs::host_total(s);
+    let frame = render_to_string(&a, 120, 36);
+    assert!(
+        frame.contains(&format!("devices {total} (")),
+        "head line count:\n{frame}"
+    );
+    assert!(
+        frame.contains(&format!("DEVICES · {total} ·")),
+        "panel count:\n{frame}"
+    );
+    for name in [
+        "living-room-tv",
+        "phone-1",
+        "(unnamed)",
+        "desk-pc",
+        "nas-box",
+    ] {
+        assert!(frame.contains(name), "{name} missing at 120x36:\n{frame}");
+    }
+}
+
+#[test]
+fn enter_opens_the_clients_tab_on_the_selected_device() {
+    // A Wi-Fi row and a cable row: both are selectable and both open.
+    for at in [1usize, 3] {
+        let mut a = app(120);
+        a.dash_cursor(at as isize);
+        let rows = crate::ui::hosts_view::dash_rows(&a);
+        let wanted = rows[at].key();
+        assert!(a.dash_open_client());
+        assert_eq!(a.tab, Tab::Clients);
+        let rows = crate::ui::hosts_view::host_rows(&a);
+        let shown = a.selected_host(&rows).and_then(|i| rows[i].key());
+        assert_eq!(shown, wanted, "row {at}");
+    }
+}
+
+#[test]
+fn a_metric_row_prints_its_spread_and_its_sample_count() {
+    let mut a = app(0);
+    for v in 1..=20 {
+        a.history_sinr.push_back(f64::from(v));
+    }
+    let rows = metric_rows(&a);
+    let sinr = rows.iter().find(|r| r.label == "SINR").expect("SINR row");
+    let s = sinr.stats.expect("a spread");
+    // Nearest rank: the 10th and the 19th of twenty sorted samples.
+    assert_eq!((s.min, s.p50, s.p95, s.max), (1.0, 10.0, 19.0, 20.0));
+    assert_eq!(sinr.samples, 20);
+    assert_eq!(sinr.capacity, crate::app::HISTORY);
+    let snap_sinr = a
+        .snap
+        .as_ref()
+        .and_then(|s| s.signal.sinr_db)
+        .map(f64::from);
+    assert_eq!(sinr.now, snap_sinr, "now is the snapshot's reading");
+    let frame = render_to_string(&a, 120, 42);
+    let row = row_in(&frame, "METRICS", "SINR");
+    for cell in [
+        "1.0",
+        "10.0",
+        "19.0",
+        "20.0",
+        &format!("20/{}", crate::app::HISTORY),
+    ] {
+        assert!(row.contains(cell), "{cell}: {row}");
+    }
+    // An empty ring is still collecting, not a zero.
+    let rsrq = row_in(&frame, "METRICS", "RSRQ");
+    assert!(rsrq.contains("collecting"), "{rsrq}");
+}
+
+#[test]
+fn latency_reads_the_network_tab_or_says_it_was_not_measured() {
+    use crate::network::*;
+    let mut a = app(40);
+    let frame = render_to_string(&a, 120, 42);
+    let row = row_in(&frame, "METRICS", "latency");
+    assert!(row.contains("not measured"), "{row}");
+    assert!(!row.contains(" 0.0"), "no measurement is no zero: {row}");
+
+    a.net.target("test.invalid").unwrap();
+    let target = a.net.key().unwrap().target.clone();
+    a.net.replay_frame(64, None);
+    for i in 1..=20u32 {
+        let at = u64::from(i) * 1000;
+        a.net.ingest(NetworkSample::new(
+            ProbeRunId(9),
+            i,
+            target.clone(),
+            None,
+            ProbeKind::Icmp,
+            MeasureSource::Replay,
+            MeasurePhase::Standalone,
+            at,
+            at,
+            ProbeOutcome::Success,
+            Some(f64::from(i)),
+        ));
+    }
+    let net = a.net.stats();
+    let rows = metric_rows(&a);
+    let lat = rows.iter().find(|r| r.label == "latency").expect("row");
+    assert_eq!(lat.src, "n");
+    assert_eq!(lat.samples, net.replies as usize);
+    assert_eq!(lat.stats.map(|s| s.p95), net.p95_ms);
+    let frame = render_to_string(&a, 120, 42);
+    let row = row_in(&frame, "METRICS", "latency");
+    assert!(!row.contains("not measured"), "{row}");
+    assert!(
+        row.contains(&format!("{}/{}", net.replies, net.attempts)),
+        "{row}"
+    );
+}
+
+#[test]
+fn endc_alone_never_reads_as_an_nr_leg() {
+    let mut a = app(40);
+    let s = a.snap.as_mut().expect("fixture");
+    s.connection.endc = true;
+    s.signal.nr = None;
+    let frame = render_to_string(&a, 160, 45);
+    let head = frame.lines().nth(2).expect("the head line");
+    assert!(head.contains("ENDC on, no NR reading"), "{head}");
+    assert!(!head.contains("+ NR"), "{head}");
+
+    let s = a.snap.as_mut().expect("fixture");
+    s.signal.nr = Some(crate::model::Nr {
+        band: Some("n78".into()),
+        ..Default::default()
+    });
+    let frame = render_to_string(&a, 160, 45);
+    let head = frame.lines().nth(2).expect("the head line");
+    assert!(head.contains("+ NR n78"), "{head}");
+    assert!(!head.contains("no NR reading"), "{head}");
+}
+
+#[test]
+fn a_short_record_draws_only_the_samples_it_has() {
+    // Ten polls at 2 s: the throughput, like the map, leaves the left of the
+    // window blank instead of stretching ten samples across 240 seconds.
+    let a = app(10);
+    let tput = throughput_frame(&a, 200, 12);
+    let floor: Vec<char> = row_of(&tput, "│ 0 ").chars().collect();
+    let cells = &floor[1 + GUTTER_W..floor.len() - 1 - GAP_W - STATS_W];
+    let first = cells.iter().position(|c| is_bar(*c)).expect("a bar");
+    assert!(
+        first > cells.len() / 2,
+        "a 20 s record belongs at the right edge, found at {first}"
+    );
+    let rows = metric_rows(&a);
+    assert_eq!(rows[0].samples, 10, "the table counts what it holds");
+}
+
+#[test]
+fn the_dashboard_hint_keeps_the_device_keys() {
+    let hint = Tab::Dashboard.hints();
+    for word in ["j/k", "enter open", "s sort", "f filter"] {
+        assert!(
+            hint.contains(word),
+            "the dashboard hint lost {word}: {hint}"
+        );
     }
 }

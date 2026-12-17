@@ -1107,6 +1107,19 @@ pub(crate) fn window_word(secs: u64) -> String {
     }
 }
 
+/// The share of the budget used, `None` with no budget set or while the
+/// month counter the ledger runs on is unknown.
+pub(crate) fn budget_fraction(app: &App, s: &Snapshot) -> Option<f64> {
+    (app.budget_gb > 0.0)
+        .then(|| Budget::new(app, s).fraction())
+        .flatten()
+}
+
+/// What the budget share counts, for a surface outside this tab.
+pub(crate) fn budget_source_of(app: &App, s: &Snapshot) -> &'static str {
+    budget_source(app, s, &Budget::new(app, s))
+}
+
 fn chart_panel(f: &mut Frame, area: Rect, app: &App, cadence: u64) {
     let t = &app.theme;
     let dim = Style::default().fg(t.dim);

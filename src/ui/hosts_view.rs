@@ -654,6 +654,15 @@ impl Tally {
         t
     }
 
+    /// `Wi-Fi 3`, or why there is no count.
+    pub(crate) fn wifi_word(&self) -> String {
+        if self.wifi_hidden {
+            "Wi-Fi not exposed".to_string()
+        } else {
+            format!("Wi-Fi {}", self.wifi)
+        }
+    }
+
     /// `LAN 2`, or why there is no count.
     pub(crate) fn lan_word(&self) -> String {
         match (self.lan_hidden, self.lan_read) {
@@ -1330,6 +1339,28 @@ mod tests {
                 "dashboard {filter:?}"
             );
         }
+    }
+
+    /// A cable list not read yet is not an empty one: every summary says so
+    /// instead of printing LAN 0.
+    #[test]
+    fn an_unread_cable_list_is_not_lan_zero() {
+        let mut snap = fixture();
+        snap.wired_hosts = None;
+        let mut app = app_with(snap);
+        for tab in [Tab::Clients, Tab::Dashboard] {
+            app.tab = tab;
+            let frame = render_to_string(&app, 200, 55);
+            assert!(frame.contains("LAN not read"), "{tab:?}\n{frame}");
+            assert!(!frame.contains("LAN 0"), "{tab:?}\n{frame}");
+        }
+        let mut snap = fixture();
+        snap.wired_hosts = None;
+        snap.unsupported.push("wired".into());
+        app.on_snapshot(snap, 0);
+        app.tab = Tab::Dashboard;
+        let frame = render_to_string(&app, 200, 55);
+        assert!(frame.contains("LAN not exposed"), "{frame}");
     }
 
     /// A Wi-Fi row and a cable row without a MAC that report the same IP
