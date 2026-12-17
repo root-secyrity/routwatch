@@ -1192,6 +1192,78 @@ mod tests {
         );
     }
 
+    /// A transient failure of the month read is not news about the firmware:
+    /// emptying `quota` makes the budget ledger believe the counter vanished
+    /// and rebase its baseline, so the measured counter has to survive it.
+    #[test]
+    fn a_busy_month_read_keeps_the_last_quota() {
+        let _home = crate::test_env::isolate_data_home("mock-quota-busy");
+        let read = |client: &mut HuaweiClient, snap: &mut crate::model::Snapshot, at: u64| {
+            headless::collect_tier(
+                client,
+                snap,
+                crate::worker::Tier::Static,
+                &|| at,
+                &mut |_, _| {},
+            )
+            .expect("static tier");
+        };
+        let (_good, mut good) = signed_in(Profile::Quota);
+        let mut snap = crate::model::Snapshot::default();
+        read(&mut good, &mut snap, 1_000);
+        let measured = serde_json::to_value(&snap.quota).expect("quota json");
+        assert_eq!(
+            snap.quota.as_ref().map(|q| q.month_dl_bytes),
+            Some(10_737_418_240)
+        );
+
+        let (_busy, mut busy) = signed_in(Profile::CodesRefused);
+        assert!(matches!(
+            busy.get("monitoring/month_statistics").expect_err("busy"),
+            crate::error::ApiError::Busy(100004)
+        ));
+        read(&mut busy, &mut snap, 2_000);
+        // The held counter keeps the time it was read: the ledger must not
+        // date it as a reading of the second tick.
+        assert_eq!(snap.quota.as_ref().map(|q| q.read_at), Some(1_000));
+        assert_eq!(
+            serde_json::to_value(&snap.quota).expect("quota json"),
+            measured,
+            "a busy month read must not erase the measured counter"
+        );
+        assert!(
+            !snap.unsupported.iter().any(|id| id == "quota"),
+            "busy is not a refusal: {:?}",
+            snap.unsupported
+        );
+
+        // The counter comes back unchanged on the next good read, newly dated.
+        read(&mut good, &mut snap, 3_000);
+        assert_eq!(snap.quota.as_ref().map(|q| q.read_at), Some(3_000));
+        assert_eq!(
+            serde_json::to_value(&snap.quota).expect("quota json"),
+            measured
+        );
+
+        // Nothing is invented: a run that never saw the counter still has none,
+        // and a firmware that refuses the endpoint is still recorded.
+        let mut unread = crate::model::Snapshot::default();
+        read(&mut busy, &mut unread, 4_000);
+        assert!(unread.quota.is_none());
+        let (_absent, mut absent) = signed_in(Profile::H122373);
+        let mut refused = crate::model::Snapshot::default();
+        read(&mut absent, &mut refused, 4_000);
+        assert!(refused.quota.is_none());
+        assert_eq!(
+            refused
+                .unsupported
+                .iter()
+                .filter(|id| *id == "quota")
+                .count(),
+            1
+        );
+    }
+
     /// A model that answers every section: the whole snapshot fills. The one
     /// recorded gap is the month counter, which this firmware does not have.
     #[test]

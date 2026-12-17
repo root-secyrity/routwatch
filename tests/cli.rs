@@ -750,7 +750,7 @@ fn temp_data_home(name: &str) -> TempDataHome {
 
 #[test]
 fn preview_with_a_fixture_never_reads_the_real_ledger() {
-    // A ledger day no fixture carries (777 GiB, rendered "777.00 GB", two days
+    // A ledger day no fixture carries (777 GiB, rendered "777.00 GiB", two days
     // before the fixture clock so no time zone makes it today): if it shows up
     // in a fixture frame, the preview read the ledger in XDG_DATA_HOME.
     let home = temp_data_home("preview-ledger");
@@ -786,7 +786,7 @@ fn preview_with_a_fixture_never_reads_the_real_ledger() {
     let text = stdout(&out);
     assert!(text.contains("USAGE"), "the usage panel vanished\n{text}");
     assert!(
-        !text.contains("777.00 GB"),
+        !text.contains("777.00 GiB"),
         "a fixture preview read the real ledger\n{text}"
     );
 
@@ -796,12 +796,12 @@ fn preview_with_a_fixture_never_reads_the_real_ledger() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(
-        !text.contains("777.00 GB"),
+        !text.contains("777.00 GiB"),
         "the usage fixture replaces the ledger\n{text}"
     );
     // 02-01 of fixtures/sample-usage.json: 8.8e9 bytes down.
     assert!(
-        text.contains("8.20 GB"),
+        text.contains("8.20 GiB"),
         "the rows come from the usage fixture\n{text}"
     );
 }
@@ -841,8 +841,12 @@ fn the_budget_command_reports_the_ledger() {
         .expect("run");
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.contains("Budget · 100 GB"), "{}", text);
-    assert!(text.contains("used 1.9 GB of 100 GB"), "{}", text);
+    assert!(text.contains("Budget · 100 GiB"), "{}", text);
+    assert!(
+        text.contains("used 1.86 GiB of 100 GiB (1.86%)"),
+        "{}",
+        text
+    );
     assert!(text.contains("rate "), "{}", text);
     assert!(text.contains("/day"), "{}", text);
     assert!(text.contains("coverage measured"), "{}", text);
@@ -865,7 +869,7 @@ fn the_budget_command_needs_no_config() {
     // The default must say it is a default: a limit read from nowhere is not
     // the configured limit and must not look like it.
     assert!(text.contains("default: no config file"), "{}", text);
-    assert!(text.contains("Budget · 100 GB"), "{}", text);
+    assert!(text.contains("Budget · 100 GiB"), "{}", text);
 }
 
 #[derive(serde::Deserialize)]
@@ -909,6 +913,54 @@ fn the_budget_command_json_parses() {
     assert!(!r.budget_default);
     assert!(r.percent > 1.8 && r.percent < 1.9, "{}", r.percent);
     assert!(!r.as_of.is_empty());
+}
+
+/// A baseline taken mid-cycle on the router's month counter: 0 B since the
+/// baseline, 119 GiB in the cycle. The JSON verdict is the cycle's, as the
+/// Traffic tab and the text report say, and the twelve keys keep their names.
+#[test]
+fn the_budget_json_verdict_follows_the_router_cycle() {
+    let home = temp_data_home("budget-cycle-json");
+    let gib = 1024 * 1024 * 1024u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    // A cycle that started yesterday by any time zone's day number, so the
+    // last sample's cycle has not ended when the command runs.
+    let cycle_start = now / 86_400 - 1;
+    let body = format!(
+        r#"{{"version":1,"base_bytes":{t},"reset_at":{now},"source":1,"cycle_start":{cycle_start},"last_at":{now},"last_dl":0,"last_ul":0,"last_total":{t},"total_at":{now},"thr_80":false,"thr_95":false,"days":[],"gaps":[]}}"#,
+        t = 119 * gib
+    );
+    write_ledger(&home, &body);
+    let cfg = config("budget-cycle-json", 2000);
+    let run = |json: bool| {
+        let mut args = vec!["--config", cfg.to_str().expect("path"), "budget"];
+        if json {
+            args.push("--json");
+        }
+        let out = bin()
+            .env("XDG_DATA_HOME", &*home)
+            .args(&args)
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+        stdout(&out)
+    };
+    let json = run(true);
+    let r: BudgetJson = serde_json::from_str(&json).expect("the twelve keys parse");
+    assert_eq!(r.used_bytes, 0, "nothing since the baseline");
+    assert!(r.over, "119 of 100 GiB is over: {json}");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(v["cycle_bytes"], 119 * gib);
+    assert_eq!(v["cycle_percent"], 119.0);
+    assert!(v.get("cycle_ended").is_none(), "{json}");
+    let text = run(false);
+    assert!(
+        text.contains("router month 119.00 GiB (119.00%) · over by 19.00 GiB"),
+        "{text}"
+    );
 }
 
 #[test]

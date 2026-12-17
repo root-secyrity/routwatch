@@ -2503,10 +2503,11 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             // The ledger and the config file only: no client is built, so the
             // router is never asked and nothing is written.
             let cfg_path = config::config_path(ui_opts.config_path.clone())?;
-            let report = routwatch::usage::budget_report(
+            let report = routwatch::usage::budget_report_at(
                 &routwatch::usage::load(&routwatch::usage::path()),
                 cfg.app.budget_gb,
                 !cfg_path.exists(),
+                routwatch::record::now_unix(),
             );
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());

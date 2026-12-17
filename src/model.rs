@@ -93,6 +93,12 @@ pub struct Quota {
     pub data_limit_bytes: Option<u64>,
     /// `MonthLastClearTime` exactly as the firmware writes it.
     pub last_clear: Option<String>,
+    /// Unix time this counter was read; 0 when unknown (a recording, a
+    /// fixture). A read that fails keeps the last counter on screen, and this
+    /// stamp is what stops the budget ledger from dating that held figure as
+    /// a fresh one. Never serialized, so `--json` and recordings keep their shape.
+    #[serde(skip_serializing)]
+    pub read_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

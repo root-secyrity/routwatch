@@ -271,7 +271,7 @@ fn draw_reset_modal(f: &mut Frame, area: Rect, app: &App) {
         Line::from(""),
         Line::from(Span::styled(
             format!(
-                "{} counted of {:.0} GB",
+                "{} counted of {:.0} GiB",
                 widgets::bytes(used),
                 app.budget_gb
             ),

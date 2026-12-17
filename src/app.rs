@@ -1021,15 +1021,22 @@ impl App {
             );
         }
         self.usage.router = snap.router.clone();
-        let start_day = snap.quota.as_ref().map_or(1, |q| q.start_day);
-        self.usage_dirty |= crate::usage::observe(
-            &mut self.usage,
-            snap.generated_at,
-            &snap.traffic,
-            snap.quota.as_ref(),
-            start_day,
-        );
-        self.note_budget(&snap, snap.generated_at);
+        if self.quota_unknown(&snap) {
+            // Nothing about the month was read, so neither the baseline nor a
+            // budget alert may move on it.
+            self.usage_dirty |=
+                crate::usage::observe_held(&mut self.usage, snap.generated_at, &snap.traffic);
+        } else {
+            let start_day = snap.quota.as_ref().map_or(1, |q| q.start_day);
+            self.usage_dirty |= crate::usage::observe(
+                &mut self.usage,
+                snap.generated_at,
+                &snap.traffic,
+                snap.quota.as_ref(),
+                start_day,
+            );
+            self.note_budget(&snap, snap.generated_at);
+        }
         // One sample per radio read, not one per snapshot: with tiers the client
         // and device ticks carry the same signal value again, and pushing them
         // would both duplicate the sample and break the spacing the plots assume.
@@ -2646,6 +2653,17 @@ impl App {
         }
     }
 
+    /// A snapshot without the month counter on a ledger that counts against it,
+    /// while the firmware never refused the counter: the read failed, the
+    /// counter was not withdrawn. A refusal names `quota` in `unsupported`
+    /// (`headless::note_unsupported`), and only a refusal may switch the
+    /// ledger to the lifetime counters.
+    pub fn quota_unknown(&self, snap: &Snapshot) -> bool {
+        snap.quota.is_none()
+            && self.usage.source == 1
+            && !snap.unsupported.iter().any(|id| id == "quota")
+    }
+
     /// The two budget thresholds, each written to the observation log once per
     /// cycle. The flags live in the ledger, so a restart does not report the same
     /// crossing again, and the write needs `usage_path`: `preview` and `status`
@@ -2656,7 +2674,17 @@ impl App {
         }
         let used = crate::usage::used(&snap.traffic, snap.quota.as_ref(), &self.usage);
         let budget_bytes = (self.budget_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-        let frac = used as f64 / budget_bytes as f64;
+        // The crossings are judged on the figure every surface prints, so the
+        // log cannot stay silent while the Traffic tab says over.
+        let verdict = crate::usage::BudgetVerdict::new(
+            used,
+            crate::usage::cycle_beyond_baseline(&self.usage, snap.quota.as_ref()),
+            budget_bytes,
+        );
+        // A budget below one byte is no budget: its fraction would be infinite.
+        let Some(frac) = verdict.fraction() else {
+            return;
+        };
         let outcome = if frac >= 0.95 && !self.usage.thr_95 {
             "95"
         } else if frac >= 0.80 && !self.usage.thr_80 {
@@ -2670,17 +2698,11 @@ impl App {
         }
         self.usage_dirty = true;
         let p = crate::usage::projection(&self.usage, now, used, budget_bytes);
-        let coverage = match p.coverage {
-            crate::usage::Coverage::Measured => "measured",
-            crate::usage::Coverage::Weak => "weak",
-            crate::usage::Coverage::Poor => "too little of the window watched",
-        };
-        let rate = p
-            .per_day
-            .map(|r| format!("{r} B/day"))
-            .unwrap_or_else(|| "no rate".into());
-        let detail = Some(format!(
-            "used {used} of {budget_bytes} bytes; {coverage}; {rate}"
+        let detail = Some(budget_detail(
+            verdict.counted,
+            budget_bytes,
+            &p,
+            verdict.whole_cycle,
         ));
         if let Some(events) = crate::events::path() {
             let e = crate::events::ObsEvent::new(
@@ -2943,6 +2965,28 @@ pub fn unix_now() -> u64 {
 #[cfg(test)]
 pub(crate) fn fixture_snap() -> crate::model::Snapshot {
     serde_json::from_str(include_str!("../fixtures/sample-snapshot.json")).expect("fixture")
+}
+
+/// The detail of a budget event: coverage uses the words `routwatch budget` and
+/// the Traffic panel print, so the log and the screen name one state alike; the
+/// rate and the cycle basis pass through unchanged.
+fn budget_detail(
+    counted: u64,
+    budget_bytes: u64,
+    p: &crate::usage::Projection,
+    whole_cycle: bool,
+) -> String {
+    let coverage = crate::usage::coverage_word(p.coverage);
+    let rate = p
+        .per_day
+        .map(|r| format!("{r} B/day"))
+        .unwrap_or_else(|| "no rate".into());
+    let basis = if whole_cycle {
+        "; router month, whole cycle"
+    } else {
+        ""
+    };
+    format!("used {counted} of {budget_bytes} bytes; {coverage}; {rate}{basis}")
 }
 
 #[cfg(test)]
@@ -4938,6 +4982,44 @@ mod tests {
             .collect()
     }
 
+    /// Guards the words `budget_detail` documents for every `Coverage` value, and
+    /// that a missing rate or a whole-cycle basis still reaches the detail.
+    #[test]
+    fn the_budget_event_uses_the_documented_coverage_words() {
+        use crate::usage::{Coverage, Projection};
+        let base = Projection {
+            window_secs: 86_400,
+            watched_secs: 86_400,
+            coverage: Coverage::Measured,
+            per_day: Some(5),
+            days_left: None,
+            over: false,
+        };
+        for (c, word) in [
+            (Coverage::Measured, "measured"),
+            (Coverage::Weak, "thin"),
+            (Coverage::Poor, "insufficient"),
+        ] {
+            assert_eq!(crate::usage::coverage_word(c), word);
+            let p = Projection {
+                coverage: c,
+                ..base
+            };
+            assert_eq!(
+                budget_detail(9, 10, &p, false),
+                format!("used 9 of 10 bytes; {word}; 5 B/day")
+            );
+        }
+        let p = Projection {
+            per_day: None,
+            ..base
+        };
+        assert_eq!(
+            budget_detail(9, 10, &p, true),
+            "used 9 of 10 bytes; measured; no rate; router month, whole cycle"
+        );
+    }
+
     /// A 1 GiB budget and a counter that walks past 80%, back under it (a read
     /// that does not add), then past 95%. Each crossing is one row, the rotation
     /// arms them again, and nothing under 80 writes at all.
@@ -5005,6 +5087,44 @@ mod tests {
         );
     }
 
+    /// A start in the middle of a cycle the router already counted past 95%:
+    /// the baseline is fresh, but the crossing is judged on the cycle every
+    /// surface prints, so the log writes it at once and names the source.
+    #[test]
+    fn a_budget_crossing_reads_the_router_cycle() {
+        let _home = crate::test_env::isolate_data_home("budget-cycle");
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            2000,
+        );
+        app.usage_path = Some(
+            crate::events::path()
+                .expect("a data dir")
+                .with_file_name("usage.json"),
+        );
+        let gib = 1024 * 1024 * 1024u64;
+        let mut s = budget_snap(5, 1_790_000_000);
+        s.quota = Some(crate::model::Quota {
+            month_dl_bytes: 119 * gib,
+            start_day: 1,
+            ..Default::default()
+        });
+        app.on_snapshot(s, 0);
+        assert_eq!(app.usage.base_bytes, 119 * gib, "a fresh baseline");
+        let rows = budget_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "95");
+        assert!(
+            rows[0].1.contains(&format!("used {} of", 119 * gib))
+                && rows[0].1.contains("router month, whole cycle"),
+            "{}",
+            rows[0].1
+        );
+    }
+
     /// `preview` and `status` build the app with no ledger path: the same
     /// snapshot that crosses the threshold above must leave the log empty.
     #[test]
@@ -5021,5 +5141,48 @@ mod tests {
         app.on_snapshot(budget_snap(1_100_000_000, 2_400), 0);
         assert!(budget_rows().is_empty(), "a preview frame wrote a row");
         assert!(!app.usage.thr_80 && !app.usage.thr_95);
+    }
+
+    /// A ledger saved against the router's month counter meets a first
+    /// snapshot whose month read failed: the baseline, the source and the
+    /// used figure stay, and only a refusal switches to the lifetime counters.
+    #[test]
+    fn an_unknown_quota_at_startup_keeps_the_router_month_ledger() {
+        let mut app = fixture_app();
+        app.usage = crate::usage::Usage {
+            router: "192.168.8.1".into(),
+            base_bytes: 3_000_000_000,
+            source: 1,
+            cycle_start: 20_000,
+            last_at: 1_000,
+            last_dl: 40_000_000_000,
+            last_ul: 2_000_000_000,
+            last_total: 5_000_000_000,
+            total_at: 1_000,
+            ..Default::default()
+        };
+        let mut snap = fixture_snap();
+        snap.router = "192.168.8.1".into();
+        snap.generated_at = 1_060;
+        snap.quota = None;
+        snap.unsupported.clear();
+        snap.traffic.total_dl_bytes = 40_100_000_000;
+        snap.traffic.total_ul_bytes = 2_000_000_000;
+        assert!(app.quota_unknown(&snap));
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(app.usage.source, 1, "a failed read is not a lost counter");
+        assert_eq!(app.usage.base_bytes, 3_000_000_000);
+        assert_eq!(app.usage.last_total, 5_000_000_000);
+        assert_eq!(app.usage.total_at, 1_000);
+        assert_eq!(app.usage.last_at, 1_060, "the lifetime pair still moves");
+        assert!(app.usage.gaps.is_empty(), "{:?}", app.usage.gaps);
+
+        // The firmware refusing the counter is the one signal that it is gone.
+        snap.generated_at = 1_120;
+        snap.unsupported = vec!["quota".into()];
+        assert!(!app.quota_unknown(&snap));
+        app.on_snapshot(snap, 0);
+        assert_eq!(app.usage.source, 0, "a refusal switches the source");
+        assert_eq!(app.usage.base_bytes, 42_100_000_000);
     }
 }

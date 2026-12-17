@@ -287,6 +287,7 @@ pub fn parse_quota(month: &Node, start: Option<&Node>) -> Quota {
         start_day,
         data_limit_bytes: data_limit,
         last_clear: month.value("MonthLastClearTime").map(str::to_string),
+        read_at: 0,
     }
 }
 

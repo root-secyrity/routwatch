@@ -4,17 +4,18 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+/// A byte count in binary units: the divisor is 1024, so the label says so.
 pub fn bytes(v: u64) -> String {
     const K: f64 = 1024.0;
     let f = v as f64;
     if f >= K * K * K * K {
-        format!("{:.2} TB", f / (K * K * K * K))
+        format!("{:.2} TiB", f / (K * K * K * K))
     } else if f >= K * K * K {
-        format!("{:.2} GB", f / (K * K * K))
+        format!("{:.2} GiB", f / (K * K * K))
     } else if f >= K * K {
-        format!("{:.1} MB", f / (K * K))
+        format!("{:.1} MiB", f / (K * K))
     } else if f >= K {
-        format!("{:.0} KB", f / K)
+        format!("{:.0} KiB", f / K)
     } else {
         format!("{v} B")
     }
@@ -89,8 +90,10 @@ pub fn bar<'a>(fraction: f64, width: usize, color: Color, dim: Color) -> Line<'a
     Line::from(vec![
         Span::styled(s, Style::default().fg(color)),
         Span::raw(" "),
+        // Rounded down and uncapped: 99.6% must not read 100% beside a
+        // budget that is not spent, and 150% stays 150% past a full bar.
         Span::styled(
-            format!("{:.0}%", fraction * 100.0),
+            format!("{:.0}%", crate::usage::floor_percent(fraction, 0)),
             Style::default().fg(dim),
         ),
     ])
@@ -213,9 +216,9 @@ mod tests {
     #[test]
     fn byte_and_rate_formatting() {
         assert_eq!(bytes(0), "0 B");
-        assert_eq!(bytes(1024), "1 KB");
-        assert_eq!(bytes(1024 * 1024), "1.0 MB");
-        assert!(bytes(1024 * 1024 * 1024 * 1024).ends_with("TB"));
+        assert_eq!(bytes(1024), "1 KiB");
+        assert_eq!(bytes(1024 * 1024), "1.0 MiB");
+        assert!(bytes(1024 * 1024 * 1024 * 1024).ends_with("TiB"));
         assert_eq!(bps(125_000.0), "1.00 Mbps");
         // The kilo prefix is lowercase, as SI writes it.
         assert_eq!(bps(25_000.0), "200.0 kbps");
