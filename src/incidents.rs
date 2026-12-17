@@ -370,9 +370,18 @@ pub fn find<'a>(incidents: &'a [Incident], id: &str) -> Option<&'a Incident> {
     incidents.iter().find(|i| i.id == id)
 }
 
+/// An incident under `--redact`: every row becomes `(hidden)`, because a row is
+/// a log line and an error string can carry an address or a host name. The id,
+/// the window, the count and the caveat stay; they are built here, not read.
+pub fn redacted(inc: &Incident) -> Incident {
+    Incident {
+        lines: vec!["(hidden)".to_string(); inc.lines.len()],
+        ..inc.clone()
+    }
+}
+
 /// The incident as a document that can be pasted into an issue. `redact` drops
-/// every detail line: an error string can carry a host or an address, and a
-/// report is not the place to find out.
+/// every detail line through [`redacted`].
 pub fn markdown(inc: &Incident, redact: bool) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("# routwatch incident\n\n");
@@ -382,12 +391,15 @@ pub fn markdown(inc: &Incident, redact: bool) -> String {
     let _ = writeln!(out, "- evidence: {} rows", inc.evidence);
     let _ = writeln!(out, "- confidence: {:?}", inc.confidence);
     out.push_str("\n## Rows\n\n");
-    for line in &inc.lines {
-        if redact {
-            let _ = writeln!(out, "- (hidden)");
-        } else {
-            let _ = writeln!(out, "- {line}");
-        }
+    let masked;
+    let lines = if redact {
+        masked = redacted(inc);
+        &masked.lines
+    } else {
+        &inc.lines
+    };
+    for line in lines {
+        let _ = writeln!(out, "- {line}");
     }
     out.push_str("\n## What this does not say\n\n");
     match &inc.caveat {
@@ -679,5 +691,41 @@ mod tests {
         assert!(text.contains("wan-7"));
         assert!(text.contains("(hidden)"));
         assert!(!text.contains("signal wan: down"));
+    }
+
+    /// `incidents list` and `show` under `--redact` carry this value: every row
+    /// is masked, the facts the module built itself stay.
+    #[test]
+    fn a_redacted_incident_hides_every_row_and_keeps_its_shape() {
+        let detail = Some("connect 203.0.113.9 refused by 02:00:00:00:00:09".to_string());
+        let rows = vec![
+            ObsEvent::new(
+                EventKind::ReadFail,
+                "signal",
+                1000,
+                "failed",
+                detail.clone(),
+            ),
+            ObsEvent::new(EventKind::ReadFail, "signal", 1060, "failed", detail),
+        ];
+        let out = detect(&src(rows));
+        let inc = &out[0];
+        let masked = redacted(inc);
+        assert_eq!(masked.lines.len(), inc.lines.len());
+        assert!(masked.lines.iter().all(|l| l == "(hidden)"), "{masked:?}");
+        assert_eq!(
+            (
+                masked.id.as_str(),
+                masked.evidence,
+                masked.start_unix,
+                masked.end_unix
+            ),
+            (inc.id.as_str(), inc.evidence, inc.start_unix, inc.end_unix)
+        );
+        assert_eq!(masked.caveat, inc.caveat);
+        let json = serde_json::to_string(&masked).expect("serialize");
+        assert!(!json.contains("203.0.113.9"), "{json}");
+        assert!(!json.contains("02:00:00:00:00:09"), "{json}");
+        assert!(serde_json::to_string(inc).unwrap().contains("203.0.113.9"));
     }
 }

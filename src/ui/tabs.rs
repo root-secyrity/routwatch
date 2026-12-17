@@ -2350,7 +2350,7 @@ fn connection_lines(app: &App) -> Vec<Line<'static>> {
         ),
         kv(
             "lan",
-            format!("{} · {} clients", s.router, s.clients.len()),
+            format!("{} · {} clients", router_shown(app, s), s.clients.len()),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -4492,7 +4492,7 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     let (boxes_fit, lines_fit) = match &app.snap {
         Some(s) => (
             inner >= PATH_BOXES_W,
-            width_of(&path_lines(s, t, inner)[0].to_string()) <= inner,
+            width_of(&path_lines(s, router_shown(app, s), t, inner)[0].to_string()) <= inner,
         ),
         // No snapshot, no hops to draw: neither width verdict holds.
         None => (false, false),
@@ -4511,7 +4511,7 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
     speed_history_panel(f, hist_area, app);
     draw_cell_link(f, top, app, t);
     if let (Some(form), Some(s)) = (form, &app.snap) {
-        path_panel(f, path_area, s, form, t);
+        path_panel(f, path_area, s, router_shown(app, s), form, t);
     }
 }
 
@@ -4524,7 +4524,7 @@ fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
 }
 
 /// Known MACs identify hosts across both documents; unidentified rows remain distinct.
-fn host_total(s: &Snapshot) -> usize {
+pub(crate) fn host_total(s: &Snapshot) -> usize {
     let mut known = std::collections::HashSet::new();
     let mut unidentified = 0;
     for mac in s
@@ -4542,11 +4542,22 @@ fn host_total(s: &Snapshot) -> usize {
     known.len() + unidentified
 }
 
-/// The LINK `lan` value: the router address and who is behind it. `room` is
-/// the value column; the first form that fits is drawn, and the address alone
-/// when none does, so a count is never cut mid-word.
-fn lan_summary(s: &Snapshot, room: usize) -> String {
-    let r = &s.router;
+/// The router address as a frame prints it: `(hidden)` under a redacted
+/// preview, the address itself otherwise.
+pub(super) fn router_shown<'a>(app: &App, s: &'a Snapshot) -> &'a str {
+    if app.hide_router {
+        "(hidden)"
+    } else {
+        &s.router
+    }
+}
+
+/// The LINK `lan` value: the router address (`router`, as
+/// [`router_shown`] gives it) and who is behind it. `room` is the value
+/// column; the first form that fits is drawn, and the address alone when none
+/// does, so a count is never cut mid-word.
+fn lan_summary(s: &Snapshot, router: &str, room: usize) -> String {
+    let r = router;
     let forms = match host_counts(s) {
         (Some(_), Some(w)) => vec![
             format!("{r} · {} hosts · {w} wired", host_total(s)),
@@ -4559,7 +4570,7 @@ fn lan_summary(s: &Snapshot, room: usize) -> String {
     forms
         .into_iter()
         .find(|f| width_of(f) <= room)
-        .unwrap_or_else(|| r.clone())
+        .unwrap_or_else(|| r.to_string())
 }
 
 /// How the PATH panel draws, picked by the rows `path_budget` grants and by
@@ -4650,7 +4661,7 @@ pub(crate) fn path_budget(
 
 /// The five hops as (top label, second label); the cell hop is index
 /// `PATH_CELL`. An unknown part is dropped, never printed as a dash.
-pub(super) fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
+pub(super) fn path_hops(s: &Snapshot, router: &str, t: &Theme) -> [(String, String); 5] {
     let lan = match host_counts(s) {
         (Some(_), Some(w)) => (format!("{} hosts", host_total(s)), format!("{w} wired")),
         (Some(n), None) => (format!("{n} wi-fi"), String::new()),
@@ -4681,7 +4692,7 @@ pub(super) fn path_hops(s: &Snapshot, t: &Theme) -> [(String, String); 5] {
     };
     [
         lan,
-        ("CPE".to_string(), s.router.clone()),
+        ("CPE".to_string(), router.to_string()),
         (cell, rsrp),
         (operator, s.plmn.numeric.clone()),
         (
@@ -4715,8 +4726,8 @@ fn path_cell_style(s: &Snapshot, t: &Theme) -> Style {
 
 /// The two rows of the Lines form; the first is also the width probe that
 /// decides whether Lines fits.
-fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
-    let hops = path_hops(s, t);
+fn path_lines(s: &Snapshot, router: &str, t: &Theme, room: usize) -> [Line<'static>; 2] {
+    let hops = path_hops(s, router, t);
     let plain = Style::default().fg(t.fg);
     let arrow = Style::default().fg(t.dim);
     let mut chain: Vec<Span> = Vec::new();
@@ -4756,8 +4767,8 @@ fn path_lines(s: &Snapshot, t: &Theme, room: usize) -> [Line<'static>; 2] {
 }
 
 /// The one-row chain: the shortest label of every hop, cut to `room`.
-fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
-    let hops = path_hops(s, t);
+fn path_line(s: &Snapshot, router: &str, t: &Theme, room: usize) -> Line<'static> {
+    let hops = path_hops(s, router, t);
     let lan = match host_counts(s) {
         (Some(_), Some(w)) => format!("{} · {w} wired", host_total(s)),
         _ => hops[0].0.clone(),
@@ -4800,17 +4811,17 @@ fn path_line(s: &Snapshot, t: &Theme, room: usize) -> Line<'static> {
 
 /// Clients, CPE, cell, operator, internet: the router-side chain, drawn from
 /// the snapshot the other panels already read. No hop is measured here.
-fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, form: PathForm, t: &Theme) {
+fn path_panel(f: &mut Frame, area: Rect, s: &Snapshot, router: &str, form: PathForm, t: &Theme) {
     let room = area.width.saturating_sub(2) as usize;
     let lines: Vec<Line> = match form {
-        PathForm::Line => vec![path_line(s, t, room)],
-        PathForm::Lines => path_lines(s, t, room).into(),
+        PathForm::Line => vec![path_line(s, router, t, room)],
+        PathForm::Lines => path_lines(s, router, t, room).into(),
         PathForm::Boxes => {
             let plain = Style::default().fg(t.fg);
             let edge = Style::default().fg(t.dim);
             let bar = "─".repeat(PATH_BOX_INNER);
             let mut rows: [Vec<Span>; 4] = Default::default();
-            for (i, (top, second)) in path_hops(s, t).iter().enumerate() {
+            for (i, (top, second)) in path_hops(s, router, t).iter().enumerate() {
                 let label = if i == PATH_CELL {
                     path_cell_style(s, t)
                 } else {
@@ -4929,7 +4940,11 @@ pub(super) fn draw_cell_link(f: &mut Frame, top: Rect, app: &App, t: &crate::the
         kv(
             "lan",
             // The value column: the panel's inner width minus the kv label.
-            lan_summary(s, right.width.saturating_sub(2 + 10) as usize),
+            lan_summary(
+                s,
+                router_shown(app, s),
+                right.width.saturating_sub(2 + 10) as usize,
+            ),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -8482,10 +8497,10 @@ mod tests {
         snap.connection.endc = true;
         let full = "RSRP -95 fair · LTE_CA_DL_3CC_UL_1CC_PLUS_NR5G_SA · ENDC on";
         let snap = app.snap.as_ref().unwrap();
-        let wide = super::path_lines(snap, &app.theme, 200);
+        let wide = super::path_lines(snap, &snap.router, &app.theme, 200);
         assert_eq!(wide[1].to_string(), full);
         for room in [0, 1, 8, 20, 40, 58, 59, 200] {
-            let lines = super::path_lines(snap, &app.theme, room);
+            let lines = super::path_lines(snap, &snap.router, &app.theme, room);
             assert_eq!(lines[0], wide[0]);
             let facts = lines[1].to_string();
             assert!(super::width_of(&facts) <= room, "room {room}: {facts}");
@@ -8495,8 +8510,10 @@ mod tests {
         }
         for width in [60, 61, 70, 80] {
             let room = width as usize - 2;
-            let chain =
-                super::path_lines(app.snap.as_ref().unwrap(), &app.theme, room)[0].to_string();
+            let chain = {
+                let s = app.snap.as_ref().unwrap();
+                super::path_lines(s, &s.router, &app.theme, room)[0].to_string()
+            };
             assert!(super::width_of(&chain) <= room);
             assert_eq!(path_budget(27, true, false, true).4, Some(PathForm::Lines));
             let screen = draw_network(&app, width, 30);

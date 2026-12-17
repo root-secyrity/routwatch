@@ -4,7 +4,7 @@
 //! There is deliberately no `impl Default for Redaction` - a call site has to
 //! say which one it wants, so identity can never be exported by omission.
 
-use crate::model::Snapshot;
+use crate::model::{Device, DeviceExtras, SmsMessage, Snapshot};
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -83,6 +83,80 @@ fn hidden_str(value: &str) -> String {
     }
 }
 
+/// Opaque stand-ins for an identifier: each distinct value gets `(<label> N)`,
+/// numbered in the order this one document lists them. Equal values stay equal
+/// and different ones stay apart, so a view that counts or pins devices by them
+/// still sees as many as the router listed. The number comes from the position
+/// alone, so it means nothing outside this document and cannot be matched
+/// across two runs.
+struct Tokens {
+    label: &'static str,
+    seen: Vec<String>,
+}
+
+impl Tokens {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            seen: Vec::new(),
+        }
+    }
+
+    /// An absent or blank value stays absent, as [`hidden`] keeps it.
+    fn token(&mut self, value: &Option<String>) -> Option<String> {
+        let key = value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())?
+            .to_ascii_lowercase();
+        let n = match self.seen.iter().position(|v| *v == key) {
+            Some(i) => i + 1,
+            None => {
+                self.seen.push(key);
+                self.seen.len()
+            }
+        };
+        Some(format!("({} {n})", self.label))
+    }
+}
+
+/// An SMS list under `--redact`. Who wrote and what they wrote belong to the
+/// person, so both go; the index, the date and the unread flag stay, because a
+/// layout review needs the shape of the inbox and none of its words. Each
+/// sender becomes its own `(sender N)`, so the messages of one sender still
+/// group together.
+pub fn redacted_sms(rows: &[SmsMessage]) -> Vec<SmsMessage> {
+    let mut senders = Tokens::new("sender");
+    rows.iter()
+        .map(|m| SmsMessage {
+            phone: senders.token(&m.phone),
+            content: hidden(&m.content),
+            ..m.clone()
+        })
+        .collect()
+}
+
+/// The SMS inbox under `--redact`, masked by [`redacted_sms`].
+pub fn redacted_extras(extras: &DeviceExtras) -> DeviceExtras {
+    let mut out = extras.clone();
+    out.sms_inbox = redacted_sms(&extras.sms_inbox);
+    out
+}
+
+/// The device block under `--redact`: the serial, the IMEI, both WAN
+/// addresses and the router's own MAC go; model, firmware and uptime stay.
+/// `routwatch device` reads this block on its own, so it masks it here too.
+pub fn redacted_device(device: &Device) -> Device {
+    Device {
+        serial: hidden(&device.serial),
+        imei: hidden(&device.imei),
+        wan_ip: hidden(&device.wan_ip),
+        wan_ipv6: hidden(&device.wan_ipv6),
+        mac: hidden(&device.mac),
+        ..device.clone()
+    }
+}
+
 /// The shareable half of a snapshot.
 ///
 /// Someone who owns a cellular router and wants it supported has nothing to
@@ -93,52 +167,92 @@ fn hidden_str(value: &str) -> String {
 /// no IMEI. The serving cell is not part of the signal shape it keeps: the
 /// sector identity goes, the radio numbers stay.
 pub fn redacted(snap: &Snapshot) -> Snapshot {
-    let mut out = snap.clone();
-    out.plmn.name = hidden_str(&out.plmn.name);
-    out.plmn.short = hidden_str(&out.plmn.short);
-    out.plmn.numeric = hidden_str(&out.plmn.numeric);
-    out.device.serial = hidden(&out.device.serial);
-    out.device.imei = hidden(&out.device.imei);
-    out.device.wan_ip = hidden(&out.device.wan_ip);
-    out.device.wan_ipv6 = hidden(&out.device.wan_ipv6);
-    out.device.mac = hidden(&out.device.mac);
-    // A cell id with a tower id and a TAC names one sector, and a public tower
-    // database turns that into a street, so it is location data rather than
-    // radio shape. `pci`, `earfcn`, `band` and the bandwidths stay: they are the
-    // shape a parser author reads, and they do not resolve to a tower on their
-    // own.
-    out.signal.cell_id = hidden(&out.signal.cell_id);
-    out.signal.enodeb = hidden(&out.signal.enodeb);
-    // `tac` is numeric, so it cannot carry the hidden word. Dropping the value
-    // keeps the key with null, which still says the firmware reported one.
-    out.signal.tac = None;
-    // Both resolvers are identity by the scrub rule. `lan_ip` stays: it is the
-    // router's own address, which `router` already prints.
-    if let Some(dns) = out.dns.as_mut() {
-        dns.primary = hidden(&dns.primary);
-        dns.secondary = hidden(&dns.secondary);
+    Redactor::new().snapshot(snap)
+}
+
+/// The masking of [`redacted`] for a stream of snapshots: a recording, a
+/// replay. MAC and address stand-ins are numbered once for the whole stream,
+/// so a device keeps its `(mac N)` from one refresh to the next and a view
+/// that pins its selection by MAC stays on the same device. The numbering
+/// lives in this value only: a new stream starts again at 1, so nothing ties
+/// two runs together.
+pub struct Redactor {
+    macs: Tokens,
+    ips: Tokens,
+}
+
+impl Default for Redactor {
+    fn default() -> Self {
+        Self::new()
     }
-    for (i, client) in out.clients.iter_mut().enumerate() {
-        client.name = if client.name.is_some() {
-            Some(format!("(client {})", i + 1))
-        } else {
-            None
-        };
-        client.ip = hidden(&client.ip);
-        client.mac = hidden(&client.mac);
-        client.ssid = hidden(&client.ssid);
+}
+
+impl Redactor {
+    pub fn new() -> Self {
+        Self {
+            macs: Tokens::new("mac"),
+            ips: Tokens::new("ip"),
+        }
     }
-    // Link speed and address source stay: they describe the cable, not the host.
-    for (i, host) in out.wired_hosts.iter_mut().flatten().enumerate() {
-        host.name = if host.name.is_some() {
-            Some(format!("(wired {})", i + 1))
-        } else {
-            None
-        };
-        host.ip = hidden(&host.ip);
-        host.mac = hidden(&host.mac);
+
+    pub fn snapshot(&mut self, snap: &Snapshot) -> Snapshot {
+        let (macs, ips) = (&mut self.macs, &mut self.ips);
+        let mut out = snap.clone();
+        out.plmn.name = hidden_str(&out.plmn.name);
+        out.plmn.short = hidden_str(&out.plmn.short);
+        out.plmn.numeric = hidden_str(&out.plmn.numeric);
+        out.device = redacted_device(&out.device);
+        // A cell id with a tower id and a TAC names one sector, and a public tower
+        // database turns that into a street, so it is location data rather than
+        // radio shape. `pci`, `earfcn`, `band` and the bandwidths stay: they are the
+        // shape a parser author reads, and they do not resolve to a tower on their
+        // own.
+        out.signal.cell_id = hidden(&out.signal.cell_id);
+        out.signal.enodeb = hidden(&out.signal.enodeb);
+        // `tac` is numeric, so it cannot carry the hidden word. Dropping the value
+        // keeps the key with null, which still says the firmware reported one.
+        out.signal.tac = None;
+        // Both resolvers are identity by the scrub rule. `lan_ip` stays: it is the
+        // router's own address, which `router` already prints.
+        if let Some(dns) = out.dns.as_mut() {
+            dns.primary = hidden(&dns.primary);
+            dns.secondary = hidden(&dns.secondary);
+        }
+        // The host lists share one numbering for MACs and one for addresses: the
+        // views pin, count and match devices by them (a MAC both lists carry is one
+        // device, a known host whose MAC is connected is not listed as away), so a
+        // single `(hidden)` for all of them would merge every device into one.
+        for (i, client) in out.clients.iter_mut().enumerate() {
+            client.name = if client.name.is_some() {
+                Some(format!("(client {})", i + 1))
+            } else {
+                None
+            };
+            client.ip = ips.token(&client.ip);
+            client.mac = macs.token(&client.mac);
+            client.ssid = hidden(&client.ssid);
+        }
+        // Link speed and address source stay: they describe the cable, not the host.
+        for (i, host) in out.wired_hosts.iter_mut().flatten().enumerate() {
+            host.name = if host.name.is_some() {
+                Some(format!("(wired {})", i + 1))
+            } else {
+                None
+            };
+            host.ip = ips.token(&host.ip);
+            host.mac = macs.token(&host.mac);
+        }
+        for (i, host) in out.known_hosts.iter_mut().flatten().enumerate() {
+            host.name = if host.name.is_some() {
+                Some(format!("(known {})", i + 1))
+            } else {
+                None
+            };
+            host.ip = ips.token(&host.ip);
+            host.mac = macs.token(&host.mac);
+        }
+        out
     }
-    out
 }
 
 pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
@@ -459,7 +573,7 @@ mod tests {
         assert_eq!(r.plmn.name, "(hidden)");
         assert_eq!(r.plmn.short, "(hidden)");
         assert_eq!(r.plmn.numeric, "(hidden)");
-        assert_eq!(r.clients[0].ip.as_deref(), Some("(hidden)"));
+        assert_eq!(r.clients[0].ip.as_deref(), Some("(ip 1)"));
         assert_eq!(r.clients[0].name.as_deref(), Some("(client 1)"));
         assert_eq!(s.plmn.name, "OperatorNet", "the input must not be mutated");
     }
@@ -489,6 +603,55 @@ mod tests {
         assert!(bare.device.serial.is_none());
         assert!(bare.device.imei.is_none());
         assert!(bare.clients.is_empty());
+    }
+
+    /// `routwatch device --redact` prints this block on its own, and the
+    /// snapshot mask is the same value.
+    #[test]
+    fn a_redacted_device_hides_identity_and_keeps_the_model() {
+        let device = Device {
+            name: Some("Synthetic CPE".into()),
+            serial: Some("SYNTHSERIAL01".into()),
+            imei: Some("000000000000009".into()),
+            hardware: Some("HW-1".into()),
+            software: Some("11.0.2.21".into()),
+            wan_ip: Some("203.0.113.88".into()),
+            wan_ipv6: Some("2001:db8::88".into()),
+            mac: Some("02:00:00:00:0A:09".into()),
+            uptime_secs: Some(96_600),
+            ..Device::default()
+        };
+        let out = redacted_device(&device);
+        let json = serde_json::to_string(&out).expect("serialize");
+        for secret in [
+            "SYNTHSERIAL01",
+            "000000000000009",
+            "203.0.113.88",
+            "2001:db8::88",
+            "02:00:00:00:0A:09",
+        ] {
+            assert!(!json.contains(secret), "{secret} in {json}");
+        }
+        assert_eq!(out.serial.as_deref(), Some("(hidden)"));
+        assert_eq!(
+            (out.name, out.hardware, out.software, out.uptime_secs),
+            (
+                device.name.clone(),
+                device.hardware.clone(),
+                device.software.clone(),
+                Some(96_600)
+            )
+        );
+        let snap = Snapshot {
+            device: device.clone(),
+            ..Default::default()
+        };
+        let from_snap = redacted(&snap).device;
+        assert_eq!(
+            serde_json::to_string(&from_snap).unwrap(),
+            serde_json::to_string(&redacted_device(&device)).unwrap()
+        );
+        assert!(redacted_device(&Device::default()).serial.is_none());
     }
 
     #[test]
@@ -567,6 +730,195 @@ mod tests {
         assert_eq!(host.name.as_deref(), Some("(wired 1)"));
         assert_eq!(host.speed_mbps, Some(1000));
         assert_eq!(host.address_source.as_deref(), Some("STATIC"));
+    }
+
+    /// The known hosts are drawn by a redacted preview, so they are masked like
+    /// the cable hosts and share their numbering; `--json` never carries them.
+    #[test]
+    fn redaction_hides_known_hosts() {
+        let mut snap = wired_sample();
+        snap.known_hosts = Some(vec![crate::model::KnownHost {
+            name: Some("synth-old".into()),
+            ip: Some("192.0.2.78".into()),
+            mac: Some("02:00:5E:00:00:78".into()),
+        }]);
+        let open = serde_json::to_string(&snap).expect("serialize");
+        assert!(!open.contains("known_hosts"), "{open}");
+        assert!(!open.contains("synth-old"), "{open}");
+        let out = redacted(&snap);
+        let host = &out.known_hosts.as_ref().expect("list kept")[0];
+        assert_eq!(host.name.as_deref(), Some("(known 1)"));
+        assert_eq!(host.ip.as_deref(), Some("(ip 2)"));
+        assert_eq!(host.mac.as_deref(), Some("(mac 2)"));
+    }
+
+    /// A redacted inbox keeps its shape and drops its words: the sender and
+    /// the body go, the index, the date and the unread flag stay, and a field
+    /// the router never sent stays absent.
+    #[test]
+    fn redaction_hides_sms_senders_and_bodies() {
+        let extras = crate::model::DeviceExtras {
+            sms_inbox: vec![
+                crate::model::SmsMessage {
+                    index: Some("40001".into()),
+                    phone: Some("+99900011122".into()),
+                    content: Some("synthetic body ما يخص المرسل".into()),
+                    date: Some("2026-01-02 03:04:05".into()),
+                    unread: true,
+                },
+                crate::model::SmsMessage {
+                    index: Some("40002".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let out = redacted_extras(&extras);
+        let text = serde_json::to_string(&out).expect("serialize");
+        assert!(!text.contains("+99900011122"), "{text}");
+        assert!(!text.contains("synthetic body"), "{text}");
+        let first = &out.sms_inbox[0];
+        assert_eq!(first.phone.as_deref(), Some("(sender 1)"));
+        assert_eq!(first.content.as_deref(), Some("(hidden)"));
+        assert_eq!(first.index.as_deref(), Some("40001"));
+        assert_eq!(first.date.as_deref(), Some("2026-01-02 03:04:05"));
+        assert!(first.unread);
+        assert_eq!(out.sms_inbox[1].phone, None);
+        assert_eq!(out.sms_inbox[1].content, None);
+    }
+
+    /// Guards the numbering in `redacted`: five devices stay five, one MAC on
+    /// both lists stays one device, a MAC of any case or padding is the same
+    /// device, and an absent or blank MAC is never given one.
+    #[test]
+    fn a_stream_keeps_each_stand_in_and_a_new_one_starts_over() {
+        let client = |mac: &str, ip: &str| Client {
+            mac: Some(mac.into()),
+            ip: Some(ip.into()),
+            ..Default::default()
+        };
+        let first = Snapshot {
+            clients: vec![
+                client("02:7a:00:00:00:01", "192.0.2.11"),
+                client("02:7a:00:00:00:02", "192.0.2.12"),
+            ],
+            ..Default::default()
+        };
+        let mut second = first.clone();
+        second.clients.reverse();
+        let mut mask = Redactor::new();
+        mask.snapshot(&first);
+        let next = mask.snapshot(&second);
+        assert_eq!(next.clients[0].mac.as_deref(), Some("(mac 2)"));
+        assert_eq!(next.clients[0].ip.as_deref(), Some("(ip 2)"));
+        // A fresh stream knows nothing of the last one.
+        let again = Redactor::new().snapshot(&second);
+        assert_eq!(again.clients[0].mac.as_deref(), Some("(mac 1)"));
+    }
+
+    #[test]
+    fn redaction_keeps_devices_apart_without_their_macs() {
+        let client = |mac: Option<&str>, ip: &str| Client {
+            name: Some("same-name".into()),
+            mac: mac.map(Into::into),
+            ip: Some(ip.into()),
+            ..Default::default()
+        };
+        let mut s = Snapshot {
+            clients: vec![
+                client(Some("02:7A:00:00:00:01"), "192.0.2.11"),
+                client(Some("02:7a:00:00:00:02"), "192.0.2.12"),
+                client(Some(" 02:7a:00:00:00:03 "), "192.0.2.13"),
+                client(None, "192.0.2.14"),
+                client(Some("  "), "192.0.2.15"),
+            ],
+            wired_hosts: Some(vec![
+                WiredHost {
+                    mac: Some("02:7a:00:00:00:01".into()),
+                    ip: Some("192.0.2.11".into()),
+                    ..Default::default()
+                },
+                WiredHost {
+                    mac: Some("02:7a:00:00:00:04".into()),
+                    ip: Some("192.0.2.16".into()),
+                    ..Default::default()
+                },
+                WiredHost {
+                    mac: Some("02:7a:00:00:00:05".into()),
+                    ip: Some("192.0.2.17".into()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+        s.known_hosts = Some(vec![crate::model::KnownHost {
+            mac: Some("02:7A:00:00:00:02".into()),
+            ..Default::default()
+        }]);
+        let out = redacted(&s);
+        let macs: Vec<Option<&str>> = out
+            .clients
+            .iter()
+            .map(|c| c.mac.as_deref())
+            .chain(out.wired_hosts.iter().flatten().map(|h| h.mac.as_deref()))
+            .collect();
+        assert_eq!(
+            macs,
+            [
+                Some("(mac 1)"),
+                Some("(mac 2)"),
+                Some("(mac 3)"),
+                None,
+                None,
+                Some("(mac 1)"),
+                Some("(mac 4)"),
+                Some("(mac 5)"),
+            ]
+        );
+        let known = out.known_hosts.as_ref().expect("list kept");
+        assert_eq!(known[0].mac.as_deref(), Some("(mac 2)"));
+        assert_eq!(
+            out.wired_hosts.as_ref().unwrap()[0].ip.as_deref(),
+            Some("(ip 1)")
+        );
+        assert_eq!(out.clients[3].ip.as_deref(), Some("(ip 4)"));
+        assert_eq!(
+            crate::ui::tabs::host_total(&out),
+            crate::ui::tabs::host_total(&s),
+            "masking changed the device count"
+        );
+        let json = serde_json::to_string(&out).expect("serialize");
+        for raw in ["02:7a", "02:7A", "192.0.2.", "same-name"] {
+            assert!(!json.contains(raw), "{raw} leaked: {json}");
+        }
+    }
+
+    /// Two messages of one sender keep one stand-in, a second sender gets its
+    /// own, and no number survives.
+    #[test]
+    fn redaction_keeps_one_sender_per_number() {
+        let sms = |phone: Option<&str>| crate::model::SmsMessage {
+            phone: phone.map(Into::into),
+            content: Some("synthetic body".into()),
+            ..Default::default()
+        };
+        let out = redacted_sms(&[
+            sms(Some("+99977755511")),
+            sms(Some("+99900011122")),
+            sms(Some(" +99977755511")),
+            sms(None),
+        ]);
+        let phones: Vec<Option<&str>> = out.iter().map(|m| m.phone.as_deref()).collect();
+        assert_eq!(
+            phones,
+            [
+                Some("(sender 1)"),
+                Some("(sender 2)"),
+                Some("(sender 1)"),
+                None
+            ]
+        );
+        assert!(out.iter().all(|m| m.content.as_deref() == Some("(hidden)")));
     }
 
     /// The markdown path takes the unredacted snapshot, so both its table and

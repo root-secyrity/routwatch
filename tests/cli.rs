@@ -222,6 +222,126 @@ fn preview_ansi_paints_the_theme() {
     assert!(text.contains("46"), "no theme background in the frame");
 }
 
+/// `preview --redact` hides the SMS sender and body read from an extras
+/// fixture, the same way it hides client names from the snapshot.
+#[test]
+fn preview_redact_hides_the_sms_sender_and_body() {
+    let cfg = config("sms-redact", 250);
+    let base = [
+        "--config",
+        cfg.to_str().unwrap(),
+        "preview",
+        "--tab",
+        "sms",
+        "--fixture",
+        "fixtures/sample-snapshot.json",
+        "--extras-fixture",
+        "fixtures/sample-extras.json",
+        "--size",
+        "120x36",
+    ];
+    let open = run(&base, &[]);
+    assert!(open.status.success(), "stderr: {}", stderr(&open));
+    assert!(
+        stdout(&open).contains("+0000000001"),
+        "the plain frame must show the sender, or this test proves nothing"
+    );
+    let mut args = base.to_vec();
+    args.push("--redact");
+    let out = run(&args, &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(!text.contains("+0000000001"), "{text}");
+    assert!(!text.contains("Synthetic message one"), "{text}");
+    assert!(text.contains("(hidden)"), "{text}");
+}
+
+/// `--redact` on a preview hides the router address on every tab, in the Full
+/// and the Dense view, as text and as ANSI: the status row names it hidden and
+/// no other row prints it. The fixture carries a synthetic address so a hit
+/// cannot be a coincidence, and the plain frames prove the panels that carry it
+/// (Network LINK and PATH, the Dense CONNECTION line) were drawn.
+#[test]
+fn preview_redact_hides_the_router_address_on_every_tab() {
+    const ADDR: &str = "10.250.77.31";
+    let cfg = config("router-redact", 250);
+    let fixture = cfg.parent().unwrap().join("snapshot.json");
+    let text = std::fs::read_to_string("fixtures/sample-snapshot.json").expect("fixture");
+    let text = text.replacen(
+        "\"router\": \"192.168.8.1\"",
+        &format!("\"router\": \"{ADDR}\""),
+        1,
+    );
+    assert!(text.contains(ADDR), "the fixture router field moved");
+    std::fs::write(&fixture, text).expect("write fixture");
+    let tabs = [
+        "dashboard",
+        "bands",
+        "traffic",
+        "network",
+        "clients",
+        "sms",
+        "device",
+        "dns",
+        "signal",
+        "align",
+    ];
+    let mut carriers = Vec::new();
+    for view in ["full", "dense"] {
+        for ansi in [false, true] {
+            for tab in tabs {
+                let args = |redact: bool| {
+                    let mut v = vec!["--config", cfg.to_str().unwrap(), "--view", view];
+                    if redact {
+                        v.push("--redact");
+                    }
+                    v.extend([
+                        "preview",
+                        "--tab",
+                        tab,
+                        "--fixture",
+                        fixture.to_str().unwrap(),
+                        "--size",
+                        "200x55",
+                    ]);
+                    if ansi {
+                        v.push("--ansi");
+                    }
+                    v
+                };
+                let at = format!("{view} {tab} ansi {ansi}");
+                let plain = run(&args(false), &[]);
+                assert!(plain.status.success(), "{at}: {}", stderr(&plain));
+                let plain = stdout(&plain);
+                let rows: Vec<&str> = plain.lines().collect();
+                let (status, body) = rows.split_last().expect("a frame");
+                assert!(status.contains(ADDR), "{at} plain: {status}");
+                if body.iter().any(|r| r.contains(ADDR)) {
+                    carriers.push(format!("{view} {tab}"));
+                }
+
+                let masked = run(&args(true), &[]);
+                assert!(masked.status.success(), "{at}: {}", stderr(&masked));
+                let masked = stdout(&masked);
+                let status = masked.lines().last().unwrap_or_default();
+                assert!(
+                    status.contains("router (hidden)") && !status.contains(ADDR),
+                    "{at} masked: {status}"
+                );
+                assert!(!masked.contains(ADDR), "{at} leaked:\n{masked}");
+                assert_eq!(
+                    plain.lines().count(),
+                    masked.lines().count(),
+                    "{at}: the masked frame lost rows"
+                );
+            }
+        }
+    }
+    for want in ["full network", "dense network", "dense dashboard"] {
+        assert!(carriers.iter().any(|c| c == want), "{want}: {carriers:?}");
+    }
+}
+
 #[test]
 fn preview_needs_no_config_file_but_the_router_commands_still_do() {
     let absent = "/tmp/routwatch-absent-dir/config.toml";
@@ -1568,6 +1688,16 @@ fn a_report_names_an_incident_and_can_hide_its_detail() {
         "a redacted report must not carry the detail line: {text}"
     );
 
+    // The global flag, written before the subcommand, asks for the same mask.
+    let out = run(&["--redact", "report", "--incident", "read-1000"], &envs);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("(hidden)"), "{text}");
+    assert!(
+        !text.contains("signal read: failed"),
+        "the global --redact must hide the detail line too: {text}"
+    );
+
     let out = run(&["incidents", "show", "wan-9999"], &envs);
     assert!(!out.status.success(), "an unknown id must fail");
     assert!(
@@ -1575,6 +1705,37 @@ fn a_report_names_an_incident_and_can_hide_its_detail() {
         "{}",
         stderr(&out)
     );
+}
+
+/// `--redact` reaches `incidents show` and `incidents list --json`: a row is a
+/// log line, and a log line can carry an address.
+#[test]
+fn incidents_under_redact_hide_every_row() {
+    let home = log_home("incidents-redact");
+    let body = concat!(
+        r#"{"v":1,"at_unix":1000,"tier":"signal","kind":"read","outcome":"failed","detail":"connect 203.0.113.9 refused"}"#,
+        "\n",
+        r#"{"v":1,"at_unix":1060,"tier":"signal","kind":"read","outcome":"failed","detail":"connect 203.0.113.9 refused"}"#,
+        "\n"
+    );
+    std::fs::write(home.join("routwatch").join("events.jsonl"), body).expect("events");
+    let h = home.to_str().unwrap();
+    let envs = [("XDG_DATA_HOME", h), ("XDG_CONFIG_HOME", h)];
+    let open = run(&["incidents", "show", "read-1000"], &envs);
+    assert!(open.status.success(), "{}", stderr(&open));
+    assert!(stdout(&open).contains("203.0.113.9"), "{}", stdout(&open));
+    for args in [
+        &["--redact", "incidents", "show", "read-1000"][..],
+        &["--redact", "incidents", "show", "read-1000", "--json"][..],
+        &["--redact", "incidents", "list", "--json"][..],
+    ] {
+        let out = run(args, &envs);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let text = stdout(&out);
+        assert!(!text.contains("203.0.113.9"), "{args:?}: {text}");
+        assert!(text.contains("(hidden)"), "{args:?}: {text}");
+        assert!(text.contains("read-1000"), "{args:?}: {text}");
+    }
 }
 
 fn cells_file(home: &std::path::Path) -> PathBuf {

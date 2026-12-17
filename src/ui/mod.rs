@@ -784,10 +784,14 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             format!(
                 "· {} · refresh {}ms",
-                app.snap
-                    .as_ref()
-                    .map(|s| s.router.clone())
-                    .unwrap_or_default(),
+                if app.hide_router {
+                    "router (hidden)".to_string()
+                } else {
+                    app.snap
+                        .as_ref()
+                        .map(|s| s.router.clone())
+                        .unwrap_or_default()
+                },
                 app.refresh_ms
             ),
             Style::default().fg(t.dim),
@@ -1471,6 +1475,27 @@ mod tests {
         );
         app.on_snapshot(snap, 432);
         app
+    }
+
+    /// Panel titles drawn in a frame: the capital run after a top-left corner.
+    fn panel_titles(frame: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for line in frame.lines() {
+            let mut rest = line;
+            while let Some(i) = rest.find(['┌', '┏']) {
+                rest = &rest[i + '┌'.len_utf8()..];
+                let title: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_uppercase() || *c == ' ' || *c == '/')
+                    .collect();
+                let title = title.trim();
+                if title.len() > 1 {
+                    out.insert(title.to_string());
+                }
+            }
+        }
+        out
     }
 
     #[test]
@@ -3877,6 +3902,100 @@ mod tests {
             text.contains("10-30 s offline"),
             "the action row survives\n{text}"
         );
+    }
+
+    /// `--redact` on a preview names the router address as hidden on the status
+    /// row of every tab, and the plain frame still names it there.
+    #[test]
+    fn a_redacted_status_row_never_prints_the_router_address() {
+        const ADDR: &str = "10.250.77.31";
+        let mut app = fixture_app();
+        if let Some(s) = app.snap.as_mut() {
+            s.router = ADDR.into();
+        }
+        for (w, h) in [(120u16, 36u16), (200, 55)] {
+            for tab in Tab::ALL {
+                app.select_tab(tab);
+                app.hide_router = false;
+                let plain = render_to_string(&app, w, h);
+                let status = plain.lines().last().unwrap_or_default();
+                assert!(status.contains(ADDR), "{tab:?} {w}x{h}: {status}");
+
+                app.hide_router = true;
+                let masked = render_to_string(&app, w, h);
+                let status = masked.lines().last().unwrap_or_default();
+                assert!(
+                    status.contains("router (hidden)") && !status.contains(ADDR),
+                    "{tab:?} {w}x{h}: {status}"
+                );
+                assert!(!masked.contains(ADDR), "{tab:?} {w}x{h}:\n{masked}");
+            }
+        }
+    }
+
+    /// A redacted preview prints the router address in no row of any tab, in
+    /// every view, on every Network page and in classic Network, while the
+    /// plain frame still prints it in Network LINK and PATH and in the Dense
+    /// CONNECTION line. The panels stay the same: masking must not pass by
+    /// dropping the panel that carries the address. The Full Network widths
+    /// sweep the band where the shorter stand-in lets PATH take another form.
+    #[test]
+    fn a_redacted_preview_prints_the_router_address_nowhere() {
+        const ADDR: &str = "10.250.77.31";
+        let mut app = fixture_app();
+        if let Some(s) = app.snap.as_mut() {
+            s.router = ADDR.into();
+        }
+        let mut sizes = vec![(60u16, 20u16), (80, 24), (120, 36), (200, 55)];
+        let mut checked = 0;
+        let mut seen_plain = std::collections::BTreeSet::new();
+        for view in View::ALL {
+            for tab in Tab::ALL {
+                // `select_tab` leaves the stripped views, so the view is set after it.
+                app.select_tab(tab);
+                app.view = view;
+                let mut layouts = vec![(0, false)];
+                if tab == Tab::Network {
+                    layouts = (0..crate::network::view::PAGES.len())
+                        .map(|p| (p, false))
+                        .chain([(0, true)])
+                        .collect();
+                    if view == View::Full {
+                        sizes.extend((56..=140).map(|w| (w, 30)));
+                    }
+                }
+                for &(page, classic) in &layouts {
+                    app.net.page = page;
+                    app.net.classic = classic;
+                    for &(w, h) in &sizes {
+                        app.hide_router = false;
+                        let plain = render_to_string(&app, w, h);
+                        app.hide_router = true;
+                        let masked = render_to_string(&app, w, h);
+                        let at = format!("{view:?} {tab:?} page {page} classic {classic} {w}x{h}");
+                        assert!(!masked.contains(ADDR), "{at}:\n{masked}");
+                        assert_eq!(panel_titles(&plain), panel_titles(&masked), "{at}");
+                        let body = plain.lines().rev().skip(1).collect::<Vec<_>>().join("\n");
+                        if body.contains(ADDR) {
+                            seen_plain.extend(
+                                body.lines().filter(|l| l.contains(ADDR)).filter_map(|l| {
+                                    ["lan ", "CPE"]
+                                        .into_iter()
+                                        .find(|k| l.contains(k))
+                                        .map(|k| format!("{view:?} {k}"))
+                                }),
+                            );
+                        }
+                        checked += 1;
+                    }
+                }
+                sizes.truncate(4);
+            }
+        }
+        assert!(checked > 0);
+        for want in ["Full lan ", "Full CPE", "Dense lan "] {
+            assert!(seen_plain.contains(want), "{want}: {seen_plain:?}");
+        }
     }
 
     #[test]

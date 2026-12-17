@@ -1063,7 +1063,10 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             }
         }
         Some(Cmd::Incidents { op }) => {
-            let list = incidents_now();
+            let mut list = incidents_now();
+            if cli.redact {
+                list = list.iter().map(routwatch::incidents::redacted).collect();
+            }
             match op {
                 IncidentsCmd::List { json } => {
                     if json {
@@ -1123,7 +1126,10 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                     "no incident with id {incident}; run `routwatch incidents list`"
                 ))
             })?;
-            print!("{}", routwatch::incidents::markdown(inc, redact));
+            print!(
+                "{}",
+                routwatch::incidents::markdown(inc, redact || cli.redact)
+            );
             Ok(())
         }
         Some(Cmd::Doctor { json, live }) => {
@@ -1206,11 +1212,12 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             let mut client = connect(&cfg, cli.password_stdin)?;
             let mut written = 0u64;
             let mut failures = 0u32;
+            let mut mask = routwatch::report::Redactor::new();
             loop {
                 match headless::collect(&mut client, &cfg.router.ip) {
                     Ok(snap) => {
                         let snap = if cli.redact {
-                            routwatch::report::redacted(&snap)
+                            mask.snapshot(&snap)
                         } else {
                             snap
                         };
@@ -1848,9 +1855,17 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                         json,
                         limit,
                         page,
-                    } => sms_list_cmd(&cfg, cli.password_stdin, &folder, page, limit, json),
+                    } => sms_list_cmd(
+                        &cfg,
+                        cli.password_stdin,
+                        &folder,
+                        page,
+                        limit,
+                        json,
+                        cli.redact,
+                    ),
                     SmsCmd::Read { index, json } => {
-                        sms_read_cmd(&cfg, cli.password_stdin, &index, json)
+                        sms_read_cmd(&cfg, cli.password_stdin, &index, json, cli.redact)
                     }
                     SmsCmd::Delete {
                         indexes,
@@ -2041,7 +2056,14 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             let device = client
                 .get("device/information")
                 .ok()
-                .map(|n| parse::parse_device(&n));
+                .map(|n| parse::parse_device(&n))
+                .map(|d| {
+                    if cli.redact {
+                        routwatch::report::redacted_device(&d)
+                    } else {
+                        d
+                    }
+                });
             let pin = client.pin_status().ok().map(|n| parse::parse_pin(&n));
             let data = client
                 .mobile_data_switch()
@@ -2697,6 +2719,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             };
             if cli.redact {
                 snap = routwatch::report::redacted(&snap);
+                app.hide_router = true;
             }
             app.net.preview = true;
             app.on_snapshot(snap, 0);
@@ -2705,6 +2728,11 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                     .map_err(|e| ApiError::Config(format!("{}: {e}", p.display())))?;
                 let extras: routwatch::model::DeviceExtras = serde_json::from_str(&raw)
                     .map_err(|e| ApiError::Config(format!("{}: {e}", p.display())))?;
+                let extras = if cli.redact {
+                    routwatch::report::redacted_extras(&extras)
+                } else {
+                    extras
+                };
                 app.on_extras(extras);
                 app.mark_extras_requested();
             }
@@ -2949,6 +2977,7 @@ fn sms_list_cmd(
     page: u32,
     limit: Option<u32>,
     json: bool,
+    redact: bool,
 ) -> Result<(), ApiError> {
     let box_type = sms_box(folder)?;
     let mut client = connect(cfg, stdin_password)?;
@@ -2987,10 +3016,30 @@ fn sms_list_cmd(
         rows.truncate(cap as usize);
     }
     client.logout();
+    print!("{}", sms_list_text(folder, first, &rows, json, redact));
+    Ok(())
+}
 
+/// What `sms list` prints. Under `--redact` the sender and the body are
+/// masked by `report::redacted_sms`, the same mask the preview uses.
+fn sms_list_text(
+    folder: &str,
+    first: u32,
+    rows: &[routwatch::model::SmsMessage],
+    json: bool,
+    redact: bool,
+) -> String {
+    use std::fmt::Write as _;
+    let masked;
+    let rows = if redact {
+        masked = routwatch::report::redacted_sms(rows);
+        &masked[..]
+    } else {
+        rows
+    };
     if json {
-        println!(
-            "{}",
+        return format!(
+            "{}\n",
             serde_json::to_string_pretty(&serde_json::json!({
                 "folder": folder,
                 "page": first,
@@ -2998,13 +3047,13 @@ fn sms_list_cmd(
             }))
             .unwrap()
         );
-        return Ok(());
     }
-    println!("{folder} page {first}: {} messages", rows.len());
-    for m in &rows {
+    let mut out = format!("{folder} page {first}: {} messages\n", rows.len());
+    for m in rows {
         // The text is printed whole: clipping belongs to the TUI, never to a
         // command whose output someone may pipe into a file.
-        println!(
+        let _ = writeln!(
+            out,
             "{}  {}  {}  {}{}",
             m.index.as_deref().unwrap_or("-"),
             m.phone.as_deref().unwrap_or("-"),
@@ -3013,7 +3062,7 @@ fn sms_list_cmd(
             m.content.as_deref().unwrap_or("")
         );
     }
-    Ok(())
+    out
 }
 
 fn sms_read_cmd(
@@ -3021,6 +3070,7 @@ fn sms_read_cmd(
     stdin_password: bool,
     index: &str,
     json: bool,
+    redact: bool,
 ) -> Result<(), ApiError> {
     let mut client = connect(cfg, stdin_password)?;
     let mut found = None;
@@ -3049,9 +3099,22 @@ fn sms_read_cmd(
         eprintln!("routwatch: no message with index {index} in the inbox");
         return Err(ApiError::Quiet(1));
     };
+    print!("{}", sms_read_text(&m, json, redact));
+    Ok(())
+}
+
+/// What `sms read` prints, masked under `--redact` like `sms list`.
+fn sms_read_text(m: &routwatch::model::SmsMessage, json: bool, redact: bool) -> String {
+    let masked;
+    let m = if redact {
+        masked = routwatch::report::redacted_sms(std::slice::from_ref(m));
+        &masked[0]
+    } else {
+        m
+    };
     if json {
-        println!(
-            "{}",
+        format!(
+            "{}\n",
             serde_json::to_string_pretty(&serde_json::json!({
                 "index": m.index,
                 "phone": m.phone,
@@ -3060,14 +3123,12 @@ fn sms_read_cmd(
                 "content": m.content,
             }))
             .unwrap()
-        );
+        )
     } else {
         // Nothing is wrapped, shortened or re-ordered here: the terminal owns
         // direction and width, so the reader copies what the device stored.
-        print!("{}", m.content.as_deref().unwrap_or(""));
-        println!();
+        format!("{}\n", m.content.as_deref().unwrap_or(""))
     }
-    Ok(())
 }
 
 /// What a delete will remove, printed before it removes anything, whether or not
@@ -3876,10 +3937,11 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
 /// Frames for `replay --json --redact`. The appendix is redacted, never
 /// dropped, so a pasted replay keeps its measurements.
 fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame> {
+    let mut mask = routwatch::report::Redactor::new();
     frames
         .into_iter()
         .map(|f| {
-            let mut out = record::RecordFrame::new(f.at, routwatch::report::redacted(&f.snapshot));
+            let mut out = record::RecordFrame::new(f.at, mask.snapshot(&f.snapshot));
             out.network = f.network.as_ref().map(|a| a.redacted());
             out
         })
@@ -3974,11 +4036,12 @@ fn run_replay(
     let mut paused = false;
     let mut quit = false;
     let mut idx = 0usize;
+    let mut mask = routwatch::report::Redactor::new();
 
     while idx < frames.len() && !quit {
         let frame = &frames[idx];
         let snapshot = if redact {
-            routwatch::report::redacted(&frame.snapshot)
+            mask.snapshot(&frame.snapshot)
         } else {
             frame.snapshot.clone()
         };
@@ -7264,6 +7327,80 @@ mod cli_tests {
                 assert!(m.contains("/nonexistent/usage.json"), "{m}")
             }
             other => panic!("a missing usage fixture is an error: {other:?}"),
+        }
+    }
+
+    /// `sms list` and `sms read` print through these two functions, so the
+    /// mask is proven here without a router: under `--redact` no sender or body
+    /// reaches either format, and without it the output is what the device sent.
+    /// `replay --json --redact` masks the whole recording with one
+    /// numbering: a device keeps its stand-in in every frame.
+    #[test]
+    fn a_redacted_replay_keeps_each_device_s_stand_in() {
+        use routwatch::model::{Client, Snapshot};
+        let client = |mac: &str| Client {
+            mac: Some(mac.into()),
+            ip: Some(format!("192.0.2.{}", mac.len())),
+            ..Default::default()
+        };
+        let first = Snapshot {
+            clients: vec![client("02:7a:00:00:00:01"), client("02:7a:00:00:00:02")],
+            ..Default::default()
+        };
+        let mut second = first.clone();
+        second.clients.reverse();
+        let frames = super::redacted_frames(vec![
+            super::record::RecordFrame::new(1, first),
+            super::record::RecordFrame::new(2, second),
+        ]);
+        let macs = |i: usize| -> Vec<String> {
+            frames[i]
+                .snapshot
+                .clients
+                .iter()
+                .map(|c| c.mac.clone().unwrap())
+                .collect()
+        };
+        assert_eq!(macs(0), ["(mac 1)", "(mac 2)"]);
+        assert_eq!(macs(1), ["(mac 2)", "(mac 1)"]);
+    }
+
+    #[test]
+    fn sms_commands_honour_redact_in_text_and_json() {
+        use routwatch::model::SmsMessage;
+        let rows = vec![
+            SmsMessage {
+                index: Some("40001".into()),
+                phone: Some("+99977755511".into()),
+                content: Some("qzbodysecret مرحبا".into()),
+                date: Some("2026-12-01 10:00:00".into()),
+                unread: true,
+            },
+            SmsMessage {
+                index: Some("40002".into()),
+                phone: Some("+99977755511".into()),
+                content: Some("qzbodysecret two".into()),
+                date: Some("2026-12-02 10:00:00".into()),
+                unread: false,
+            },
+        ];
+        for json in [false, true] {
+            let plain = super::sms_list_text("inbox", 1, &rows, json, false)
+                + &super::sms_read_text(&rows[0], json, false);
+            assert!(plain.contains("+99977755511"), "{plain}");
+            assert!(plain.contains("qzbodysecret مرحبا"), "{plain}");
+            let masked = super::sms_list_text("inbox", 1, &rows, json, true)
+                + &super::sms_read_text(&rows[0], json, true);
+            for raw in ["+99977755511", "qzbodysecret"] {
+                assert!(
+                    !masked.contains(raw),
+                    "{raw} leaked (json {json}): {masked}"
+                );
+            }
+            assert!(masked.contains("(sender 1)"), "{masked}");
+            assert!(masked.contains("(hidden)"), "{masked}");
+            assert!(masked.contains("40002"), "the index stays: {masked}");
+            assert!(!masked.contains("(sender 2)"), "one sender, one stand-in");
         }
     }
 

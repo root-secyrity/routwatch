@@ -709,6 +709,9 @@ pub struct App {
     /// `true` writes serial/IMEI/WAN/client identities into `e` reports. Off by
     /// default: a report is meant to be pasted in public.
     pub report_identity: bool,
+    /// Set by `--redact` on a preview: the status row names the router address
+    /// as hidden. The live screen ignores `--redact` (docs/limits.md).
+    pub hide_router: bool,
     /// What `headless::collect_traced` has read so far in the current scan.
     pub phases: [PhaseState; 10],
     // --- bands tab (M3 write path) ---
@@ -945,6 +948,7 @@ impl App {
             reset_confirm: false,
             refresh_ms,
             report_identity: false,
+            hide_router: false,
             phases: [PhaseState::Waiting; 10],
             bands_supported: Vec::new(),
             bands_selected: Vec::new(),

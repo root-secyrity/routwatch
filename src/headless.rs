@@ -150,11 +150,14 @@ pub fn collect_traced(
             Vec::new()
         }
     };
-    let wired_hosts = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
-        Ok(node) => Some(parse::parse_wired_hosts(&node)),
+    let (wired_hosts, known_hosts) = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+        Ok(node) => (
+            Some(parse::parse_wired_hosts(&node)),
+            Some(parse::inactive_hosts(&node)),
+        ),
         Err(e) => {
             note_unsupported(&mut unsupported, "wired", &e);
-            None
+            (None, None)
         }
     };
     let sms =
@@ -206,6 +209,7 @@ pub fn collect_traced(
         unsupported,
         quota,
         wired_hosts,
+        known_hosts,
     };
     // Best effort, and silent on purpose: a log that cannot be written must not
     // fail a `status` the user asked for. `ROUTWATCH_DISABLE_SIGNAL_LOG` is the
@@ -271,27 +275,31 @@ pub fn collect_tier(
             }
         }
         Tier::Clients => {
-            let clients = match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
+            match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "clients");
-                    parse::parse_clients(&node)
+                    snap.clients = parse::parse_clients(&node);
                 }
-                Err(e) => {
+                Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "clients", &e);
-                    Vec::new()
+                    snap.clients = Vec::new();
                 }
-            };
-            snap.clients = clients;
+                // A busy or dropped read says nothing about who is connected:
+                // the last list stays until a read answers.
+                Err(_) => {}
+            }
             // The cable hosts, read after the Wi-Fi list so the refusal order
             // in `unsupported` matches the one-shot collect.
             match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "wired");
                     snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
+                    snap.known_hosts = Some(parse::inactive_hosts(&node));
                 }
                 Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "wired", &e);
                     snap.wired_hosts = None;
+                    snap.known_hosts = None;
                 }
                 // A failed read cannot replace a measured list with an unknown one.
                 Err(_) => {}
