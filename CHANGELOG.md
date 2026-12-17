@@ -4,6 +4,130 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## [Unreleased]
+
+**Operations Intelligence: adaptive Dashboard, Traffic, Clients, SMS and Device tabs, a budget
+that names its source and shows the router month past a fresh baseline, and binary units in
+the TUI**
+
+The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and Align.
+
+### Added
+
+- **Adaptive layouts**: Dashboard (1), Traffic (3), Clients (5), SMS (6) and Device (7) size
+  each panel from what it holds and the space the terminal gives. A larger terminal gives the
+  extra rows and columns to charts and real rows, and a wider or taller step keeps every panel
+  the smaller frame drew, with three named trades stated in `docs/limits.md`.
+- **Dashboard**: metric rows print current, min, p50, p95 and max with their sample count, over
+  the time the reads span (each sample keeps the time it was read); latency reads the Network tab's measurement or says it was not measured; the device
+  count is the Network tab's count; `Enter` opens Clients on the selected device; the radio
+  panel is the signal map with the SINR and RSRP history.
+- **Traffic**: the router month, the router total, the session and the local ledger stay four
+  separate figures with their sources; the cycle panel names its coverage; an unwatched day
+  reads as unwatched, not as zero; the pace waits for three watched days.
+- **Clients**: Wi-Fi and cable devices are one selectable list with an inspector, `/` searches
+  name, IP or MAC, `f` shows all, Wi-Fi, LAN, 5G or 2.4G rows, and `Esc` clears both. A known,
+  not connected list shows the router's inactive hosts in a live session.
+- **SMS**: senders and storage panels, a reader that grows with the terminal, and empty,
+  loading and error states that read differently. Wrapping counts terminal cells and keeps the
+  message text as sent.
+- **Device**: capability rows, freshness rows and a bounded read-time history for the live
+  session.
+
+### Fixed
+
+- **A mid-cycle baseline no longer hides the router month**: when the ledger reads the router
+  month counter and the program took its baseline mid-cycle (first start, a source or router
+  change), Traffic showed `budget 0 B/100 GiB 0%` while the router counted 119 GiB. The budget
+  now compares the router month with the limit, prints the percentage uncapped (Traffic rounds
+  it down) and the amount over, names its source, and keeps the figure since the baseline on its own
+  row. A baseline set by hand with `b` stays the user's own window. `routwatch budget` adds a
+  router month line and `--json` adds `cycle_bytes` and `cycle_percent`, only in that case.
+- **One budget verdict everywhere**: Traffic, the Dashboard, `routwatch budget` (text and
+  `--json`) and the 80% and 95% log rows judge the same figure, so `over` is `true` at 119 of
+  100 GiB on the router month, and 100% is over. A budget of 0 writes no log row.
+- **A failed month read is not a new reading**: the held counter keeps the time it was read,
+  so `as_of` no longer moves on a failed read. A ledger whose last cycle has ended says so
+  (`cycle_ended` in `--json`).
+- **The pace divides by the whole window**: bytes since the baseline are divided by the time
+  since it, not by the watched part, which overstated the pace when the ledger missed time.
+- **Binary units in the TUI and the budget text**: values computed with 1024 read `KiB`, `MiB`,
+  `GiB`, `TiB`, not `GB`. `routwatch budget` prints `GiB` with two decimals, rounding an
+  amount and its share down alike and never capping the share
+  (`router month 119.00 GiB (119.00%)`).
+  `budget_gb` keeps its meaning (x 1024³ bytes); the `--json` keys and their units, the
+  `status` text and the Waybar tooltip do not change.
+- **A failed read keeps the last good data**: a busy host list keeps the last clients, a busy
+  month read keeps the last quota, and an unknown quota at startup keeps the router month
+  ledger.
+- **ENDC alone never reads as an NR leg** on the Dashboard.
+- **A client with no band is not a 2.4 GHz client**: the Clients summary, its `f` filters and
+  the Dashboard filters read the band from GHz or MHz text the same way, and count a client
+  the router sent no band for as `band not sent`. A cable list not read yet reads `LAN not
+  read`, not `LAN 0`.
+- **The Dashboard plots by read time**: the signal map, THROUGHPUT and the radio history place
+  each sample by the time it was read, so a late read leaves a gap and the window title is the
+  time it covers at any refresh period.
+- **One stale rule**: the header and every FRESHNESS row call an answer stale after three
+  periods, a period counted as no less than two seconds.
+- **Wide glyphs keep the frame width**: `preview` and `preview --ansi` printed the blank cell
+  behind each emoji or CJK character, so those rows were longer than the frame.
+- **Long client names keep the column separator**, and the inspector title ends with `…`
+  instead of being cut at the border.
+- **A replay says what a recording does not keep**: read times, client reads and write keys
+  print `not recorded` or nothing instead of `not read yet` or `session live`.
+- **The selected SMS row stays readable**: its date, length and direction were drawn in the dim
+  colour over the selection fill; every glyph on the cursor row now takes the theme's
+  foreground, in every theme.
+- **The budget log row names coverage as the budget does**: `measured`, `thin` or
+  `insufficient`, the words of `routwatch budget` and the Traffic panel.
+
+### Security
+
+- **`--redact` keeps devices apart**: MACs and addresses of clients, cable hosts and known
+  hosts become numbered tokens (`(mac N)`, `(ip N)`) instead of one shared `(hidden)`, so a
+  redacted frame counts five devices as five and keeps the known list (before, every MAC
+  collapsed into one device and the known list vanished).
+- **`preview --redact`, `sms list --redact` and `sms read --redact` hide SMS senders and
+  bodies**: senders become `(sender N)`, bodies `(hidden)`, in text and JSON. These two `sms`
+  commands ignored the flag before.
+- **`device --redact` hides the serial, the IMEI, the WAN addresses and the router's MAC**, in
+  text and `--json`; it printed them before.
+- **`dump --redact` hides the operator a status document repeats** (`CurrentPlmnName`,
+  `CurrentPlmnCode`), as `snapshot --json --redact` already did.
+- **`incidents list --json` and `incidents show` honour `--redact`**: every log row prints as
+  `(hidden)`, as `report --incident` already did, because a row can carry an address.
+- **`preview --redact` hides the router address everywhere**: the status row reads `router
+  (hidden)`, and the Network LINK `lan` row, the Network PATH `CPE` hop and the Dense view's
+  CONNECTION line read `(hidden)`, on every tab, Network page and view. The plain preview is
+  unchanged.
+
+### Performance
+
+- The Dashboard builds its device rows once a frame instead of four times; with 128 devices
+  at 80x24 a TestBackend draw went from 330 to 219 µs median.
+
+### Compatibility
+
+- No new dependency, no new router read on the default cadence, no change to the Waybar
+  module or the recording format: known hosts are not recorded, so a replay has no known list.
+- **`routwatch budget --json` keeps its keys and types, not all of its values**: `over` is the
+  verdict above; `days_left` divides what is left of that figure by the pace; `per_day_bytes`
+  divides the bytes since the baseline by the whole time since it, not the watched part;
+  `as_of` is the time the counter was read, not the time of the last sample. Three optional
+  keys may appear (`cycle_bytes`, `cycle_percent`, `cycle_ended`). The text form gains the
+  router month line and, past 100%, an `over by` amount. `docs/headless.md` states each value.
+- `routwatch sms list`, `sms read`, `device` and `incidents` change their output only under
+  `--redact`.
+- Old Dashboard radio details moved to the tab that owns them (Bands, Signal, Device,
+  Traffic); the uplink frequency in MHz is no longer printed.
+- Dashboard THROUGHPUT scales download and upload each to its own peak and says so in its
+  title, so the two bar heights are not compared with each other; the time axis is still the
+  one the signal map uses.
+- On the five redesigned tabs the status line gives the tab's whole key list precedence over
+  `i events`, which shows only when both fit. Bands, Network, Signal, Align and DNS keep the
+  0.13.0 status line.
+
 ## 0.13.0
 
 **Radio Intelligence Foundation: one radio history and one cell identity behind Align, Signal

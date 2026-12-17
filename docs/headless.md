@@ -162,14 +162,45 @@ router is unreachable. `--json` prints the fixed keys:
 `per_day_bytes` and `days_left` are `null` when the ledger watched too little of
 the window for a pace, `coverage` is one of `measured`, `thin` or `insufficient`,
 and `budget_default` is true only when no config file was found, so a limit
-nobody set never reads as a configured one. The text form prints the same figures
-as four lines, and `docs/limits.md` states where the cuts and the baseline come
-from.
+nobody set never reads as a configured one. `budget_gb` is binary:
+`budget_bytes` is `budget_gb` x 1024³.
+
+Three keys appear only when they say something:
+
+- `cycle_bytes` and `cycle_percent`: the ledger reads the router month counter
+  from a baseline the program took mid-cycle (first start, a new router, a
+  switch between counters). They carry the router's whole cycle and its share
+  of the budget, uncapped.
+- `cycle_ended`: `true` when the last sample belongs to a billing cycle that
+  has ended since; every figure is then that cycle's, and no `cycle_bytes` is
+  given for a cycle the ledger has not seen.
+
+The verdict is one figure for every surface (the Traffic and Dashboard tabs,
+this command in text and JSON, the 80% and 95% log rows): the whole cycle when
+`cycle_bytes` is present, the bytes since the baseline otherwise. A baseline
+set by hand (`b` in the TUI, the budget reset) is the user's own window and is
+judged on its own figure. So `over` is `true` from 100% of that figure on,
+`days_left` divides what is left of it by the pace, and `used_bytes` stays the
+bytes since the baseline. `per_day_bytes` is bytes since the baseline over the
+whole time since it, the time the program was not running included (the router
+kept counting); `as_of` is the time the counter behind `used_bytes` was read,
+which a failed month read no longer moves.
+
+The key names and types are stable; the values above are computed as stated
+here, and their meaning changed in this release (see `CHANGELOG.md`). A script
+that read `over` as "past the budget since the last baseline" now reads the
+cycle verdict. The text form prints the same figures as four lines, five with
+the router month line and one more when the cycle has ended, and
+`docs/limits.md` states where the cuts and the baseline come from.
 
 Identity never leaves by accident: `snapshot --json --redact` replaces serial,
-IMEI, MACs, WAN IP, client addresses, the DNS resolvers, the operator name and
+IMEI, the router's MAC, WAN IP, the DNS resolvers, the operator name and
 the serving cell identity (cell id and tower id with `(hidden)`, and the TAC with
-`null`, since it is numeric) with `(hidden)` and client names with `(client N)`,
+`null`, since it is numeric) with `(hidden)` and client names with `(client N)`.
+The MACs and addresses of Wi-Fi clients, cable hosts and known hosts become
+`(mac N)` and `(ip N)`: one number per distinct value in that output, so five
+devices stay five, and one device listed both by Wi-Fi and by cable stays one.
+The numbers start again in every output and lead back to no address.
 `dump --redact` does the same to
 the raw XML
 (keeping every tag name and the document's shape, and hiding the value of every
@@ -184,7 +215,13 @@ bandwidths stay, because they do not resolve to a tower address on their own and
 no parser can be written without them. A reader who already knows the area and
 the operator can still narrow the sector from them.
 `--redact` also covers `status`, `record`, `replay` and `preview`, so the same flag
-covers every command that prints a snapshot or a frame.
+covers every command that prints a snapshot or a frame. `sms list` and
+`sms read` honour it too: the sender becomes `(sender N)`, one number per
+distinct sender, and the body `(hidden)`, in text and in `--json`. `device`
+hides the serial, the IMEI, both WAN addresses and the router's MAC, and
+`incidents list --json`, `incidents show` and `report --incident` print every
+log row as `(hidden)`, whether the flag comes before the subcommand or after
+`report`. The live TUI does not mask: it shows the router you are looking at.
 `routwatch share` writes the whole ask-for-a-model document - capabilities,
 endpoint field names, redacted snapshot - as `0600` in the current directory, and the
 directory it has to create is `0700` (one that already exists keeps its own mode,

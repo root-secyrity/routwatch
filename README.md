@@ -93,6 +93,32 @@ The Network tab opens a workspace of six pages, moved with `Left` and `Right`.
 How each page is measured, what the engine bounds and what a recording keeps:
 [`docs/network.md`](docs/network.md). The keys: [`docs/keys.md`](docs/keys.md#network).
 
+## Operations tabs
+
+Dashboard, Traffic, Clients, SMS and Device lay their panels out from what they
+hold and the size of the terminal, so a larger window shows more rows and longer
+history instead of wider empty boxes.
+
+| Tab | What it shows |
+|---|---|
+| Dashboard | one head line, metric rows with min, p50, p95, max and their sample count over the measured time of the reads, devices, events, counters, throughput and the signal map with its history |
+| Traffic | the router month, router total, session and local ledger as four named figures, the budget with its source, daily usage, gaps and the cycle's coverage |
+| Clients | Wi-Fi and cable devices in one list with an inspector, `/` search, an `f` filter, presence per client read and the router's known, not connected hosts |
+| SMS | the inbox list, senders, storage and a reader that grows with the window |
+| Device | identity, connectivity, capabilities, freshness of each read and the read times of this session |
+
+- **The budget names its source.** When the router month counter exists it is the
+  figure compared with `budget_gb`, past a baseline taken mid-cycle too; the
+  percentage is printed uncapped and the amount over the limit is printed with it.
+- **Binary units.** Byte figures in the TUI and the `routwatch budget` text read
+  `KiB`, `MiB`, `GiB` and `TiB` (powers of 1024); the `status` text, the JSON keys
+  and the Waybar module keep their text.
+- **Nothing invented.** No CPU, memory or temperature figure, no per-client traffic,
+  and a value a recording does not keep reads `not recorded` in a replay.
+
+Where each figure comes from and the layout trades: [`docs/limits.md`](docs/limits.md).
+The keys: [`docs/keys.md`](docs/keys.md).
+
 ## Install
 
 | Route | Command |

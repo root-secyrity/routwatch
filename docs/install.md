@@ -67,7 +67,7 @@ graph_style = "braille" # braille is the renderer; ascii is the single-width
                         # fallback for fonts that draw braille wider than one
                         # cell. `dots` and `bars` from an older file still load:
                         # they draw braille and say so once
-budget_gb = 100         # GB since the baseline; the router month counter is read when it exists
+budget_gb = 100         # GiB (x 1024^3 bytes) per billing cycle; the router month counter is read when it exists
 kitty_latency = false   # true draws the Network Latency chart as a Kitty RGBA image,
                         # in a local Kitty window only; Unicode Solid otherwise
 ```
