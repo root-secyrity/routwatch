@@ -63,7 +63,8 @@ DNS remains unchanged.
   `snapshot --json` carries `traffic.session_missing` and `quota.month_missing` only when
   set, and `status --json` shows `quota.month_missing` inside its `quota` object the same
   way; its top-level keys and numeric types are unchanged. A manual budget reset is refused
-  while the counter the ledger counts was not read.
+  while the counter the ledger counts was not read, and while the month counter on screen is
+  the last sound figure held after its latest read failed.
 - `status --json` adds `wifi_clients_missing`, `lan_clients_missing` and `clients_source`
   (`complete`, `partial`, `missing`, `unsupported`); `clients` and `clients_known` keep their
   meaning. A client list whose read failed prints `n/a` (or `N held` when the last list is

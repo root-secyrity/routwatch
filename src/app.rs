@@ -3176,12 +3176,16 @@ impl App {
     /// The figure a manual budget reset stands on, and which counter it is
     /// (`true` for the month counter). A read that did not carry the counter
     /// the ledger counts has no figure: a reset on its placeholder 0 would book
-    /// the whole counter as used on the next sound read, so it is refused.
+    /// the whole counter as used on the next sound read, so it is refused. A
+    /// month counter held after its latest read failed is shown, not reset on.
     pub fn reset_sample(&self) -> Result<(u64, bool), &'static str> {
         let Some(s) = self.snap.as_ref() else {
             return Err("no sample yet: nothing to reset against");
         };
-        if self.quota_unknown(s) || (s.quota.is_none() && s.traffic.totals_missing) {
+        if self.quota_unknown(s)
+            || (s.quota.is_none() && s.traffic.totals_missing)
+            || s.unread.iter().any(|id| id == "quota")
+        {
             return Err("counter not read: nothing to reset against");
         }
         Ok((

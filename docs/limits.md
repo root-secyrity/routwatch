@@ -422,7 +422,8 @@ why each one is stated instead of hidden.
   TUI, `status` and the Waybar tooltip, while `status --json` keeps `session_dl_bytes` and
   `session_ul_bytes` numeric with 0 and has no flag for them. An unreadable month counter
   reads "counter not read" in Traffic until a figure has been read; after that the last sound
-  figure stays on screen and in the budget. `status --json` then carries
+  figure stays on screen and in the budget, held: a manual budget reset is refused until
+  the next month read answers. `status --json` then carries
   `quota.month_missing: true` with placeholder month figures. None of these move a usage
   baseline or a router-switch baseline, book traffic, or allow a manual budget reset.
 - **The slow tiers are read in stages**: the client list and the device details are each

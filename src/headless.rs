@@ -96,10 +96,10 @@ fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
     }
 }
 
-/// Record whether the latest read of a client list answered. A refusal is
-/// already in `unsupported`; any other failure marks the list unread, so
-/// presence counts that read as unknown instead of reading the kept or empty
-/// list as an observation.
+/// Record whether the latest read of a kept document (a client list, the band
+/// catalog, the month counter) answered. A refusal is already in
+/// `unsupported`; any other failure marks it unread, so the kept copy is shown
+/// as held and never read as a fresh observation.
 fn note_unread(unread: &mut Vec<String>, id: &str, answered: bool) {
     unread.retain(|u| u != id);
     if !answered {
@@ -441,6 +441,7 @@ pub fn collect_stage(
             }) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "quota");
+                    note_unread(&mut snap.unread, "quota", true);
                     let start = step(trace, Phase::Traffic, || {
                         c.get("monitoring/start_date").ok()
                     });
@@ -451,18 +452,24 @@ pub fn collect_stage(
                     if quota.month_missing && snap.quota.as_ref().is_some_and(|q| !q.month_missing)
                     {
                         read = StageRead::Held("quota");
+                        note_unread(&mut snap.unread, "quota", false);
                     } else {
                         snap.quota = Some(quota);
                     }
                 }
                 Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "quota", &e);
+                    note_unread(&mut snap.unread, "quota", true);
                     snap.quota = None;
                 }
                 // A failed read keeps the last counter on screen: a held
                 // figure says more than a blank row. It keeps its own
-                // `read_at`, so the ledger records no new reading of it.
-                Err(_) => read = StageRead::Held("quota"),
+                // `read_at`, so the ledger records no new reading of it, and
+                // it is named unread, so no budget reset stands on it.
+                Err(_) => {
+                    read = StageRead::Held("quota");
+                    note_unread(&mut snap.unread, "quota", false);
+                }
             }
         }
         (Tier::Static, 2) => {
@@ -1875,6 +1882,142 @@ mod stage_read_tests {
             Ok(StageRead::Held("quota"))
         );
         assert_eq!(snap.quota.as_ref().map(|q| q.month_dl_bytes), before);
+    }
+
+    /// A month counter of 100 GiB, with the field names of the mock's own
+    /// month document.
+    const MONTH_100G: &str = "<response><CurrentMonthDownload>107374182400</CurrentMonthDownload><CurrentMonthUpload>0</CurrentMonthUpload><MonthDuration>86400</MonthDuration></response>";
+    const MONTH_ZERO: &str = "<response><CurrentMonthDownload>0</CurrentMonthDownload><CurrentMonthUpload>0</CurrentMonthUpload><MonthDuration>0</MonthDuration></response>";
+    /// The document answered, the counter it carries did not.
+    const MONTH_BLANK: &str = "<response><MonthDuration>86400</MonthDuration></response>";
+
+    /// One month-counter stage through the worker's own path: the staged copy
+    /// starts from the published snapshot, the stage reads into it, the tier
+    /// merges back, and the app takes the result as a published frame.
+    fn quota_round(
+        c: &mut HuaweiClient,
+        app: &mut crate::app::App,
+        published: &mut Snapshot,
+        at: u64,
+    ) -> Result<StageRead, ApiError> {
+        let mut copy = published.clone();
+        let read = stage(c, &mut copy, Tier::Static, 1, at)?;
+        merge_tier(published, &copy, Tier::Static);
+        app.on_snapshot(published.clone(), 0);
+        Ok(read)
+    }
+
+    fn budget_app() -> crate::app::App {
+        crate::app::App::new(
+            crate::theme::Theme::get("terminal"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            1000,
+        )
+    }
+
+    fn first_frame() -> Snapshot {
+        let mut s = crate::app::fixture_snap();
+        s.quota = None;
+        s.unsupported.clear();
+        s.unread.clear();
+        s.traffic.totals_missing = false;
+        s.traffic.total_dl_bytes = 5_000;
+        s.traffic.total_ul_bytes = 0;
+        s
+    }
+
+    #[test]
+    fn a_held_month_counter_refuses_a_budget_reset() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-reset");
+        let (mock, mut c) = signed_in(Profile::Quota);
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        mock.set_route("/api/monitoring/month_statistics", MONTH_100G);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok((107_374_182_400, true)));
+        // A radio frame after a sound month read leaves the reset open.
+        merge_tier(&mut snap, &first_frame(), Tier::Radio);
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(app.reset_sample(), Ok((107_374_182_400, true)));
+
+        for (why, body) in [("busy", BUSY), ("counter missing", MONTH_BLANK)] {
+            mock.set_route("/api/monitoring/month_statistics", body);
+            assert_eq!(
+                quota_round(&mut c, &mut app, &mut snap, 1_060),
+                Ok(StageRead::Held("quota")),
+                "{why}"
+            );
+            let held = snap.quota.as_ref().expect("the last figure stays");
+            assert_eq!(held.month_dl_bytes, 107_374_182_400, "{why}");
+            assert!(!held.month_missing, "{why}");
+            assert!(app.reset_sample().is_err(), "{why}: reset on a held figure");
+        }
+
+        mock.set_route("/api/monitoring/month_statistics", MONTH_ZERO);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_120),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok((0, true)), "a measured zero");
+    }
+
+    #[test]
+    fn a_timed_out_month_counter_refuses_a_budget_reset() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-timeout");
+        let mock = MockCpe::start(Profile::Quota);
+        let mut c = HuaweiClient::new(mock.addr(), 300);
+        c.login("admin", "demo").expect("mock login");
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        let sound = app.reset_sample().expect("a sound month read");
+        mock.delay("/api/monitoring/month_statistics", 900);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_060),
+            Ok(StageRead::Held("quota"))
+        );
+        assert!(app.reset_sample().is_err(), "reset on a timed-out read");
+        mock.delay("/api/monitoring/month_statistics", 0);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_120),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok(sound), "a recovered read");
+    }
+
+    #[test]
+    fn a_month_counter_never_read_or_refused_keeps_its_reset_rule() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-first");
+        let (mock, mut c) = signed_in(Profile::Quota);
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        mock.set_route("/api/monitoring/month_statistics", MONTH_BLANK);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.quota.as_ref().is_some_and(|q| q.month_missing));
+        assert!(app.reset_sample().is_err(), "no month figure was ever read");
+
+        mock.set_route("/api/monitoring/month_statistics", REFUSED);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_060),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.quota.is_none());
+        assert_eq!(
+            app.reset_sample(),
+            Ok((5_000, false)),
+            "a refused counter resets on the lifetime totals"
+        );
     }
 
     #[test]
