@@ -405,6 +405,46 @@ why each one is stated instead of hidden.
   and turns the cells catalog off with it: both are background records of the same read,
   so one switch silences both.
 
+- **The read timing log is off unless asked for**: `ROUTWATCH_TIMING_LOG=<file>` makes the
+  live worker append one line per scheduled read: milliseconds since the worker started,
+  the tier, the stage, the endpoint names, the deadline, how late the read began, how long
+  it took, the p95 of that stage's failed reads (`fail_p95_ms`, 0 when none) and a result
+  class (`ok`, `held`, `deferred`, `refused`, `busy`, `network`, `http`, `auth`, `parse`,
+  `error`). `held` is a stage whose read failed and kept the last value on screen. It carries no response body, address, token, credential or
+  device identifier. The file is created with mode 0600 in a directory that must already
+  exist. Once it reaches 4 MiB the next line first moves it to `<file>.1` (replacing the
+  previous one), so the two files hold at most 8 MiB plus one line. Unset or empty,
+  nothing is opened or written.
+
+- **An unreadable traffic counter is shown, not trusted**: a missing download or upload rate
+  reads `n/a` and sets `dl_rate_missing` or `ul_rate_missing` in `status --json`, and a
+  missing lifetime total reads `n/a`. An unreadable session counter reads `n/a` in the
+  TUI, `status` and the Waybar tooltip, while `status --json` keeps `session_dl_bytes` and
+  `session_ul_bytes` numeric with 0 and has no flag for them. An unreadable month counter
+  reads "counter not read" in Traffic until a figure has been read; after that the last sound
+  figure stays on screen and in the budget. `status --json` then carries
+  `quota.month_missing: true` with placeholder month figures. None of these move a usage
+  baseline or a router-switch baseline, book traffic, or allow a manual budget reset.
+- **The slow tiers are read in stages**: the client list and the device details are each
+  split into a few reads that start right after a radio read. A second or third stage joins
+  the same radio period only when its measured p95 plus 500 ms still ends before the next
+  radio read, so a slow answer does not delay the next signal read on its measured history.
+  A stage with no answered history waits for the next period. A failed stage's duration is
+  not used for that judgement. At the longest refresh (10 s) the cadence is still coarse: a
+  synthetic model of the scheduler puts the client list at most about 51 s apart and the
+  device details about 70 s apart (DOCK evidence, not measured on a router).
+- **A Refresh restarts a half-read tier once**: a Refresh drops a client or device tier
+  read before it, so nothing read earlier merges into the answer. Further presses change
+  nothing until both slow tiers have started a read after it (at most one device cadence),
+  so a held key cannot restart them for ever.
+- **A failed client list keeps its read time**: each device is dated by the read of its
+  own list (Wi-Fi or cable). A list that failed keeps the previous read time, and the
+  read counts as unknown for its devices.
+- **Recordings name the lists a read could not answer**: a frame carries an `unread` list
+  when one was missing, so `replay --json` tells a failed client read from an empty one. A
+  recording made before this field replays every list as answered. Replay does not feed
+  the client presence ledger, so the replay TUI shows no presence history either way.
+
 - **The signal log keeps three days and trims itself by rewriting**: the cap is 4320
   rows, one row a minute, because the drift guard compares today against two complete
   previous days. A trim rewrites the file through a 0600 temp file and a rename;
@@ -494,6 +534,16 @@ why each one is stated instead of hidden.
   at a 600 ms period means one sample per 1.6 s, not a burst of catching up.
   The default period is 600 ms for that reason: a 30 s soak at 500 ms carried
   132 reads with no busy code and no re-login.
+- **Window counts and gaps are measured on answer times**: each radio read is
+  stamped when the router answered it, and the next read is scheduled from the
+  start of the previous one. A read that answers slowly therefore leaves a
+  longer silence before its own stamp without any read being skipped: the
+  Signal COVERAGE line can say 100 % and still list gaps (an answer-to-answer
+  silence over 1.5 periods). For the same reason a trailing window can hold one
+  read more than the period promises, when the oldest read in it answered more
+  slowly than the newest: the Traffic RATE table then prints `151/150`, an
+  observed count, and the Signal line prints the larger of the two as both
+  figures (`151/151`). Neither count is clamped or padded.
 - **The frame is redrawn on a change, not on a timer alone**: a snapshot event or
   a key press asks for a frame, and a one second pulse keeps the age text moving
   when nothing else arrives. Repainting identical cells at the poll rate was pure

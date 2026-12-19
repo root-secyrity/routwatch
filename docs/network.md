@@ -31,7 +31,7 @@ Host measurement engine (ICMP / TCP probes, speed test phases)         │
 
 | Page | What it shows |
 |---|---|
-| Overview | CELL and LINK panels, the radio row with its sample age, the last recorded speed test, host connectivity (interface, gateway, address families, RTT, jitter, loss) and a logical path line |
+| Overview | CELL and LINK panels, the radio row with its sample age, the last recorded speed test, host connectivity (interface, gateway, address families, RTT, jitter, loss) and a logical path. Extra space shows the selected RTT trend, router traffic when available, or a host measurement summary |
 | Latency | the selected target as a time series: RTT, jitter, loss and percentiles over the window, a cursor that pins one sample with its exact values, and timeouts or missing replies drawn as gaps, never as zero |
 | Speed & Quality | saved speed test runs: throughput bars, idle latency and latency loaded by download and by upload, the phase coverage of each run, and older runs that only kept a combined loaded mean |
 | Topology | a five-node logical path, LAN, CPE, CELL, OPERATOR and WAN, with what the router reports for each node, plus the host route this machine uses |
@@ -93,6 +93,12 @@ happened close together in time; it does not say one caused the other.
 ## Rendering
 
 - **Native ratatui** draws every panel, card, table and bar.
+- The chart grid adapts to the plot size. A separate row holds Latency gap markers
+  above the local timestamps. Correlation reduces the number of visible metrics
+  on short screens. Use `m` to rotate through the metrics.
+- Network counts each nonempty MAC once per list and once across the combined
+  inventory. Rows without an identity remain separate. An unavailable list
+  contributes no reported count.
 - **Unicode Solid** draws the Latency and Correlation lines with block characters.
   It works in any terminal with a Unicode font and is the default.
 - **Kitty RGBA** draws the Latency chart as an anti-aliased RGBA image on a

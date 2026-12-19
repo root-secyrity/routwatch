@@ -68,6 +68,7 @@ graph_style = "braille" # braille is the renderer; ascii is the single-width
                         # cell. `dots` and `bars` from an older file still load:
                         # they draw braille and say so once
 budget_gb = 100         # GiB (x 1024^3 bytes) per billing cycle; the router month counter is read when it exists
+kitty_bars = false      # true adds transparent gaps between chart columns in local Kitty
 kitty_latency = false   # true draws the Network Latency chart as a Kitty RGBA image,
                         # in a local Kitty window only; Unicode Solid otherwise
 ```
