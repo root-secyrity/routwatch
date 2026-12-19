@@ -466,6 +466,13 @@ pub fn align_body(f: &mut Frame, area: Rect, app: &App) {
         let axis = strip_rows >= 3;
         // The axis row is part of the block, so the ink takes the rest.
         let ink_rows = strip_rows - usize::from(axis);
+        let label = if axis {
+            ALIGN_STRIP_LABEL_W
+        } else {
+            ALIGN_STRIP_HEAD_W
+        };
+        app.bars
+            .band(history, 1 + label, 1, strip_ink_w(w, label), ink_rows);
         let mut lines: Vec<Line<'static>> = strip_lines(app, w, ink_rows, axis)
             .into_iter()
             .map(|text| Line::from(Span::styled(text, Style::default().fg(t.accent))))
@@ -729,15 +736,15 @@ fn align_evidence_rows(
     let gaps = match window {
         Some(w) if w.gaps > 0 => vec![
             format!(
-                " gaps        {} in the last {} s · longest {:.1} s",
+                " gaps        {} in the last {} s · longest {}",
                 w.gaps,
                 w.secs,
-                w.longest_gap_ms as f64 / 1000.0
+                crate::radio::gap_duration(w.longest_gap_ms)
             ),
             format!(
-                " gaps        {} · longest {:.1} s",
+                " gaps        {} · longest {}",
                 w.gaps,
-                w.longest_gap_ms as f64 / 1000.0
+                crate::radio::gap_duration(w.longest_gap_ms)
             ),
         ],
         Some(w) => vec![
@@ -1282,7 +1289,10 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         let mut out = Vec::with_capacity(rows);
         for row in 0..rows {
             let band = rows - 1 - row;
-            let ink = stretch_ink(&align_bars(&slots, strip_w, rows, band, span), headed_w);
+            let ink = super::chart::ascii_row(
+                &stretch_ink(&align_bars(&slots, strip_w, rows, band, span), headed_w),
+                app.graph.is_ascii(),
+            );
             if band == 0 {
                 out.push(format!("{ALIGN_STRIP_SECS} s {ink}{tail}"));
             } else {
@@ -1299,7 +1309,10 @@ fn strip_lines(app: &App, inner_w: usize, rows: usize, axis: bool) -> Vec<String
         // The bottom row is the window's floor, so the bands are counted up
         // from the last row of the block.
         let band = rows - 1 - row;
-        let ink = stretch_ink(&align_bars(&slots, strip_w, rows, band, span), labelled_w);
+        let ink = super::chart::ascii_row(
+            &stretch_ink(&align_bars(&slots, strip_w, rows, band, span), labelled_w),
+            app.graph.is_ascii(),
+        );
         // The two numbers the scale is read against sit at the ends of the
         // block, so a reader can say what a bar is worth without counting
         // glyphs. The rows between them carry the axis and no number.
@@ -1422,23 +1435,41 @@ fn strip_flat_row(
     Some(out)
 }
 
-/// What the title says when the modem answers slower than a column is wide: a
-/// column is a second at the cap, so a slower poll means neighbouring columns
-/// repeat one read. The reader is told rather than left to read repetition as
-/// a steady signal.
+/// What the title says when the window holds fewer reads than the strip has
+/// columns: the columns between two reads repeat the older one, so the title
+/// names how many distinct reads the window holds and how long a value may be
+/// carried forward, rather than leaving repetition to read as a steady signal.
 fn strip_poll_note(app: &App, strip_w: usize) -> Option<String> {
     if strip_w == 0 {
         return None;
     }
-    let per_col_ms = (ALIGN_STRIP_SECS * 1000) / strip_w as u64;
-    if app.refresh_ms <= per_col_ms {
+    let reads = align_window_reads(app);
+    if reads >= strip_w {
         return None;
     }
     Some(format!(
-        "poll {:.1} s · {:.0} s per column",
-        app.refresh_ms as f64 / 1000.0,
-        per_col_ms as f64 / 1000.0
+        "{reads} read{} in {strip_w} columns · held up to {:.1} s",
+        if reads == 1 { "" } else { "s" },
+        align_held_max_ms(app) as f64 / 1000.0
     ))
+}
+
+/// The distinct reads inside the strip's window, counted from the newest.
+fn align_window_reads(app: &App) -> usize {
+    let window_ms = ALIGN_STRIP_SECS * 1000;
+    let Some(newest) = app.align_samples.back().map(|s| s.at_ms) else {
+        return 0;
+    };
+    // Two samples with one timestamp are one read.
+    let mut at: Vec<u64> = app
+        .align_samples
+        .iter()
+        .map(|s| s.at_ms)
+        .filter(|&t| t <= newest && newest - t < window_ms)
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at.len()
 }
 
 /// The time axis under the ink: the start of the window, its middle, and the
@@ -1462,9 +1493,9 @@ fn strip_marks(strip_w: usize) -> String {
 }
 
 /// The data columns the strip samples its window into at most, one per second.
-/// The fastest poll the session runs at is 600 ms, so finer columns would
-/// spend themselves on the same value held forward: at 150 columns a column
-/// would stand for 219 ms, well under that floor. A wider box spreads these
+/// The fastest poll the session allows is 500 ms (`App::adjust_refresh`), so
+/// finer columns would spend themselves on the same value held forward: at 150
+/// columns a column would stand for 200 ms, well under that floor. A wider box spreads these
 /// columns over its cells (`stretch_ink`) rather than sampling finer.
 const ALIGN_STRIP_COLS: usize = ALIGN_STRIP_SECS as usize;
 
@@ -1881,8 +1912,8 @@ fn throughput_panel(f: &mut Frame, area: Rect, app: &App) {
             Paragraph::new(Line::from(Span::styled(
                 format!(
                     "down {} · up {}",
-                    bps(last(&app.history_dl)),
-                    bps(last(&app.history_ul))
+                    last(&app.history_dl),
+                    last(&app.history_ul)
                 ),
                 Style::default().fg(theme.dim),
             ))),
@@ -1900,8 +1931,15 @@ fn throughput_panel(f: &mut Frame, area: Rect, app: &App) {
 fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     let theme = &app.theme;
     let opts = app.chart_opts();
-    let rx: Vec<u64> = app.history_dl.iter().map(|v| v.max(0.0) as u64).collect();
-    let tx: Vec<u64> = app.history_ul.iter().map(|v| v.max(0.0) as u64).collect();
+    // A missing read (NaN) has no height; `missing` marks it so its column is
+    // drawn blank afterwards instead of as a measured zero.
+    let height = |v: &f64| if v.is_finite() { v.max(0.0) as u64 } else { 0 };
+    let rx: Vec<u64> = app.history_dl.iter().map(height).collect();
+    let tx: Vec<u64> = app.history_ul.iter().map(height).collect();
+    let read = |q: &std::collections::VecDeque<f64>| -> Vec<u64> {
+        q.iter().map(|v| u64::from(v.is_finite())).collect()
+    };
+    let (rx_read, tx_read) = (read(&app.history_dl), read(&app.history_ul));
     let samples = rx.len().max(tx.len());
     let window = plot_window(app);
     let record_secs = ((samples as u64).saturating_mul(app.refresh_ms.max(1)) / 1000).max(1);
@@ -1945,18 +1983,16 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
         }
     };
 
-    // The Signal tab gives this panel half a frame: peak and average there
+    // The Signal tab gives this panel half a frame: the window figures there
     // would be cut mid-word, so the two live readings keep the row alone.
-    let mean = {
-        let n = rx.len() + tx.len();
-        if n == 0 {
-            0
-        } else {
-            (rx.iter().sum::<u64>() + tx.iter().sum::<u64>()) / n as u64
-        }
-    };
-    let meta = if inner.width >= 56 {
-        format!("   peak {} · avg {}", bps(peak as f64), bps(mean as f64))
+    // AVG and PEAK are per direction: one mean over both would be neither.
+    let meta = if inner.width >= 72 {
+        let dl = crate::ui::usage_view::rate_figures(app, &app.history_dl, window);
+        let ul = crate::ui::usage_view::rate_figures(app, &app.history_ul, window);
+        format!(
+            "   avg ↓ {} ↑ {} · peak ↓ {} ↑ {}",
+            dl.avg, ul.avg, dl.peak, ul.peak
+        )
     } else {
         String::new()
     };
@@ -1965,12 +2001,9 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
             // Download is ↓ and upload is ↑ wherever a panel names a direction;
             // ▲ and ▼ are the sweep's trend glyphs and cannot mean traffic too.
             Span::styled("↓ ", Style::default().fg(theme.ok)),
-            Span::styled(bps(last(&app.history_dl)), Style::default().fg(theme.ok)),
+            Span::styled(last(&app.history_dl), Style::default().fg(theme.ok)),
             Span::styled("  ↑ ", Style::default().fg(theme.accent)),
-            Span::styled(
-                bps(last(&app.history_ul)),
-                Style::default().fg(theme.accent),
-            ),
+            Span::styled(last(&app.history_ul), Style::default().fg(theme.accent)),
             Span::styled(meta, Style::default().fg(theme.dim)),
         ])),
         Rect { height: 1, ..inner },
@@ -1986,14 +2019,25 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     } else {
         opts
     };
-    let (rx_plot, tx_plot) = if collecting {
-        (rx.clone(), tx.clone())
-    } else {
-        (
-            crate::ui::chart::resample_to_window(&rx, secs_per_sample, window, capacity),
-            crate::ui::chart::resample_to_window(&tx, secs_per_sample, window, capacity),
-        )
+    let place = |v: &[u64]| {
+        if collecting {
+            v.to_vec()
+        } else {
+            crate::ui::chart::resample_to_window(v, secs_per_sample, window, capacity)
+        }
     };
+    let (rx_plot, tx_plot) = (place(&rx), place(&tx));
+    // A slot is a gap when reads reach it and none of them carried a rate:
+    // resampling the read mask the same way keeps the gap on the same column.
+    let gap_cols = |mask: &[u64], all: &[u64]| -> Vec<bool> {
+        let any = place(&vec![1; all.len()]);
+        place(mask)
+            .iter()
+            .zip(any)
+            .map(|(&r, a)| a > 0 && r == 0)
+            .collect()
+    };
+    let (rx_gap, tx_gap) = (gap_cols(&rx_read, &rx), gap_cols(&tx_read, &tx));
     // A percentile ceiling, not the peak: one burst stays visible as a clipped
     // tower instead of flattening the body of the series onto the floor. The
     // meta line still reports the true peak and average. Only the slots the
@@ -2020,6 +2064,31 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
         opts,
     );
 
+    blank_gap_columns(
+        f.buffer_mut(),
+        Rect {
+            height: rx_h,
+            ..plot
+        },
+        &rx_gap,
+    );
+    blank_gap_columns(
+        f.buffer_mut(),
+        Rect {
+            y: plot.y + rx_h,
+            height: plot.height - rx_h,
+            ..plot
+        },
+        &tx_gap,
+    );
+    app.bars.band(plot, 0, 0, plot.width.into(), rx_h.into());
+    app.bars.band(
+        plot,
+        0,
+        rx_h.into(),
+        plot.width.into(),
+        (plot.height - rx_h).into(),
+    );
     let mut label = |y: u16, text: String| {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -2055,12 +2124,7 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     let axis = if collecting {
         "collecting…".to_string()
     } else {
-        let full = crate::ui::chart::time_axis_window(plot.width, window, record_secs);
-        if full.chars().count() <= plot.width as usize {
-            full
-        } else {
-            narrow_axis(plot.width, window)
-        }
+        crate::ui::chart::time_axis_window(plot.width, window, record_secs)
     };
     if !axis.is_empty() {
         let strip = if collecting {
@@ -2087,24 +2151,29 @@ fn mirrored_body(f: &mut Frame, inner: Rect, app: &App) {
     }
 }
 
-/// The axis for a plot too narrow for three ticks: the window start on the
-/// left, `now` on the right, midpoint dropped.
-fn narrow_axis(width: u16, secs: u64) -> String {
-    let w = width as usize;
-    if w < 3 {
-        return String::new();
-    }
-    let left = format!("-{secs}s");
-    if w >= left.chars().count() + 4 {
-        let pad = w - left.chars().count() - 3;
-        format!("{left}{}now", " ".repeat(pad))
-    } else {
-        "now".to_string()
+/// The newest rate of a ring as text: `n/a` when that read carried no rate,
+/// and the zero rate before the first read.
+fn last(v: &std::collections::VecDeque<f64>) -> String {
+    match v.back().copied() {
+        Some(x) if !x.is_finite() => "n/a".into(),
+        x => bps(x.unwrap_or(0.0)),
     }
 }
 
-fn last(v: &std::collections::VecDeque<f64>) -> f64 {
-    v.back().copied().unwrap_or(0.0)
+/// Clear the columns of `area` whose slot is a missing read, so the gap reads
+/// as nothing measured rather than as a zero.
+fn blank_gap_columns(buf: &mut ratatui::buffer::Buffer, area: Rect, gap: &[bool]) {
+    for (x, _) in gap.iter().enumerate().filter(|(_, g)| **g) {
+        let Ok(x) = u16::try_from(x) else { break };
+        if x >= area.width {
+            break;
+        }
+        for y in 0..area.height {
+            if let Some(cell) = buf.cell_mut((area.x + x, area.y + y)) {
+                cell.set_symbol(" ");
+            }
+        }
+    }
 }
 
 fn signal_lines(app: &App) -> Vec<Line<'static>> {
@@ -2214,14 +2283,14 @@ fn speed_lines(app: &App) -> Vec<Line<'static>> {
         Line::from(vec![
             Span::styled("↓ ", Style::default().fg(t.ok)),
             Span::styled(
-                bps(tr.dl_rate_bytes as f64),
+                crate::ui::widgets::rate_text(tr.dl_rate_bytes, tr.dl_rate_missing),
                 Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
             Span::styled("↑ ", Style::default().fg(t.accent)),
             Span::styled(
-                bps(tr.ul_rate_bytes as f64),
+                crate::ui::widgets::rate_text(tr.ul_rate_bytes, tr.ul_rate_missing),
                 Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
             ),
         ]),
@@ -2230,8 +2299,8 @@ fn speed_lines(app: &App) -> Vec<Line<'static>> {
             "session",
             format!(
                 "{} ↓ / {} ↑ ({})",
-                bytes(tr.session_dl_bytes),
-                bytes(tr.session_ul_bytes),
+                crate::ui::widgets::counter_text(tr.session_dl_bytes, tr.session_missing),
+                crate::ui::widgets::counter_text(tr.session_ul_bytes, tr.session_missing),
                 dur(tr.session_secs)
             ),
             Style::default().fg(t.value),
@@ -2239,12 +2308,16 @@ fn speed_lines(app: &App) -> Vec<Line<'static>> {
         ),
         kv(
             "total",
-            format!(
-                "{} ↓ / {} ↑ ({})",
-                bytes(tr.total_dl_bytes),
-                bytes(tr.total_ul_bytes),
-                dur(tr.total_secs)
-            ),
+            if tr.totals_missing {
+                format!("n/a ({})", dur(tr.total_secs))
+            } else {
+                format!(
+                    "{} ↓ / {} ↑ ({})",
+                    bytes(tr.total_dl_bytes),
+                    bytes(tr.total_ul_bytes),
+                    dur(tr.total_secs)
+                )
+            },
             Style::default().fg(t.value),
             t.dim,
         ),
@@ -2352,7 +2425,7 @@ fn connection_lines(app: &App) -> Vec<Line<'static>> {
         ),
         kv(
             "lan",
-            format!("{} · {} clients", router_shown(app, s), s.clients.len()),
+            format!("{} · {} clients", router_shown(app, s), s.wifi_count_text()),
             Style::default().fg(t.fg),
             t.dim,
         ),
@@ -3489,6 +3562,15 @@ fn bands_history(f: &mut Frame, area: Rect, app: &App) {
             )));
         }
     }
+    if legend == 0 {
+        app.bars.rows(
+            inner,
+            BANDS_HISTORY_LABEL_W + 1,
+            0,
+            cols,
+            seen.len().min(band_rows),
+        );
+    }
     if legend == 1 {
         // Rows left once everything is listed thicken the strips, the label
         // on the first row of each only.
@@ -3502,6 +3584,13 @@ fn bands_history(f: &mut Frame, area: Rect, app: &App) {
         } else {
             0
         };
+        let mut offset = 0;
+        for index in 0..drawn {
+            let n = 1 + extra + usize::from(index < rest);
+            app.bars
+                .band(inner, BANDS_HISTORY_LABEL_W + 1, offset, cols, n);
+            offset += n;
+        }
         if extra > 0 || rest > 0 {
             let blank = Span::styled(" ".repeat(BANDS_HISTORY_LABEL_W + 1), dim);
             let mut thick = Vec::with_capacity(lines.len() + drawn * extra + rest);
@@ -4260,20 +4349,32 @@ pub fn network_tab(f: &mut Frame, area: Rect, app: &App) {
 /// was. `None` is a list the firmware refused or never sent, so a caller
 /// leaves it out instead of counting it as zero.
 fn host_counts(s: &Snapshot) -> (Option<usize>, Option<usize>) {
-    let wifi = (!s.unsupported.iter().any(|id| id == "clients")).then_some(s.clients.len());
-    (wifi, s.wired_hosts.as_ref().map(Vec::len))
+    use crate::model::ClientSource::Read;
+    // Only a list this frame read is a count; a held or failed one is none.
+    let wifi = (s.client_source("clients") == Read)
+        .then(|| distinct_hosts(s.clients.iter().map(|c| c.mac.as_deref())));
+    let wired = s
+        .wired_hosts
+        .as_ref()
+        .filter(|_| s.client_source("wired") == Read)
+        .map(|rows| distinct_hosts(rows.iter().map(|h| h.mac.as_deref())));
+    (wifi, wired)
 }
 
 /// Known MACs identify hosts across both documents; unidentified rows remain distinct.
 pub(crate) fn host_total(s: &Snapshot) -> usize {
+    distinct_hosts(
+        s.clients
+            .iter()
+            .map(|c| c.mac.as_deref())
+            .chain(s.wired_hosts.iter().flatten().map(|h| h.mac.as_deref())),
+    )
+}
+
+fn distinct_hosts<'a>(rows: impl Iterator<Item = Option<&'a str>>) -> usize {
     let mut known = std::collections::HashSet::new();
     let mut unidentified = 0;
-    for mac in s
-        .clients
-        .iter()
-        .map(|c| c.mac.as_deref())
-        .chain(s.wired_hosts.iter().flatten().map(|h| h.mac.as_deref()))
-    {
+    for mac in rows {
         if let Some(mac) = mac.map(str::trim).filter(|mac| !mac.is_empty()) {
             known.insert(mac.to_ascii_lowercase());
         } else {
@@ -5538,6 +5639,10 @@ fn signal_history(
     // The coverage row says where reads are missing, so it outlasts the
     // axis; the event markers go first.
     let cover_row = usize::from(inner_h >= 8);
+    // Coverage is its own section, not a fifth RF band: when the height
+    // allows, a labelled row with its figures and legend sits between the
+    // last band and the coverage strip, so the strip never touches RSSI.
+    let cover_head = usize::from(cover_row == 1 && inner_h >= 10);
     let axis_rows = if inner_h >= 14 {
         2
     } else if inner_h >= SIGNAL_AXIS_MIN_H {
@@ -5560,7 +5665,7 @@ fn signal_history(
         })
         .collect();
     let marker_row = usize::from(inner_h >= 12 && (figures_w > 0 || !events.is_empty()));
-    let rest = inner_h - axis_rows - cover_row - marker_row;
+    let rest = inner_h - axis_rows - cover_row - cover_head - marker_row;
     let shown = if rest >= 8 { 4 } else { 3.min(rest.max(1)) };
     // The rows a band count does not divide go to the first bands, so the
     // panel has no idle rows above its coverage row.
@@ -5591,6 +5696,8 @@ fn signal_history(
     for (i, (fig, band)) in SIGNAL_FIGURES.iter().zip(&bands).enumerate() {
         let gap = usize::from(*band >= 4 && i + 1 < shown);
         let draw = band - gap;
+        app.bars
+            .band(inner, SIGNAL_LABEL_W, lines.len(), cols, draw);
         let values = grid.values(fig);
         let scale = signal_scale(values.iter().flatten().copied(), fig.min_span);
         let levels = draw * 8;
@@ -5603,6 +5710,10 @@ fn signal_history(
             } else if r + 1 == draw {
                 let v = scale.map_or_else(|| "-".to_string(), |_| format!("{lo:.0}"));
                 format!(" {:<4}{v:>4} ┤", fig.unit)
+            } else if draw >= 5 && r == draw / 2 && scale.is_some() {
+                // The value at the centre of this row, on the band's own scale.
+                let mid = lo + (hi - lo) * (from_bottom as f64 + 0.5) / draw as f64;
+                format!("     {mid:>4.0} ┤")
             } else {
                 format!("{}│", " ".repeat(SIGNAL_LABEL_W - 1))
             };
@@ -5650,6 +5761,35 @@ fn signal_history(
         }
     }
 
+    let (full, part, none) = if ascii {
+        ('=', '-', 'x')
+    } else {
+        ('━', '╍', '×')
+    };
+    if cover_head == 1 {
+        let mut text = String::from("COVERAGE");
+        if let Some(w) = window {
+            let expected = w.expected.max(w.reads);
+            let pct = (w.reads * 100).checked_div(expected).unwrap_or(0);
+            text += &format!(
+                " {pct}% · {}/{expected} reads · {} gap{}",
+                w.reads,
+                w.gaps,
+                if w.gaps == 1 { "" } else { "s" }
+            );
+            if w.gaps > 0 {
+                text += &format!(
+                    " · longest {}",
+                    crate::radio::gap_duration(w.longest_gap_ms)
+                );
+            }
+        }
+        text += &format!(" · {full} read  {part} partly silent  {none} no read");
+        lines.push(Line::from(vec![
+            Span::raw(pad.clone()),
+            Span::styled(truncate(&text, cols + figures_w), dim),
+        ]));
+    }
     if cover_row == 1 {
         let mut spans = vec![Span::styled(
             format!(" {:<w$}", "covered", w = SIGNAL_LABEL_W - 1),
@@ -5658,13 +5798,13 @@ fn signal_history(
         for c in &grid.cover {
             let (glyph, style) = match c {
                 0 => (' ', dim),
-                1 => (if ascii { '=' } else { '▀' }, Style::default().fg(t.ok)),
-                2 => (if ascii { '-' } else { '▄' }, Style::default().fg(t.warn)),
-                _ => (if ascii { 'x' } else { '×' }, Style::default().fg(t.danger)),
+                1 => (full, Style::default().fg(t.ok)),
+                2 => (part, Style::default().fg(t.warn)),
+                _ => (none, Style::default().fg(t.danger)),
             };
             push_run(&mut spans, glyph, style);
         }
-        if figures_w > 0 {
+        if figures_w > 0 && cover_head == 0 {
             if let Some(w) = window {
                 spans.push(Span::styled(
                     truncate(
@@ -5793,9 +5933,9 @@ fn signal_lower(
                     " gaps     none".to_string()
                 } else {
                     format!(
-                        " gaps     {} · longest {} s",
+                        " gaps     {} · longest {}",
                         w.gaps,
-                        w.longest_gap_ms / 1000
+                        crate::radio::gap_duration(w.longest_gap_ms)
                     )
                 }));
                 lines.push(Line::from(format!(" cadence  every {cadence:.1} s")));
@@ -6269,6 +6409,7 @@ fn signal_panel(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapshot
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    app.bars.meters(inner);
     if kind != crate::app::SignalPanel::LteGauges && legs_fit(inner.width, inner.height, wide) {
         two_legs(f, inner, app, s, kind);
         return;
@@ -6847,21 +6988,33 @@ fn speed_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                 Line::from(vec![
                     Span::styled("↓ ", Style::default().fg(t.ok)),
                     Span::styled(
-                        bps(s.traffic.dl_rate_bytes as f64),
+                        crate::ui::widgets::rate_text(
+                            s.traffic.dl_rate_bytes,
+                            s.traffic.dl_rate_missing,
+                        ),
                         Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
                     ),
                     Span::raw("   "),
                     Span::styled("↑ ", Style::default().fg(t.accent)),
                     Span::styled(
-                        bps(s.traffic.ul_rate_bytes as f64),
+                        crate::ui::widgets::rate_text(
+                            s.traffic.ul_rate_bytes,
+                            s.traffic.ul_rate_missing,
+                        ),
                         Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                     ),
                 ]),
                 Line::from(Span::styled(
                     format!(
                         "session {} ↓ · {} ↑",
-                        bytes(s.traffic.session_dl_bytes),
-                        bytes(s.traffic.session_ul_bytes)
+                        crate::ui::widgets::counter_text(
+                            s.traffic.session_dl_bytes,
+                            s.traffic.session_missing
+                        ),
+                        crate::ui::widgets::counter_text(
+                            s.traffic.session_ul_bytes,
+                            s.traffic.session_missing
+                        )
                     ),
                     Style::default().fg(t.dim),
                 )),
@@ -6897,7 +7050,7 @@ fn network_strip(f: &mut Frame, area: Rect, app: &App, s: &crate::model::Snapsho
                     .map(|p| p.to_string())
                     .unwrap_or_else(|| "-".into()),
                 s.signal.tm.clone().unwrap_or_else(|| "-".into()),
-                s.clients.len()
+                s.wifi_count_text()
             ),
             Style::default().fg(t.fg),
         ),
@@ -7010,6 +7163,7 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                     vec![false; slots],
                 ),
             };
+            app.bars.band(inner, 0, lines.len(), width, rows);
             let mut trace = crate::ui::chart::spark_lines_scaled(
                 &mapped,
                 width,
@@ -7019,6 +7173,16 @@ fn graphs_panel(f: &mut Frame, area: Rect, app: &App, wide: bool) {
                 max,
                 app.chart_opts(),
             );
+            let grid = super::chart::UnifiedChart::new(width, rows);
+            for (y, line) in trace.iter_mut().enumerate() {
+                for (x, span) in line.spans.iter_mut().enumerate() {
+                    if span.content == " " {
+                        if let Some(g) = grid.guide(x, y, app.graph.is_ascii()) {
+                            *span = Span::styled(g, t.dim);
+                        }
+                    }
+                }
+            }
             crate::ui::chart::blank_unread(&mut trace, &read, slots / width);
             lines.extend(trace);
         }
@@ -7060,26 +7224,32 @@ pub fn lite(f: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             Span::styled("↓ ", Style::default().fg(t.ok)),
             Span::styled(
-                bps(s.traffic.dl_rate_bytes as f64),
+                crate::ui::widgets::rate_text(s.traffic.dl_rate_bytes, s.traffic.dl_rate_missing),
                 Style::default().fg(t.ok),
             ),
             Span::raw("   "),
             Span::styled("↑ ", Style::default().fg(t.accent)),
             Span::styled(
-                bps(s.traffic.ul_rate_bytes as f64),
+                crate::ui::widgets::rate_text(s.traffic.ul_rate_bytes, s.traffic.ul_rate_missing),
                 Style::default().fg(t.accent),
             ),
         ]),
         Line::from(vec![
             Span::styled("session ", Style::default().fg(t.dim)),
             Span::styled(
-                format!("{} ↓", bytes(s.traffic.session_dl_bytes)),
+                format!(
+                    "{} ↓",
+                    crate::ui::widgets::counter_text(
+                        s.traffic.session_dl_bytes,
+                        s.traffic.session_missing
+                    )
+                ),
                 Style::default().fg(t.fg),
             ),
         ]),
         Line::from(vec![
             Span::styled("clients ", Style::default().fg(t.dim)),
-            Span::styled(s.clients.len().to_string(), Style::default().fg(t.fg)),
+            Span::styled(s.wifi_count_text(), Style::default().fg(t.fg)),
             Span::styled("   network ", Style::default().fg(t.dim)),
             Span::styled(
                 format!("{} {}", s.plmn.name, s.connection.net_type),
@@ -7535,6 +7705,28 @@ mod tests {
     }
 
     #[test]
+    fn network_counts_each_list_by_identity() {
+        let mut s = crate::model::Snapshot::default();
+        s.unsupported.push("clients".into());
+        assert_eq!(super::host_counts(&s), (None, None));
+        s.unsupported.clear();
+        for mac in [Some("example"), Some(" EXAMPLE "), None, Some("")] {
+            s.clients.push(crate::model::Client {
+                mac: mac.map(String::from),
+                ..Default::default()
+            });
+            s.wired_hosts
+                .get_or_insert_default()
+                .push(crate::model::WiredHost {
+                    mac: mac.map(String::from),
+                    ..Default::default()
+                });
+        }
+        assert_eq!(super::host_counts(&s), (Some(3), Some(3)));
+        assert_eq!(super::host_total(&s), 5);
+    }
+
+    #[test]
     fn unique_mac_host_totals() {
         for (wifi, wired, expected) in [
             (
@@ -7601,10 +7793,26 @@ mod tests {
         assert_eq!(status["clients"], 3);
         assert_eq!(status["clients_known"], true);
         assert!(waybar["tooltip"].as_str().unwrap().contains("3 clients"));
+        // The cable-source keys describe the cable list itself; every other
+        // key is Wi-Fi only and must not move.
+        let wifi_only = |v: &serde_json::Value| {
+            let mut v = v.clone();
+            let o = v.as_object_mut().unwrap();
+            o.remove("lan_clients_missing");
+            o.remove("clients_source");
+            v
+        };
         for wired in [None, Some(vec![]), baseline.wired_hosts.clone()] {
+            let absent = wired.is_none();
             app.snap.as_mut().unwrap().wired_hosts = wired;
             let snap = app.snap.as_ref().unwrap();
-            assert_eq!(crate::headless::status_json(snap), status);
+            let now = crate::headless::status_json(snap);
+            assert_eq!(wifi_only(&now), wifi_only(&status));
+            assert_eq!(now["lan_clients_missing"], absent);
+            assert_eq!(
+                now["clients_source"],
+                if absent { "partial" } else { "complete" }
+            );
             assert_eq!(
                 serde_json::to_value(crate::headless::status_waybar(Some(snap), None)).unwrap(),
                 waybar
@@ -8034,6 +8242,40 @@ mod tests {
         );
     }
 
+    /// A read without a rate is a hole in the plot, not a bar at zero, and the
+    /// readings line says `n/a` when the newest read carried no rate.
+    #[test]
+    fn a_missing_rate_is_a_gap_in_the_throughput_plot() {
+        let mut app = full_window_app();
+        for v in app.history_dl.iter_mut().take(80).skip(40) {
+            *v = f64::NAN;
+        }
+        let (w, h) = (120u16, 30u16);
+        let rows = panel_rows(w, h, |f, a| throughput_panel(f, a, &app));
+        let (from, to) = rx_rows(h);
+        // 120 samples on a plot of about 110 columns: the middle of the NaN
+        // run lands well inside the window, away from the zero row.
+        let mid = w as usize / 2;
+        for line in rows.iter().take(to).skip(from) {
+            let ch = line.chars().nth(mid).expect("column");
+            assert!(
+                !('\u{2801}'..='\u{28ff}').contains(&ch),
+                "a missing read inked the plot: {line}"
+            );
+        }
+        let joined = rows.join("\n");
+        assert!(!joined.contains("NaN"), "{joined}");
+
+        app.history_dl.push_back(f64::NAN);
+        let rows = panel_rows(w, h, |f, a| throughput_panel(f, a, &app));
+        let joined = rows.join("\n");
+        assert!(
+            joined.contains("n/a"),
+            "the newest missing rate reads n/a: {joined}"
+        );
+        assert!(!joined.contains("NaN"), "{joined}");
+    }
+
     /// The rows of the history panel that carry a band: between the title
     /// row and the coverage row.
     fn history_band_rows(rows: &[String]) -> usize {
@@ -8113,6 +8355,44 @@ mod tests {
         app
     }
 
+    /// Coverage is a section of its own: a labelled head row separates the
+    /// strip from the RSSI band, the strip draws no RF glyph, and the head
+    /// carries the window's real counts.
+    #[test]
+    fn coverage_sits_apart_from_the_rssi_band() {
+        let app = silent_minute_app();
+        let stats = app.net.radio.stats(app.radio_cadence_ms());
+        let w = stats.windows.iter().find(|w| w.secs == SIGNAL_WINDOW_SECS);
+        for (width, height) in [(120u16, 30u16), (160, 45), (100, 22)] {
+            let rows = panel_rows(width, height, |f, a| signal_history(f, a, &app, w));
+            let cover_at = history_band_rows(&rows);
+            let head = &rows[cover_at - 1];
+            assert!(
+                head.contains("COVERAGE"),
+                "no coverage head at {width}x{height}:\n{}",
+                rows.join("\n")
+            );
+            let w = w.expect("window");
+            assert!(
+                head.contains(&format!("{}/{} reads", w.reads, w.expected.max(w.reads))),
+                "{head}"
+            );
+            let strip: String = rows[cover_at].chars().skip(1 + SIGNAL_LABEL_W).collect();
+            assert!(
+                !strip.chars().any(|c| ('▁'..='█').contains(&c)),
+                "the strip drew an RF glyph: {strip}"
+            );
+            let rssi = rows
+                .iter()
+                .rposition(|l| l.contains("dBm") && l.contains('┤'))
+                .expect("rssi floor row");
+            assert!(
+                rssi + 1 < cover_at,
+                "RSSI touches coverage at {width}x{height}"
+            );
+        }
+    }
+
     #[test]
     fn the_signal_history_marks_a_missed_read_silence() {
         let app = silent_minute_app();
@@ -8136,18 +8416,20 @@ mod tests {
             rows[cover_at]
         );
         assert!(
-            cover.contains(&'▄'),
+            cover.contains(&'╍'),
             "the edges are partly silent: {}",
             rows[cover_at]
         );
         assert!(
-            cover.contains(&'▀'),
+            cover.contains(&'━'),
             "the rest is covered: {}",
             rows[cover_at]
         );
         // No band holds a value across the silence: every band row is blank
         // in the wholly silent columns.
-        for row in &rows[1..cover_at] {
+        // The coverage head is text, not a band, so the band rows end above it.
+        let bands_end = cover_at - usize::from(rows[cover_at - 1].contains("COVERAGE"));
+        for row in &rows[1..bands_end] {
             let plot: Vec<char> = row.chars().skip(1 + SIGNAL_LABEL_W).collect();
             for c in &silent {
                 assert!(
@@ -8197,6 +8479,7 @@ mod tests {
         let bands = history_band_rows(&rows);
         let plot: String = rows[1..=bands]
             .iter()
+            .filter(|l| !l.contains("COVERAGE"))
             .map(|l| l.chars().skip(1 + SIGNAL_LABEL_W).collect::<String>())
             .collect();
         assert!(plot.contains('#'), "the bands are inked: {plot}");
@@ -8424,11 +8707,11 @@ mod tests {
         }
         let signal = screen(&mut app, Tab::Signal);
         for want in [
-            "56 of 60 reads",
-            "gaps     1 · longest 25 s",
+            "56/60 reads · 1 gap · longest 25.0 s",
+            "gaps     1 · longest 25.0 s",
             "cadence  every 5.0 s",
             "band B1 → B3",
-            "gap 25 s without a read",
+            "gap 25.0 s without a read",
         ] {
             assert!(signal.contains(want), "Signal lacks {want:?}:\n{signal}");
         }
@@ -9857,18 +10140,36 @@ mod tests {
                 .expect("the strip title")
                 .clone()
         };
+        // The fixture reads every 4 s: 8 distinct reads in the last 30 s.
         let slow = title_of(&frame(2_000, 150, 44));
         assert!(
-            slow.contains("poll 2.0 s · 1 s per column"),
-            "a slow poll is named: {slow}"
+            slow.contains("8 reads in 30 columns · held up to 6.0 s"),
+            "a sparse window is named: {slow}"
         );
-        let fast = title_of(&frame(600, 150, 44));
+        // A read per column leaves nothing repeated, so the title is quiet.
+        let mut dense = crate::align::sweep_from_csv(SWEEP).expect("the fixture parses");
+        dense.truncate(40);
+        for (i, s) in dense.iter_mut().enumerate() {
+            s.at_ms = i as u64 * 1_000;
+        }
+        let mut app = fixture_app();
+        app.tab = Tab::Align;
+        app.refresh_ms = 1_000;
+        app.set_align_samples(dense);
+        let fast: Vec<String> = panel_rows(150, 44, |f, a| align_body(f, a, &app))
+            .iter()
+            .map(String::from)
+            .collect();
+        let fast = title_of(&fast);
         assert!(
-            !fast.contains("poll"),
-            "a poll faster than a column says nothing: {fast}"
+            !fast.contains("columns"),
+            "a dense window says nothing: {fast}"
         );
         let tight = title_of(&frame(2_000, 60, 16));
-        assert!(!tight.contains("poll"), "a narrow title drops it: {tight}");
+        assert!(
+            !tight.contains("columns"),
+            "a narrow title drops it: {tight}"
+        );
         assert!(tight.chars().count() <= 60, "no title is clipped: {tight}");
     }
 

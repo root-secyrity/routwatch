@@ -724,6 +724,8 @@ fn storage_panel(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let counts = app.snap.as_ref().and_then(|s| s.sms.as_ref());
     let lines = storage_lines(counts, area.width.saturating_sub(4) as usize, t);
+    app.bars
+        .meters(Rect::new(area.x + 11, area.y + 3, 16, 1).intersection(area));
     f.render_widget(
         Paragraph::new(lines).block(boxed("STORAGE · sms/sms-count".into(), t)),
         area,

@@ -22,7 +22,7 @@ use crate::ui::adapt::{self, PanelSpec};
 use crate::ui::chart::slot_of;
 use crate::ui::hosts_view::HostRow;
 use crate::ui::tabs::{panel, wrap_to_cells};
-use crate::ui::widgets::{bitrate, bps, bytes, dur, pad};
+use crate::ui::widgets::{bitrate, dur, pad, rate_text, rate_tick};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -123,12 +123,14 @@ fn aged<'a>(
 ) -> impl Iterator<Item = (u64, f64)> + 'a {
     let stamped = stamps.len() == values.len();
     let n = values.len();
-    values.iter().enumerate().map(move |(i, v)| {
+    // A missing read (NaN) keeps its slot for the ages of its neighbours and
+    // is dropped here: no plot draws it, as a zero or as anything else.
+    values.iter().enumerate().filter_map(move |(i, v)| {
         let age = match clock.newest_ms {
             Some(newest) if stamped => newest.saturating_sub(stamps[i]),
             _ => ((n - 1 - i) as u64).saturating_mul(clock.cadence_ms),
         };
-        (age, *v)
+        v.is_finite().then_some((age, *v))
     })
 }
 
@@ -217,45 +219,9 @@ fn age_of(slot: usize, cells: usize) -> u64 {
 
 /// The ruler on the cell grid: the ticks are placed over the columns the cells
 /// occupy, so a tick sits under the sample it names instead of over the gutter.
-fn axis_line(cells: usize, record: u64) -> String {
-    format!("{:LABEL_W$}{}", "", five_ticks(cells, record))
-}
-
-/// Five ticks across the window, one per quarter plus wherever the record
-/// starts. Placed into a cell grid from the oldest tick forward, so a tick that
-/// would run into the previous one is dropped and `now` always keeps its edge.
-fn five_ticks(width: usize, _record_secs: u64) -> String {
-    // The ruler is the window, always: a plot holding ten seconds of samples
-    // still shows where those ten seconds sit inside the last four minutes.
-    let window = WINDOW_SECS.max(1);
-    let step = window / 4;
-    let ages = [0u64, step, step * 2, step * 3, window];
-    let mut grid = vec![' '; width];
-    // Newest first: `now` owns the right edge, and an older tick that would
-    // touch a placed one is the one that goes.
-    for age in ages {
-        let text = if age == 0 {
-            "now".to_string()
-        } else {
-            format!("-{age}s")
-        };
-        let len = text.chars().count();
-        let pos = (window - age) as f32 / window as f32;
-        let target = ((width.saturating_sub(len)) as f32 * pos).round() as usize;
-        if target + len > width {
-            continue;
-        }
-        // One blank column between labels, or "-240s-180s" reads as one number.
-        let from = target.saturating_sub(1);
-        let to = (target + len + 1).min(width);
-        if grid[from..to].iter().any(|c| *c != ' ') {
-            continue;
-        }
-        for (i, ch) in text.chars().enumerate() {
-            grid[target + i] = ch;
-        }
-    }
-    grid.into_iter().collect::<String>()
+fn axis_line(cells: usize) -> String {
+    let ticks = super::chart::time_axis_window(cells as u16, WINDOW_SECS, WINDOW_SECS);
+    format!("{:LABEL_W$}{ticks}", "")
 }
 
 fn inner_rows(area: Rect) -> usize {
@@ -284,7 +250,7 @@ fn stats_field(cells: &[Option<f32>], domain: (f32, f32)) -> Option<String> {
 /// The legend of the map, in the widest form that fits: the three channel words
 /// are the point of this panel, so they are the last thing dropped, and a word
 /// is never cut in half by the panel edge.
-fn map_legend(t: &Theme, width: usize, cells: usize, dim: Style) -> Line<'static> {
+fn map_legend(t: &Theme, width: usize, cells: usize, dim: Style, ascii: bool) -> Line<'static> {
     let head = format!(" last {WINDOW_SECS}s · {} · ", cell_label(cells));
     let build = |range_words: &'static str,
                  names: [&'static str; 3],
@@ -295,7 +261,7 @@ fn map_legend(t: &Theme, width: usize, cells: usize, dim: Style) -> Line<'static
         let colours = [t.step_color(2), t.step_color(1), t.step_color(0)];
         let mut spans = vec![
             Span::styled(head.clone(), dim),
-            Span::styled("▁▂▃▄▅▆▇█", dim),
+            Span::styled(super::chart::ascii_row("▁▂▃▄▅▆▇█", ascii), dim),
         ];
         if !range_words.is_empty() {
             spans.push(Span::styled(range_words, dim));
@@ -348,7 +314,6 @@ pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     let rsrq = worst_cells(&app.history_rsrq, &app.history_rsrq_at, clock, cells);
     let sinr = worst_cells(&app.history_sinr, &app.history_sinr_at, clock, cells);
     let filled = rsrp.iter().filter(|v| v.is_some()).count();
-    let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
 
     let mut lines: Vec<Line> = Vec::new();
     let dim = Style::default().fg(t.dim);
@@ -358,7 +323,7 @@ pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             dim,
         ))
     } else {
-        map_legend(t, width, cells, dim)
+        map_legend(t, width, cells, dim, app.graph.is_ascii())
     };
     // A narrow panel drops a metric before it drops the ruler: a metric with no
     // row is honest, an axis with no row is not. RSRQ goes first and SINR
@@ -388,7 +353,7 @@ pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
                 Some(v) => {
                     let (level, state) = channel(*v, domain);
                     spans.push(Span::styled(
-                        BARS[level].to_string(),
+                        super::chart::ascii_glyph_if(BARS[level], app.graph.is_ascii()).to_string(),
                         Style::default().fg(t.step_color(state)),
                     ));
                 }
@@ -406,6 +371,13 @@ pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
         }
         Line::from(spans)
     };
+    app.bars.rows(
+        area,
+        1 + GUTTER_W,
+        2 + usize::from(rows >= metrics + 3),
+        cells,
+        metrics,
+    );
     lines.push(legend);
     if rows >= metrics + 3 {
         lines.push(Line::from(""));
@@ -437,7 +409,7 @@ pub(crate) fn signal_map(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
     }
     if rows >= metrics + 2 {
         lines.push(Line::from(Span::styled(
-            axis_line(cells, record),
+            axis_line(cells),
             Style::default().fg(t.dim),
         )));
     }
@@ -673,11 +645,13 @@ pub(crate) fn metric_row(
     let trend: Vec<f64> = ring.iter().map(|v| v * scale).collect();
     MetricRow {
         label,
-        now: trend.last().copied(),
+        // A missing newest read is no reading: NOW says n/a rather than
+        // repeating an older sample or printing NaN.
+        now: trend.last().copied().filter(|v| v.is_finite()),
         unit,
         class,
         stats: ring_stats(&trend),
-        samples: trend.len(),
+        samples: trend.iter().filter(|v| v.is_finite()).count(),
         capacity: crate::app::HISTORY,
         src: "r",
         note: None,
@@ -719,8 +693,10 @@ pub(crate) fn metric_rows(app: &App) -> Vec<MetricRow> {
     // repeating an older ring entry.
     let tr = app.snap.as_ref().map(|s| &s.traffic);
     for (row, now) in rows[..2].iter_mut().zip([
-        tr.map(|t| t.dl_rate_bytes as f64 * mbps),
-        tr.map(|t| t.ul_rate_bytes as f64 * mbps),
+        tr.filter(|t| !t.dl_rate_missing)
+            .map(|t| t.dl_rate_bytes as f64 * mbps),
+        tr.filter(|t| !t.ul_rate_missing)
+            .map(|t| t.ul_rate_bytes as f64 * mbps),
     ]) {
         row.now = now;
     }
@@ -798,8 +774,11 @@ fn trend_bars(values: &[f64], cells: usize) -> String {
         return String::new();
     }
     let n = values.len().min(cells);
-    let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // A missing read (NaN) is a gap: it takes no part in the scale and a cell
+    // holding only gaps stays blank instead of drawing the floor bar.
+    let finite = || values.iter().copied().filter(|v| v.is_finite());
+    let lo = finite().fold(f64::INFINITY, f64::min);
+    let hi = finite().fold(f64::NEG_INFINITY, f64::max);
     let span = (hi - lo).max(f64::MIN_POSITIVE);
     // A short ring draws one bar per sample, right-aligned: the time axis is
     // never stretched over samples that do not exist.
@@ -810,7 +789,12 @@ fn trend_bars(values: &[f64], cells: usize) -> String {
         let v = values[a..b]
             .iter()
             .copied()
+            .filter(|v| v.is_finite())
             .fold(f64::NEG_INFINITY, f64::max);
+        if !v.is_finite() {
+            out.push(' ');
+            continue;
+        }
         let level = (((v - lo) / span) * 7.0).round().clamp(0.0, 7.0) as usize;
         out.push(BARS[level]);
     }
@@ -827,6 +811,13 @@ fn metrics_panel(f: &mut Frame, area: Rect, app: &App, rows: &[MetricRow]) {
     let src = w >= fixed + 12 + 9 + 4;
     let reads_w = 9;
     let trend_w = w.saturating_sub(fixed + reads_w + if src { 4 } else { 0 });
+    app.bars.rows(
+        area,
+        2 + fixed,
+        2,
+        trend_w,
+        rows.len().min(area.height.saturating_sub(3) as usize),
+    );
     let dim = Style::default().fg(t.dim);
     let head = format!(
         "  {}{} {}{}{}{}{}{} {}{}{}",
@@ -873,7 +864,7 @@ fn metrics_panel(f: &mut Frame, area: Rect, app: &App, rows: &[MetricRow]) {
                 }
                 spans.push(Span::raw(" "));
                 spans.push(Span::styled(
-                    trend_bars(&r.trend, trend_w),
+                    super::chart::ascii_row(&trend_bars(&r.trend, trend_w), app.graph.is_ascii()),
                     Style::default().fg(t.accent),
                 ));
                 spans.push(Span::styled(
@@ -982,8 +973,20 @@ pub(crate) fn head_line(app: &App, width: usize, all: &[HostRow]) -> Line<'stati
     }
     pieces.push(link);
     pieces.push(vec![
-        Span::styled(format!("  ↓{}", bps(s.traffic.dl_rate_bytes as f64)), val),
-        Span::styled(format!(" ↑{}", bps(s.traffic.ul_rate_bytes as f64)), val),
+        Span::styled(
+            format!(
+                "  ↓{}",
+                rate_text(s.traffic.dl_rate_bytes, s.traffic.dl_rate_missing)
+            ),
+            val,
+        ),
+        Span::styled(
+            format!(
+                " ↑{}",
+                rate_text(s.traffic.ul_rate_bytes, s.traffic.ul_rate_missing)
+            ),
+            val,
+        ),
     ]);
     let tally = crate::ui::hosts_view::Tally::of(s, all);
     pieces.push(vec![
@@ -1080,8 +1083,8 @@ fn counter_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         format!(
             "{} · ↓{} ↑{}",
             dur(s.traffic.session_secs),
-            bytes(s.traffic.session_dl_bytes),
-            bytes(s.traffic.session_ul_bytes)
+            crate::ui::widgets::counter_text(s.traffic.session_dl_bytes, s.traffic.session_missing),
+            crate::ui::widgets::counter_text(s.traffic.session_ul_bytes, s.traffic.session_missing)
         ),
         "router, this dial".into(),
     )];
@@ -1112,7 +1115,7 @@ fn counter_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         dur(app.watching_secs()),
         "this routwatch run".into(),
     ));
-    let speed = match (&app.speed, app.history.last()) {
+    let speed = match (&app.speed, crate::history::latest_saved(&app.history)) {
         (Some(r), _) => (
             format!("↓{} ↑{}", bitrate(r.download_bps), bitrate(r.upload_bps)),
             "this run · a test, not the live rate".to_string(),
@@ -1506,13 +1509,25 @@ fn peak_cells(
 }
 
 /// `rows` lines of solid columns over the cell grid, top line first. A cell
-/// with no sample stays blank; the lowest value keeps the floor glyph.
-fn grid_columns(cells: &[Option<f64>], lo: f64, hi: f64, rows: usize) -> Vec<String> {
+/// with no sample stays blank. On a quantity scale (`quantity`, a rate from
+/// zero) a measured zero draws the zero mark; on a level scale the lowest
+/// value of the window keeps the floor bar.
+fn grid_columns(
+    cells: &[Option<f64>],
+    (lo, hi): (f64, f64),
+    rows: usize,
+    quantity: bool,
+) -> Vec<String> {
     let top = (hi - lo).max(f64::MIN_POSITIVE);
+    let draw = if quantity {
+        crate::ui::usage_view::column
+    } else {
+        crate::ui::usage_view::level_column
+    };
     let cols: Vec<Vec<char>> = cells
         .iter()
         .map(|c| match c {
-            Some(v) => crate::ui::usage_view::column(v - lo, top, rows),
+            Some(v) => draw(v - lo, top, rows),
             None => vec![' '; rows],
         })
         .collect();
@@ -1523,13 +1538,21 @@ fn grid_columns(cells: &[Option<f64>], lo: f64, hi: f64, rows: usize) -> Vec<Str
 
 /// Splits `bands` plot rows between two series, the first taking the larger
 /// share and the second keeping at least one row while there are two.
-fn split_rows(bands: usize) -> (usize, usize) {
-    let first = if bands >= 2 {
-        (bands * 2).div_ceil(3).min(bands - 1)
-    } else {
-        bands
-    };
-    (first, bands - first)
+fn split_rows(bands: usize) -> (usize, usize, bool) {
+    super::chart::split_even(bands)
+}
+
+/// The dim rule between two stacked plots of one panel: it spans the plot
+/// columns only, so the gutter labels and the statistics field stay clear.
+fn separator(cells: usize, ascii: bool, dim: Style) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(
+            "{:LABEL_W$}{}",
+            "",
+            if ascii { "-" } else { "─" }.repeat(cells)
+        ),
+        dim,
+    ))
 }
 
 /// One time plot of the dashboard: a gutter, the cells of the map's grid and,
@@ -1539,22 +1562,35 @@ fn split_rows(bands: usize) -> (usize, usize) {
 fn grid_plot(
     lines: &mut Vec<Line<'static>>,
     gutter: [String; 2],
+    mid: &[(usize, String)],
     stats: &[String],
     rows: &[String],
     colour: Color,
-    mode: Mode,
+    (mode, ascii): (Mode, bool),
     dim: Style,
 ) {
+    // A value scale puts its guides on the rows it labels, so every guide
+    // names a value; a plot without one keeps the geometric guides.
+    let chart = |width| {
+        let c = super::chart::UnifiedChart::new(width, rows.len());
+        if mid.is_empty() {
+            c
+        } else {
+            c.with_rows(mid.iter().map(|m| m.0))
+        }
+    };
     for (r, row) in rows.iter().enumerate() {
         let label = match r {
             0 => gutter[0].clone(),
             _ if r + 1 == rows.len() => gutter[1].clone(),
-            _ => String::new(),
+            _ => mid
+                .iter()
+                .find(|m| m.0 == r)
+                .map(|m| m.1.clone())
+                .unwrap_or_default(),
         };
-        let mut spans = vec![
-            Span::styled(pad(&label, LABEL_W), dim),
-            Span::styled(row.clone(), Style::default().fg(colour)),
-        ];
+        let mut spans = vec![Span::styled(pad(&label, LABEL_W), dim)];
+        spans.extend(chart(row.chars().count()).band(row, r, colour, dim, ascii));
         if mode.stats {
             let field = stats.get(r).map(String::as_str).unwrap_or("");
             spans.push(Span::styled(
@@ -1567,7 +1603,9 @@ fn grid_plot(
 }
 
 /// THROUGHPUT on the dashboard: download and upload over the signal map's
-/// window and grid, each series to its own peak.
+/// window and grid, each series to its own round ceiling in bits per second,
+/// with NOW, AVG and PEAK beside the plot when the map shows its statistics
+/// and NOW in the title when it does not.
 pub(crate) fn dash_throughput(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let dim = Style::default().fg(t.dim);
@@ -1580,6 +1618,10 @@ pub(crate) fn dash_throughput(f: &mut Frame, area: Rect, app: &App) {
     let clock = clock(app);
     let dl = peak_cells(&app.history_dl, &app.history_at, clock, cells);
     let ul = peak_cells(&app.history_ul, &app.history_at, clock, cells);
+    let figs = [
+        crate::ui::usage_view::rate_figures(app, &app.history_dl, WINDOW_SECS),
+        crate::ui::usage_view::rate_figures(app, &app.history_ul, WINDOW_SECS),
+    ];
     let filled = dl.iter().filter(|v| v.is_some()).count();
     let mut lines: Vec<Line> = Vec::new();
     if filled == 0 || rows < 3 {
@@ -1588,39 +1630,68 @@ pub(crate) fn dash_throughput(f: &mut Frame, area: Rect, app: &App) {
             dim,
         )));
     } else {
-        let (dl_rows, ul_rows) = split_rows(rows - 1);
-        for (series, n, arrow, colour) in [
-            (&dl, dl_rows, "↓ down", t.ok),
-            (&ul, ul_rows, "↑ up", t.accent),
-        ] {
+        let (dl_rows, ul_rows, sep) = split_rows(rows - 1);
+        for (i, (series, n, arrow, colour)) in
+            [(&dl, dl_rows, "↓", t.ok), (&ul, ul_rows, "↑", t.accent)]
+                .into_iter()
+                .enumerate()
+        {
             if n == 0 {
                 continue;
             }
+            if sep && !lines.is_empty() {
+                lines.push(separator(cells, app.graph.is_ascii(), dim));
+            }
             let peak = series.iter().flatten().copied().fold(0.0, f64::max);
-            let now = series.iter().rev().find_map(|v| *v).unwrap_or(0.0);
-            // Zero-based: a rate is a quantity, so its bar starts at nothing.
-            let plot = grid_columns(series, 0.0, peak, n);
+            // Zero-based: a rate is a quantity, so its bar starts at nothing,
+            // and the top is a round value in the unit the gutter prints.
+            let top_bits = super::chart::nice_ceiling(peak * 8.0);
+            let plot = grid_columns(series, (0.0, top_bits / 8.0), n, true);
+            let mid: Vec<(usize, String)> = if top_bits > 0.0 {
+                super::chart::value_ticks(top_bits, n)
+                    .into_iter()
+                    .map(|(r, v)| (r, format!("  {}", rate_tick(v))))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            app.bars.band(area, 1 + LABEL_W, 1 + lines.len(), cells, n);
+            let fig = &figs[i];
             grid_plot(
                 &mut lines,
-                [format!(" {arrow}"), " 0".into()],
-                &[format!("peak {}", bps(peak)), format!("now  {}", bps(now))],
+                [format!(" {arrow} {}", rate_tick(top_bits)), "  0".into()],
+                &mid,
+                &if n >= 3 {
+                    vec![
+                        format!("{arrow} now  {}", fig.now),
+                        format!("  avg  {}", fig.avg),
+                        format!("  peak {}", fig.peak),
+                    ]
+                } else {
+                    // Two rows: AVG and PEAK share the second.
+                    vec![
+                        format!("{arrow} now  {}", fig.now),
+                        format!("  avg {} pk {}", fig.avg, fig.peak),
+                    ]
+                },
                 &plot,
                 colour,
-                mode,
+                (mode, app.graph.is_ascii()),
                 dim,
             );
         }
-        let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
-        lines.push(Line::from(Span::styled(axis_line(cells, record), dim)));
+        lines.push(Line::from(Span::styled(axis_line(cells), dim)));
     }
     lines.truncate(rows);
-    f.render_widget(
-        Paragraph::new(lines).block(panel(
-            format!("THROUGHPUT · {WINDOW_SECS}s · each band to its own peak"),
-            t,
-        )),
-        area,
-    );
+    let title = if mode.stats {
+        format!("THROUGHPUT · {WINDOW_SECS}s · bit/s · each band to its own scale")
+    } else {
+        format!(
+            "THROUGHPUT · {WINDOW_SECS}s · bit/s · ↓ {} ↑ {}",
+            figs[0].now, figs[1].now
+        )
+    };
+    f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
 }
 
 /// SINR and RSRP as solid columns over the signal map's window and grid, each
@@ -1649,7 +1720,7 @@ fn radio_history(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             dim,
         )));
     } else {
-        let (sinr_rows, rsrp_rows) = split_rows(rows - 1);
+        let (sinr_rows, rsrp_rows, sep) = split_rows(rows - 1);
         for (series, n, name, unit, colour) in [
             (
                 &sinr,
@@ -1669,6 +1740,9 @@ fn radio_history(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             if n == 0 {
                 continue;
             }
+            if sep && !lines.is_empty() {
+                lines.push(separator(cells, app.graph.is_ascii(), dim));
+            }
             let lo = series
                 .iter()
                 .flatten()
@@ -1679,22 +1753,23 @@ fn radio_history(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
                 .flatten()
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
-            let plot = grid_columns(series, lo, hi, n);
+            let plot = grid_columns(series, (lo, hi), n, false);
+            app.bars.band(area, 1 + LABEL_W, 1 + lines.len(), cells, n);
             grid_plot(
                 &mut lines,
                 [format!(" {name}"), format!(" {lo:.0}")],
+                &[],
                 &[
                     format!("{lo:.0}..{hi:.0} {unit}"),
                     "worst read per cell".into(),
                 ],
                 &plot,
                 colour,
-                mode,
+                (mode, app.graph.is_ascii()),
                 dim,
             );
         }
-        let record = (filled as u64 * WINDOW_SECS.div_ceil(cells as u64)).min(WINDOW_SECS);
-        lines.push(Line::from(Span::styled(axis_line(cells, record), dim)));
+        lines.push(Line::from(Span::styled(axis_line(cells), dim)));
     }
     lines.truncate(rows);
     f.render_widget(

@@ -2821,6 +2821,7 @@ impl UiOpts {
         }
         app.report_identity = cfg.app.report_identity;
         app.net.opt_in = cfg.app.kitty_latency;
+        app.bars.opt_in = cfg.app.kitty_bars;
         app.config_path = self.config_path.clone();
         report_graph(&mut app, notice);
         Ok(app)
@@ -2907,6 +2908,7 @@ fn build_app(cli: &Cli, cfg: &config::Config) -> Result<App, ApiError> {
     // One clamp, read by both the confirmation modal and the run itself.
     app.set_speed_cfg(cfg.app.speedtest.clone());
     app.net.opt_in = cfg.app.kitty_latency;
+    app.bars.opt_in = cfg.app.kitty_bars;
     app.config_path = cli.config.clone();
     report_graph(&mut app, notice);
     Ok(app)
@@ -3779,7 +3781,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     app.mark_drawn();
     let mut painted = std::time::Instant::now();
 
-    let mut layers = ui::kitty::Layers::new(app.net.opt_in);
+    let mut layers = ui::kitty::Layers::new(app.net.opt_in || app.bars.opt_in);
     if let Ok(table) = std::fs::read_to_string("/proc/net/route") {
         if let Some((iface, ip)) = routwatch::network::probe::default_route(&table) {
             let _ = app.net.target(&ip.to_string());
@@ -3958,7 +3960,10 @@ fn draw_session(
 ) -> Result<(), ApiError> {
     layers.prepare(app);
     terminal
-        .draw(|f| ui::draw(f, app))
+        .draw(|f| {
+            ui::draw(f, app);
+            layers.capture(app, f.buffer_mut());
+        })
         .map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
     if !layers.finish(app) {
         terminal
@@ -4034,7 +4039,7 @@ fn run_replay(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal =
         Terminal::new(backend).map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
-    let mut layers = ui::kitty::Layers::new(app.net.opt_in);
+    let mut layers = ui::kitty::Layers::new(app.net.opt_in || app.bars.opt_in);
     let tick = Duration::from_millis((1000 / speed.max(1)).max(20));
     let mut paused = false;
     let mut quit = false;
@@ -4470,14 +4475,8 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     if app.reset_confirm {
         match k.code {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                let sample = app.snap.as_ref().map(|s| {
-                    (
-                        routwatch::usage::source_total(&s.traffic, s.quota.as_ref()),
-                        s.quota.is_some(),
-                    )
-                });
-                match sample {
-                    Some((total, has_quota)) => {
+                match app.reset_sample() {
+                    Ok((total, has_quota)) => {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs())
@@ -4499,9 +4498,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                         }
                         app.reset_confirm = false;
                     }
-                    None => {
+                    Err(why) => {
                         app.reset_confirm = false;
-                        app.note("no sample yet: nothing to reset against");
+                        app.note(why);
                     }
                 }
             }
@@ -5269,17 +5268,29 @@ fn print_human(s: &Snapshot) {
         sig.tm.as_deref().unwrap_or("-")
     );
     println!(
-        "speed    down {}/s · up {}/s",
-        human_bytes(s.traffic.dl_rate_bytes),
-        human_bytes(s.traffic.ul_rate_bytes)
+        "speed    down {} · up {}",
+        speed_text(s.traffic.dl_rate_bytes, s.traffic.dl_rate_missing),
+        speed_text(s.traffic.ul_rate_bytes, s.traffic.ul_rate_missing)
     );
     println!(
         "usage    session {} down / {} up · total {} down",
-        human_bytes(s.traffic.session_dl_bytes),
-        human_bytes(s.traffic.session_ul_bytes),
-        human_bytes(s.traffic.total_dl_bytes)
+        if s.traffic.session_missing {
+            "n/a".into()
+        } else {
+            human_bytes(s.traffic.session_dl_bytes)
+        },
+        if s.traffic.session_missing {
+            "n/a".into()
+        } else {
+            human_bytes(s.traffic.session_ul_bytes)
+        },
+        if s.traffic.totals_missing {
+            "n/a".into()
+        } else {
+            human_bytes(s.traffic.total_dl_bytes)
+        }
     );
-    println!("clients  {}", s.clients.len());
+    println!("clients  {}", s.wifi_count_text());
     for c in &s.clients {
         println!(
             "         {:<28} {:<15} {} {}",
@@ -5306,6 +5317,16 @@ fn print_human(s: &Snapshot) {
 fn opt<T: std::fmt::Display>(v: Option<T>, unit: &str) -> String {
     v.map(|x| format!("{x} {unit}"))
         .unwrap_or_else(|| "-".into())
+}
+
+/// A rate in bytes per second for the plain status print, `n/a` when the read
+/// carried none.
+fn speed_text(bytes: u64, missing: bool) -> String {
+    if missing {
+        "n/a".into()
+    } else {
+        format!("{}/s", human_bytes(bytes))
+    }
 }
 
 fn human_bytes(v: u64) -> String {

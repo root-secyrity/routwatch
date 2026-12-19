@@ -446,6 +446,31 @@ fn clock(unix: u64) -> String {
     format!("{hh:02}:{mm:02}:{ss:02}")
 }
 
+/// First and last listing as text: a clock time when both fall on the same
+/// local day, a date and a time when they do not, so a run across midnight
+/// never prints a last listing that reads earlier than the first.
+fn stamps(first: u64, last: u64) -> (String, String) {
+    let (fy, fm, fd, ..) = crate::signal_history::local_parts(first);
+    let (ly, lm, ld, ..) = crate::signal_history::local_parts(last);
+    if (fy, fm, fd) == (ly, lm, ld) {
+        (clock(first), clock(last))
+    } else {
+        let dated = |u: u64, (y, m, d): (i64, u32, u32)| format!("{y}-{m:02}-{d:02} {}", clock(u));
+        (dated(first, (fy, fm, fd)), dated(last, (ly, lm, ld)))
+    }
+}
+
+/// How often the worker reads the client lists, from the scheduler itself.
+fn clients_cadence(app: &App) -> String {
+    let d = crate::worker::tier_cadence(crate::worker::Tier::Clients, app.refresh_ms);
+    let ms = d.as_millis();
+    if ms.is_multiple_of(1000) {
+        format!("{} s", ms / 1000)
+    } else {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    }
+}
+
 /// The table columns a width can hold. The name takes what the fixed columns
 /// leave, between 10 and 26 cells; the optional columns leave in the order
 /// seen, source, connected, MAC. Without a source column the connected one
@@ -578,7 +603,8 @@ pub fn clients(f: &mut Frame, area: Rect, app: &App) {
         presence: if presence.is_empty() {
             0
         } else {
-            presence.len() as u16 + 3
+            // Header, legend, a blank row between devices, and the border.
+            presence.len() as u16 * 2 + 3
         },
         known: known.len(),
     };
@@ -622,6 +648,8 @@ pub(crate) struct Tally {
     wifi_hidden: bool,
     lan_hidden: bool,
     lan_read: bool,
+    wifi_missing: bool,
+    lan_missing: bool,
 }
 
 impl Tally {
@@ -636,6 +664,8 @@ impl Tally {
             wifi_hidden: s.unsupported.iter().any(|id| id == "clients"),
             lan_hidden: s.unsupported.iter().any(|id| id == "wired"),
             lan_read: s.wired_hosts.is_some(),
+            wifi_missing: s.client_source("clients") == crate::model::ClientSource::Missing,
+            lan_missing: s.client_source("wired") == crate::model::ClientSource::Missing,
         };
         for r in all {
             match r.band() {
@@ -656,10 +686,11 @@ impl Tally {
 
     /// `Wi-Fi 3`, or why there is no count.
     pub(crate) fn wifi_word(&self) -> String {
-        if self.wifi_hidden {
-            "Wi-Fi not exposed".to_string()
-        } else {
-            format!("Wi-Fi {}", self.wifi)
+        match (self.wifi_hidden, self.wifi_missing) {
+            (true, _) => "Wi-Fi not exposed".to_string(),
+            (false, true) if self.wifi == 0 => "Wi-Fi not read".to_string(),
+            (false, true) => format!("Wi-Fi {} held", self.wifi),
+            (false, false) => format!("Wi-Fi {}", self.wifi),
         }
     }
 
@@ -667,6 +698,7 @@ impl Tally {
     pub(crate) fn lan_word(&self) -> String {
         match (self.lan_hidden, self.lan_read) {
             (true, _) => "LAN not exposed".to_string(),
+            (false, true) if self.lan_missing => format!("LAN {} held", self.lan),
             (false, true) => format!("LAN {}", self.lan),
             (false, false) => "LAN not read".to_string(),
         }
@@ -676,6 +708,9 @@ impl Tally {
     pub(crate) fn wifi_bands(&self) -> String {
         if self.wifi_hidden {
             return "Wi-Fi not exposed by this firmware".to_string();
+        }
+        if self.wifi_missing && self.wifi == 0 {
+            return "Wi-Fi not read".to_string();
         }
         let mut parts = vec![
             format!("5 GHz {}", self.ghz5),
@@ -687,7 +722,8 @@ impl Tally {
         if self.unknown > 0 {
             parts.push(format!("band not sent {}", self.unknown));
         }
-        format!("Wi-Fi {} ({})", self.wifi, parts.join(" · "))
+        let held = if self.wifi_missing { " held" } else { "" };
+        format!("Wi-Fi {}{held} ({})", self.wifi, parts.join(" · "))
     }
 }
 
@@ -740,7 +776,10 @@ fn devices_panel(
     }
     // The list the keys act on carries the thick border.
     let block = boxed(
-        "DEVICES · Wi-Fi and cable in one list · read every 30 s".into(),
+        format!(
+            "DEVICES · Wi-Fi and cable in one list · read every {}",
+            clients_cadence(app)
+        ),
         t,
     )
     .border_type(BorderType::Thick);
@@ -784,7 +823,11 @@ fn row_text(app: &App, row: &HostRow, c: &Columns, selected: bool) -> String {
     if c.seen {
         let seen = crate::app::mac_key(row.mac())
             .and_then(|k| app.client_seen.get(&k))
-            .map_or_else(|| "-".into(), |v| format!("{}/{} reads", v.listed, v.reads));
+            // Listed over answered: a read that could not tell is in neither.
+            .map_or_else(
+                || "-".into(),
+                |v| format!("{}/{} reads", v.listed, v.listed + v.absent),
+            );
         s += &cell(&seen, COL_SEEN);
     }
     s
@@ -874,7 +917,11 @@ fn inspect_lines(app: &App, row: HostRow, t: &Theme) -> Vec<Line<'static>> {
         }
     }
     let age = match app.age_for(crate::worker::Tier::Clients) {
-        Some(age) => format!("{} ago · every 30 s", crate::client_detail::age_word(age)),
+        Some(age) => format!(
+            "{} ago · every {}",
+            crate::client_detail::age_word(age),
+            clients_cadence(app)
+        ),
         None if app.replaying() => "not recorded".into(),
         None => "not read yet".into(),
     };
@@ -884,13 +931,14 @@ fn inspect_lines(app: &App, row: HostRow, t: &Theme) -> Vec<Line<'static>> {
             lines.push(kv(
                 "seen",
                 format!(
-                    "{}/{} client reads · first {} · last {}",
+                    "{}/{} answered client reads",
                     seen.listed,
-                    seen.reads,
-                    clock(seen.first_at),
-                    clock(seen.last_at)
+                    seen.listed + seen.absent
                 ),
             ));
+            let (first, last) = stamps(seen.first_at, seen.last_at);
+            lines.push(kv("first", first));
+            lines.push(kv("last", last));
             if seen.changes > 0 {
                 lines.push(kv(
                     "changes",
@@ -954,11 +1002,76 @@ fn activity_panel(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(boxed(title, t)), area);
 }
 
-/// One presence row: the label and the device's read marks, newest last.
+/// One presence row: the device, keyed by its MAC, and what each client
+/// read since it was first listed said about it.
 struct Presence {
     label: String,
+    key: String,
     marks: u128,
+    unknown: u128,
     reads: u32,
+    listed: u32,
+    absent: u32,
+    last_at: u64,
+    missed: u8,
+    gone: bool,
+}
+
+impl Presence {
+    fn of(label: String, key: &str, seen: &crate::app::ClientSeen) -> Self {
+        Presence {
+            label,
+            key: key.to_string(),
+            marks: seen.marks,
+            unknown: seen.unknown,
+            reads: seen.reads,
+            listed: seen.listed,
+            absent: seen.absent,
+            last_at: seen.last_at,
+            missed: seen.missed,
+            gone: seen.gone,
+        }
+    }
+
+    /// What read `bit` (0 = newest) said: listed, not listed, or unknown.
+    fn at(&self, bit: usize) -> Mark {
+        if self.unknown >> bit & 1 == 1 {
+            Mark::Unknown
+        } else if self.marks >> bit & 1 == 1 {
+            Mark::Listed
+        } else {
+            Mark::Absent
+        }
+    }
+
+    /// Listed reads over the reads that answered; unknown reads are not in
+    /// the denominator, and none before the device was first listed are.
+    fn percent(&self) -> Option<u32> {
+        let valid = self.listed + self.absent;
+        (valid > 0).then(|| (u64::from(self.listed) * 100 / u64::from(valid)) as u32)
+    }
+
+    fn state(&self) -> &'static str {
+        if self.gone {
+            "gone"
+        } else if self.unknown & 1 == 1 {
+            "unknown"
+        } else if self.missed > 0 {
+            "not listed"
+        } else {
+            "listed"
+        }
+    }
+}
+
+/// What one client read said about one device. Ordered by how much a cell
+/// that folds several reads must keep it visible: an absence outranks an
+/// unknown read, which outranks a listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Mark {
+    Listed,
+    Unknown,
+    Absent,
 }
 
 fn presence_rows(app: &App, rows: &[HostRow]) -> Vec<Presence> {
@@ -967,12 +1080,8 @@ fn presence_rows(app: &App, rows: &[HostRow]) -> Vec<Presence> {
     for row in rows {
         if let Some(key) = crate::app::mac_key(row.mac()) {
             if let Some(seen) = app.client_seen.get(&key) {
+                out.push(Presence::of(row.label(), &key, seen));
                 taken.insert(key);
-                out.push(Presence {
-                    label: row.label(),
-                    marks: seen.marks,
-                    reads: seen.reads,
-                });
             }
         }
     }
@@ -985,43 +1094,178 @@ fn presence_rows(app: &App, rows: &[HostRow]) -> Vec<Presence> {
             .filter(|(k, s)| s.gone && !taken.contains(*k))
             .collect();
         gone.sort_by_key(|(_, s)| std::cmp::Reverse(s.last_at));
-        for (_, seen) in gone {
-            out.push(Presence {
-                label: seen.name.clone().unwrap_or_else(|| "(unnamed)".into()),
-                marks: seen.marks,
-                reads: seen.reads,
-            });
+        for (key, seen) in gone {
+            let label = seen.name.clone().unwrap_or_else(|| "(unnamed)".into());
+            out.push(Presence::of(label, key, seen));
+        }
+    }
+    // Two devices may share a name; the MAC tail tells their rows apart.
+    let mut names: std::collections::HashMap<String, usize> = Default::default();
+    for p in &out {
+        *names.entry(p.label.clone()).or_default() += 1;
+    }
+    for p in &mut out {
+        if names[&p.label] > 1 {
+            let tail: String = p
+                .key
+                .chars()
+                .rev()
+                .take(5)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            p.label = format!("{} {tail}", p.label);
         }
     }
     out
 }
 
+/// The legend under the strip, in the words `Presence::state` uses. The long
+/// form explains each mark; a narrow panel gets the short one, which still
+/// names all three marks rather than losing the last of them to a cut.
+fn presence_legend(ascii: bool, w: usize) -> String {
+    let (l, a) = if ascii { ('#', 'x') } else { ('■', '×') };
+    let long =
+        format!("{l} listed · {a} answered without it · ? unknown, read failed · blank none");
+    if width_of(&long) <= w {
+        return long;
+    }
+    format!("{l} listed · {a} not listed · ? unknown")
+}
+
+/// The presence title names both scopes: `pres` is a share of every answered
+/// read this run, while the strip covers only the newest `strip` reads.
+fn presence_scope(reads: u32, strip: usize, per: usize, w: usize) -> String {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let window = if per > 1 {
+        format!("1 cell = worst of {per} reads")
+    } else {
+        "1 cell = 1 read".to_string()
+    };
+    let full = format!(
+        "PRESENCE · pres over {reads} read{} this run · strip last {strip} read{} · {window}",
+        plural(reads as usize),
+        plural(strip)
+    );
+    if width_of(&full) <= w {
+        return full;
+    }
+    let short = format!("PRESENCE · pres: this run · strip: last {strip}");
+    for t in [format!("{short} · {window}"), short] {
+        if width_of(&t) <= w {
+            return t;
+        }
+    }
+    truncate(&format!("PRESENCE · strip last {strip}"), w)
+}
+
+/// Width of the figures beside the timeline: SEEN, MISS, PRES, LAST, STATE.
+const PRESENCE_FIGS_W: usize = 5 + 5 + 6 + 2 + 10 + 10;
+
+/// The timeline of one device over `slots` cells, newest at the right. Each
+/// cell is a glyph and a gap, so reads stay apart. With more reads than
+/// cells, one cell folds `per` reads and shows the worst of them, so a single
+/// absence or unknown read inside a run of listings is never voted away.
+fn presence_marks(
+    p: &Presence,
+    slots: usize,
+    per: usize,
+    ascii: bool,
+    t: &Theme,
+) -> Vec<Span<'static>> {
+    let history = (p.reads as usize).min(128);
+    let used = history.div_ceil(per).min(slots);
+    let mut spans = vec![Span::raw("  ".repeat(slots - used))];
+    for slot in (0..used).rev() {
+        let lo = slot * per;
+        let hi = ((slot + 1) * per).min(history);
+        let mark = (lo..hi).map(|b| p.at(b)).max().unwrap_or(Mark::Listed);
+        let (glyph, colour) = match (mark, ascii) {
+            (Mark::Listed, false) => ('■', t.ok),
+            (Mark::Listed, true) => ('#', t.ok),
+            (Mark::Absent, false) => ('×', t.warn),
+            (Mark::Absent, true) => ('x', t.warn),
+            (Mark::Unknown, _) => ('?', t.dim),
+        };
+        spans.push(Span::styled(
+            format!("{glyph} "),
+            Style::default().fg(colour),
+        ));
+    }
+    spans
+}
+
 fn presence_panel(f: &mut Frame, area: Rect, app: &App, rows: &[Presence]) {
     let t = &app.theme;
+    let ascii = app.graph.is_ascii();
     let w = area.width.saturating_sub(4) as usize;
+    let inner_h = area.height.saturating_sub(2) as usize;
     let name_w = 17.min(w / 3);
-    let cells = w.saturating_sub(name_w).min(128);
+    // The figures leave before the timeline drops under eight cells.
+    let figs = w >= name_w + PRESENCE_FIGS_W + 16;
+    let pct_w = if figs { 0 } else { 6 };
+    let room = w.saturating_sub(name_w + pct_w + if figs { PRESENCE_FIGS_W } else { 0 });
+    let slots = (room / 2).max(1);
+    let longest = rows
+        .iter()
+        .map(|p| (p.reads as usize).min(128))
+        .max()
+        .unwrap_or(0);
+    let per = longest.div_ceil(slots).max(1);
+    // Header and legend take two rows; a blank row between devices when the
+    // panel has room for it.
+    let spaced = inner_h > rows.len() * 2;
     let mut lines = Vec::new();
-    for p in rows {
-        let shown = (p.reads as usize).min(cells);
-        let mut marks = " ".repeat(cells - shown);
-        for bit in (0..shown).rev() {
-            marks.push(if p.marks >> bit & 1 == 1 { '▆' } else { '·' });
-        }
-        lines.push(Line::from(vec![
-            Span::raw(cell(&p.label, name_w)),
-            Span::styled(marks, Style::default().fg(t.ok)),
-        ]));
+    let mut head = cell("client", name_w) + &pad("presence history", slots * 2);
+    if figs {
+        head += &format!(
+            "{:>5}{:>5}{:>6}  {:<10}{:<10}",
+            "seen", "miss", "pres", "last", "state"
+        );
+    } else {
+        head += &format!("{:>6}", "pres");
     }
     lines.push(Line::from(Span::styled(
-        truncate("▆ listed · · not listed · newest at the right", w),
+        truncate(&head, w),
         Style::default().fg(t.dim),
     )));
-    let title = format!(
-        "PRESENCE · one cell per client read · {} read{}",
-        app.client_reads,
-        if app.client_reads == 1 { "" } else { "s" }
-    );
+    for (i, p) in rows.iter().enumerate() {
+        if spaced && i > 0 {
+            lines.push(Line::from(""));
+        }
+        let mut spans = vec![Span::raw(cell(&p.label, name_w))];
+        spans.extend(presence_marks(p, slots, per, ascii, t));
+        let pct = p
+            .percent()
+            .map_or_else(|| "n/a".to_string(), |v| format!("{v}%"));
+        if figs {
+            let state_colour = match p.state() {
+                "listed" => t.ok,
+                "unknown" => t.dim,
+                _ => t.warn,
+            };
+            spans.push(Span::raw(format!(
+                "{:>5}{:>5}{:>6}  {:<10}",
+                p.listed,
+                p.absent,
+                pct,
+                clock(p.last_at)
+            )));
+            spans.push(Span::styled(
+                format!("{:<10}", p.state()),
+                Style::default().fg(state_colour),
+            ));
+        } else {
+            spans.push(Span::raw(format!("{pct:>6}")));
+        }
+        lines.push(fit_line(Line::from(spans), w));
+    }
+    lines.push(Line::from(Span::styled(
+        truncate(&presence_legend(ascii, w), w),
+        Style::default().fg(t.dim),
+    )));
+    let title = presence_scope(app.client_reads, longest.min(slots * per), per, w);
     f.render_widget(Paragraph::new(lines).block(boxed(title, t)), area);
 }
 
@@ -1525,6 +1769,121 @@ mod tests {
         }
     }
 
+    /// One Wi-Fi device and one cable host, with each list dated by its read
+    /// and the frame published later than both.
+    fn timed(wifi_at: u64, wired_at: u64, published: u64, names: (&str, &str)) -> Snapshot {
+        Snapshot {
+            generated_at: published,
+            wifi_read_at: wifi_at,
+            wired_read_at: wired_at,
+            clients: vec![wifi(1, names.0)],
+            wired_hosts: Some(vec![WiredHost {
+                name: Some(names.1.into()),
+                mac: Some("02:00:00:00:20:01".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    fn seen(app: &App, mac: &str) -> crate::app::ClientSeen {
+        app.client_seen
+            .iter()
+            .find(|(k, _)| k.as_str() == mac)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{mac} not seen: {:?}", app.client_seen.keys()))
+    }
+
+    /// Wi-Fi read, cable read and publication at three different times: each
+    /// device keeps its own list's time through rename, a held read, a
+    /// departure and a return.
+    #[test]
+    fn each_device_is_dated_by_its_own_list() {
+        let (wifi_mac, wired_mac) = ("02:00:00:00:10:01", "02:00:00:00:20:01");
+        let mut app = app_with(timed(1_000, 1_002, 1_004, ("phone", "desk")));
+        assert_eq!(seen(&app, wifi_mac).first_at, 1_000);
+        assert_eq!(seen(&app, wired_mac).first_at, 1_002);
+        assert_eq!(seen(&app, wired_mac).last_at, 1_002);
+
+        // A renamed device keeps its identity and moves to the new read time.
+        app.on_snapshot(timed(1_030, 1_032, 1_034, ("phone-renamed", "desk")), 0);
+        app.note_clients_read();
+        let phone = seen(&app, wifi_mac);
+        assert_eq!((phone.first_at, phone.last_at), (1_000, 1_030));
+        assert_eq!(phone.name.as_deref(), Some("phone-renamed"));
+
+        // A held Wi-Fi read keeps its old stamp: the device is unknown for that
+        // read and its last sighting does not move.
+        let mut held = timed(1_030, 1_062, 1_064, ("phone-renamed", "desk"));
+        held.unread = vec!["clients".into()];
+        app.on_snapshot(held, 0);
+        app.note_clients_read();
+        let phone = seen(&app, wifi_mac);
+        assert_eq!(phone.last_at, 1_030);
+        assert_eq!(phone.unknown & 1, 1, "the held read is unknown");
+        assert_eq!(seen(&app, wired_mac).last_at, 1_062);
+
+        // Two reads without the phone: the departure carries the Wi-Fi read
+        // time, and the return carries the read that listed it again.
+        for (w, c, p) in [(1_090, 1_092, 1_094), (1_120, 1_122, 1_124)] {
+            let mut gone = timed(w, c, p, ("phone-renamed", "desk"));
+            gone.clients.clear();
+            app.on_snapshot(gone, 0);
+            app.note_clients_read();
+        }
+        let left = app
+            .client_events
+            .iter()
+            .find(|e| e.kind == "left")
+            .expect("left");
+        assert_eq!(left.at, 1_120);
+        app.on_snapshot(timed(1_150, 1_152, 1_154, ("phone-renamed", "desk")), 0);
+        app.note_clients_read();
+        assert_eq!(app.client_events[0].kind, "back");
+        assert_eq!(app.client_events[0].at, 1_150);
+    }
+
+    /// Reads on either side of local midnight keep their own day: the cable
+    /// list read after midnight is not dated by the Wi-Fi read before it, nor
+    /// the Wi-Fi list by the publication after it.
+    #[test]
+    fn reads_across_midnight_keep_their_own_time() {
+        let midnight = 1_796_598_000; // any instant; the ledger stores the second
+        let app = app_with(timed(
+            midnight - 1,
+            midnight + 1,
+            midnight + 3,
+            ("phone", "desk"),
+        ));
+        assert_eq!(seen(&app, "02:00:00:00:10:01").last_at, midnight - 1);
+        assert_eq!(seen(&app, "02:00:00:00:20:01").last_at, midnight + 1);
+    }
+
+    /// The session start event takes the read that answered, not the frame
+    /// time, when the other list failed on the first read.
+    #[test]
+    fn the_start_event_takes_the_list_that_answered() {
+        let mut s = timed(1_000, 0, 1_004, ("phone", "desk"));
+        s.unread = vec!["wired".into()];
+        s.wired_hosts = None;
+        let app = app_with(s);
+        let start = app
+            .client_events
+            .iter()
+            .find(|e| e.kind == "start")
+            .expect("start");
+        assert_eq!(start.at, 1_000);
+    }
+
+    /// A frame without source stamps (a fixture, a replay of an older build)
+    /// still dates its devices, from its own time.
+    #[test]
+    fn a_frame_without_source_stamps_falls_back_to_its_own_time() {
+        let app = app_with(timed(0, 0, 2_000, ("phone", "desk")));
+        assert_eq!(seen(&app, "02:00:00:00:10:01").first_at, 2_000);
+        assert_eq!(seen(&app, "02:00:00:00:20:01").first_at, 2_000);
+    }
+
     /// One read without a device is not a departure; the second is, and a
     /// read the firmware refused counts for nobody.
     #[test]
@@ -1561,7 +1920,221 @@ mod tests {
         assert_eq!(app.client_events[0].kind, "back");
         let frame = render_to_string(&app, 120, 36);
         assert!(frame.contains("left"), "{frame}");
-        assert!(frame.contains("▆·▆") || frame.contains("▆··▆"), "{frame}");
+        // Listed, absent, refused (unknown), absent, listed: newest right.
+        assert!(frame.contains("■ × ? × ■"), "{frame}");
+    }
+
+    /// A read that failed keeps the old list on screen; presence must count
+    /// it as unknown, never as a listing, and the percentage leaves it out.
+    #[test]
+    fn a_failed_client_read_is_unknown_not_listed() {
+        let mut app = app_with(fixture());
+        let mut failed = fixture();
+        failed.unread = vec!["clients".into(), "wired".into()];
+        app.on_snapshot(failed, 0);
+        app.note_clients_read();
+        let mut snap = fixture();
+        snap.clients
+            .retain(|c| c.name.as_deref() != Some("phone-1"));
+        app.on_snapshot(snap, 0);
+        app.note_clients_read();
+        let phone = app
+            .client_seen
+            .values()
+            .find(|s| s.name.as_deref() == Some("phone-1"))
+            .expect("phone-1 seen");
+        assert_eq!(
+            (phone.reads, phone.listed, phone.absent, phone.unknown_reads),
+            (3, 1, 1, 1)
+        );
+        assert_eq!(phone.unknown, 0b10, "the middle read is the unknown one");
+        let p = Presence::of("phone-1".into(), "k", phone);
+        assert_eq!(p.percent(), Some(50), "unknown reads leave the denominator");
+        assert_eq!(p.state(), "not listed");
+        let fresh = crate::app::ClientSeen::default();
+        assert_eq!(Presence::of("x".into(), "k", &fresh).percent(), None);
+    }
+
+    /// At 112 columns the presence title names both scopes and the legend
+    /// names every mark whole: neither ends in a cut.
+    #[test]
+    fn presence_scope_and_legend_fit_at_112_columns() {
+        let app = app_with(fixture());
+        let frame = render_to_string(&app, 112, 40);
+        // The panel is too narrow for the long title, so the short one
+        // names both scopes.
+        assert!(
+            frame.contains("PRESENCE · pres: this run · strip: last"),
+            "{frame}"
+        );
+        let legend = frame
+            .lines()
+            .find(|l| l.contains("listed ·"))
+            .unwrap_or_else(|| panic!("legend row: {frame}"));
+        assert!(legend.contains("? unknown"), "{legend}");
+        assert!(!legend.contains('…'), "{legend}");
+        for w in [20, 40, 60, 120] {
+            let t = presence_scope(7, 7, 1, w);
+            assert!(width_of(&t) <= w, "{w}: {t}");
+            let l = presence_legend(false, w.max(40));
+            assert!(l.contains("? unknown"), "{w}: {l}");
+        }
+        assert!(presence_legend(true, 200).starts_with("# listed · x "));
+    }
+
+    /// Four orders of failed and answered reads for one client: a failed
+    /// read is unknown, never listed or absent, never resets the miss count
+    /// and never ends the client by itself.
+    #[test]
+    fn unknown_reads_keep_their_meaning_in_any_order() {
+        let phone_gone = || {
+            let mut s = fixture();
+            s.clients.retain(|c| c.name.as_deref() != Some("phone-1"));
+            s
+        };
+        let failed = || {
+            let mut s = fixture();
+            s.unread = vec!["clients".into(), "wired".into()];
+            s
+        };
+        let run = |reads: Vec<Snapshot>| {
+            let mut app = app_with(fixture());
+            for r in reads {
+                app.on_snapshot(r, 0);
+                app.note_clients_read();
+            }
+            let phone = app
+                .client_seen
+                .values()
+                .find(|s| s.name.as_deref() == Some("phone-1"))
+                .cloned()
+                .expect("phone-1 seen");
+            let p = Presence::of("phone-1".into(), "k", &phone);
+            (p.percent(), p.state(), phone.unknown_reads)
+        };
+        // listed, unknown: the newest read is unknown, the share keeps 100%.
+        assert_eq!(run(vec![failed()]), (Some(100), "unknown", 1));
+        // listed, unknown, unknown: still no miss.
+        assert_eq!(run(vec![failed(), failed()]), (Some(100), "unknown", 2));
+        // listed, absent, unknown, absent: two answered misses end it.
+        assert_eq!(
+            run(vec![phone_gone(), failed(), phone_gone()]),
+            (Some(33), "gone", 1)
+        );
+        // listed, absent, unknown, listed: back, the unknown read left out.
+        assert_eq!(
+            run(vec![phone_gone(), failed(), fixture()]),
+            (Some(66), "listed", 1)
+        );
+    }
+
+    /// One failed source leaves the other counted: a failed Wi-Fi read makes
+    /// the Wi-Fi clients unknown while the LAN read still lists the wired
+    /// ones. A renamed client keeps its history (the MAC is the identity), an
+    /// absent one goes gone after two answered misses and a listed one comes
+    /// back, and an always-listed client reads 100%.
+    #[test]
+    fn presence_survives_partial_failure_rename_and_reconnect() {
+        let mut app = app_with(fixture());
+        let seen = |app: &App, name: &str| {
+            app.client_seen
+                .values()
+                .find(|s| s.name.as_deref() == Some(name))
+                .cloned()
+                .unwrap_or_else(|| panic!("{name} seen"))
+        };
+        let mut wifi_failed = fixture();
+        wifi_failed.unread = vec!["clients".into()];
+        app.on_snapshot(wifi_failed, 0);
+        app.note_clients_read();
+        let phone = seen(&app, "phone-1");
+        assert_eq!((phone.listed, phone.unknown_reads, phone.absent), (1, 1, 0));
+        let desk = seen(&app, "desk-pc");
+        assert_eq!((desk.listed, desk.unknown_reads), (2, 0), "LAN still read");
+
+        let mut renamed = fixture();
+        for c in &mut renamed.clients {
+            if c.name.as_deref() == Some("phone-1") {
+                c.name = Some("phone-renamed".into());
+            }
+        }
+        app.on_snapshot(renamed, 0);
+        app.note_clients_read();
+        let phone = seen(&app, "phone-renamed");
+        assert_eq!(
+            (phone.reads, phone.listed),
+            (3, 2),
+            "same MAC, same history"
+        );
+
+        let mut without = fixture();
+        without
+            .clients
+            .retain(|c| c.name.as_deref() != Some("phone-1"));
+        for _ in 0..2 {
+            app.on_snapshot(without.clone(), 0);
+            app.note_clients_read();
+        }
+        let phone = seen(&app, "phone-renamed");
+        assert!(phone.gone, "two answered misses");
+        let p = Presence::of("p".into(), "k", &phone);
+        assert_eq!(p.percent(), Some(50), "2 listed of 4 answered");
+        assert_eq!(p.state(), "gone");
+
+        app.on_snapshot(fixture(), 0);
+        app.note_clients_read();
+        let phone = seen(&app, "phone-1");
+        assert!(!phone.gone && phone.missed == 0, "back on the list");
+        let tv = seen(&app, "living-room-tv");
+        assert_eq!(tv.listed + tv.unknown_reads, tv.reads);
+        let tv = Presence::of("tv".into(), "k", &tv);
+        assert_eq!(tv.percent(), Some(100));
+        assert_eq!(tv.state(), "listed");
+    }
+
+    /// With more reads than cells, a cell shows the worst read it folds, so a
+    /// single absence among listings stays visible.
+    #[test]
+    fn folded_presence_cells_keep_a_single_absence() {
+        let t = Theme::get("terminal");
+        let seen = crate::app::ClientSeen {
+            marks: !(1u128 << 37),
+            reads: 100,
+            listed: 99,
+            absent: 1,
+            ..Default::default()
+        };
+        let p = Presence::of("tv".into(), "k", &seen);
+        let spans = presence_marks(&p, 10, 10, true, &t);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text.matches('x').count(), 1, "{text}");
+        assert_eq!(text.matches('#').count(), 9, "{text}");
+        assert_eq!(p.percent(), Some(99));
+    }
+
+    /// Two devices with one name keep separate rows told apart by MAC.
+    #[test]
+    fn presence_rows_tell_same_named_devices_apart() {
+        let mut snap = fixture();
+        let n = snap.clients.len();
+        assert!(n >= 2);
+        for c in snap.clients.iter_mut().take(2) {
+            c.name = Some("twin".into());
+        }
+        let app = app_with(snap);
+        let rows: Vec<HostRow> = all_host_rows(&app);
+        let presence = presence_rows(&app, &rows);
+        let twins: Vec<_> = presence
+            .iter()
+            .filter(|p| p.label.starts_with("twin "))
+            .collect();
+        assert_eq!(
+            twins.len(),
+            2,
+            "{:?}",
+            presence.iter().map(|p| &p.label).collect::<Vec<_>>()
+        );
+        assert_ne!(twins[0].label, twins[1].label);
     }
 
     /// The table counts a MAC once across both documents, as the Network tab
@@ -1775,18 +2348,20 @@ mod tests {
                     .cloned()
                     .collect();
                 let text = inner.trim();
-                if !text.starts_with("seen") {
-                    continue;
-                }
                 if text.ends_with('…') {
                     cut += 1;
-                } else {
-                    let last = text.rsplit(" · last ").next().unwrap_or_default();
-                    assert_eq!(last.len(), 8, "{w} cols: the clock is whole: {text}");
+                }
+                if let Some(clock) = text.strip_prefix("last") {
+                    // The clock has its own row, so no width cuts it.
+                    let clock = clock.trim();
+                    assert!(
+                        matches!(clock.len(), 8 | 19),
+                        "{w} cols: the clock is whole: {text}"
+                    );
                 }
             }
         }
-        assert!(cut > 0, "no width cut the seen row");
+        assert!(cut > 0, "no width cut an inspector row");
     }
 
     /// The panels stay inside the body at every size the sweep covers.

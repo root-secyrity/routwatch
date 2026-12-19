@@ -99,6 +99,12 @@ pub struct Quota {
     /// a fresh one. Never serialized, so `--json` and recordings keep their shape.
     #[serde(skip_serializing)]
     pub read_at: u64,
+    /// A month counter was absent or not a number. The figures then hold 0
+    /// only as a placeholder: the budget ledger takes the read as one that
+    /// did not count the month, so no baseline, reset or consumption comes
+    /// from it. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub month_missing: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -111,6 +117,28 @@ pub struct Traffic {
     pub total_ul_bytes: u64,
     pub session_secs: u64,
     pub total_secs: u64,
+    /// The download rate was absent or not a number in this read. The rate
+    /// field then holds 0 only as a placeholder: the read measured nothing,
+    /// so the history keeps a gap, not a zero. Written only when set, so a
+    /// recording without the key reads as a valid observation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dl_rate_missing: bool,
+    /// The upload rate, independently of the download rate.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ul_rate_missing: bool,
+    /// At least one lifetime total was absent or not a number. The usage
+    /// ledger skips such a read: a placeholder 0 would look like a counter
+    /// reset and a later real total like traffic nobody watched.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub totals_missing: bool,
+    /// A session counter was absent or not a number: the session figures
+    /// are display-only, and a missing one prints `n/a`, not 0.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub session_missing: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -456,6 +484,78 @@ pub struct Snapshot {
     /// replays without these rows.
     #[serde(default, skip_serializing)]
     pub known_hosts: Option<Vec<KnownHost>>,
+    /// Ids of the client lists (`clients`, `wired`) whose latest read failed
+    /// without a refusal. The previous list stays on screen, but presence must
+    /// read it as unknown: a stale list is not an observation. Never
+    /// serialised, so the `--json` contract is unchanged.
+    #[serde(default, skip_serializing)]
+    pub unread: Vec<String>,
+    /// Unix second the Wi-Fi list on this frame was read, and the same for the
+    /// cable list; 0 when no read of it answered. The worker reads the two lists
+    /// in separate stages and publishes the frame later still, so the client
+    /// ledger dates each device from its own list, never from `generated_at`.
+    /// Never serialised, like `unread`.
+    #[serde(default, skip_serializing)]
+    pub wifi_read_at: u64,
+    #[serde(default, skip_serializing)]
+    pub wired_read_at: u64,
+}
+
+/// How one client list (`clients` for Wi-Fi, `wired` for the cable ports)
+/// stands on a frame. A read that answered with no rows is `Read`: an empty
+/// list is a measured zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientSource {
+    /// The latest read answered.
+    Read,
+    /// The latest read failed without a refusal; any rows shown are the last
+    /// ones read, not an observation.
+    Missing,
+    /// The firmware refused the endpoint.
+    Unsupported,
+}
+
+impl Snapshot {
+    /// Where one client list stands: `id` is `clients` or `wired`. A cable
+    /// list that is absent without a refusal was not read.
+    pub fn client_source(&self, id: &str) -> ClientSource {
+        if self.unsupported.iter().any(|u| u == id) {
+            ClientSource::Unsupported
+        } else if self.unread.iter().any(|u| u == id)
+            || (id == "wired" && self.wired_hosts.is_none())
+        {
+            ClientSource::Missing
+        } else {
+            ClientSource::Read
+        }
+    }
+
+    /// Both lists together: `complete` when none is missing and one was read,
+    /// `partial` when one was read and the other is missing, `missing` when
+    /// none was read and one is missing, `unsupported` when both were refused.
+    pub fn clients_source(&self) -> &'static str {
+        let both = [self.client_source("clients"), self.client_source("wired")];
+        let read = both.contains(&ClientSource::Read);
+        let missing = both.contains(&ClientSource::Missing);
+        match (read, missing) {
+            (true, false) => "complete",
+            (true, true) => "partial",
+            (false, true) => "missing",
+            (false, false) => "unsupported",
+        }
+    }
+
+    /// The Wi-Fi client count as words for a person: `n/a` when the list was
+    /// not read on this frame and is empty, `N held` when it shows the last
+    /// list read, and the count otherwise (0 included: an empty read list).
+    pub fn wifi_count_text(&self) -> String {
+        match self.client_source("clients") {
+            ClientSource::Read => self.clients.len().to_string(),
+            ClientSource::Missing if self.clients.is_empty() => "n/a".to_string(),
+            ClientSource::Missing => format!("{} held", self.clients.len()),
+            ClientSource::Unsupported => "n/a".to_string(),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -136,18 +136,32 @@ fn slots(app: &App) -> Vec<Slot> {
             per_band[band_index(client.freq.as_deref())] += 1;
         }
     }
-    let clients = app.snap.as_ref().map(|s| s.clients.len()).unwrap_or(0);
-    let mut note = format!("5 ×{} · 2.4 ×{}", per_band[0], per_band[1]);
-    if per_band[2] > 0 {
+    let clients = app
+        .snap
+        .as_ref()
+        .map(|s| s.wifi_count_text())
+        .unwrap_or_else(|| "0".to_string());
+    // A list the latest read did not answer shows no band split: its rows
+    // are the last ones read, or none.
+    let measured = app
+        .snap
+        .as_ref()
+        .is_none_or(|s| s.client_source("clients") == crate::model::ClientSource::Read);
+    let mut note = if measured {
+        format!("5 ×{} · 2.4 ×{}", per_band[0], per_band[1])
+    } else {
+        "Wi-Fi list not read".to_string()
+    };
+    if measured && per_band[2] > 0 {
         note.push_str(&format!(" · ? ×{}", per_band[2]));
     }
     slots.push(Slot::Metric(Tile {
         title: "CLIENTS",
-        value: clients.to_string(),
+        value: clients,
         note,
         share: None,
         trend: None,
-        clients: Some(per_band),
+        clients: measured.then_some(per_band),
         color: theme.accent,
     }));
 
@@ -592,5 +606,32 @@ mod tests {
         let text = frame(&app);
         assert!(text.contains("UPTIME") && !text.contains("TEMP"));
         assert!(text.contains("CLIENTS"));
+    }
+
+    /// A Wi-Fi list the read did not answer is no count of 0 on the tile.
+    #[test]
+    fn the_clients_tile_does_not_show_a_failed_list_as_zero() {
+        let mut app = app();
+        let s = app.snap.as_mut().unwrap();
+        s.unread = vec!["clients".into()];
+        let tile = super::slots(&app)
+            .into_iter()
+            .find_map(|slot| match slot {
+                super::Slot::Metric(t) if t.title == "CLIENTS" => Some(t),
+                _ => None,
+            })
+            .expect("clients tile");
+        assert_eq!(tile.value, "n/a");
+        assert_eq!(tile.note, "Wi-Fi list not read");
+        assert!(tile.clients.is_none());
+        app.snap.as_mut().unwrap().unread.clear();
+        let read = super::slots(&app)
+            .into_iter()
+            .find_map(|slot| match slot {
+                super::Slot::Metric(t) if t.title == "CLIENTS" => Some(t),
+                _ => None,
+            })
+            .expect("clients tile");
+        assert_eq!(read.value, "0", "a read empty list is a measured zero");
     }
 }

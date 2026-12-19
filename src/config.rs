@@ -134,6 +134,8 @@ pub struct App {
     #[serde(default)]
     pub kitty_latency: bool,
     #[serde(default)]
+    pub kitty_bars: bool,
+    #[serde(default)]
     pub speedtest: Speedtest,
     /// Seconds to keep re-reading after a write before calling it a failure.
     #[serde(default = "default_verify_secs")]
@@ -156,6 +158,7 @@ impl Default for App {
             report_identity: false,
             presets: None,
             kitty_latency: false,
+            kitty_bars: false,
             speedtest: Speedtest::default(),
             verify_secs: default_verify_secs(),
         }

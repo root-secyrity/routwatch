@@ -198,7 +198,7 @@ impl RadioEvent {
                 pci(self.to_pci)
             ),
             RadioEventKind::MeasurementGap { silent_ms } => {
-                format!("gap {} s without a read", silent_ms / 1000)
+                format!("gap {} without a read", gap_duration(*silent_ms))
             }
             RadioEventKind::InvalidReadings { count } => {
                 format!("{count} value(s) outside the accept range")
@@ -388,6 +388,17 @@ impl RadioDiagnostics {
     }
 }
 
+/// A gap length as every view prints it: whole milliseconds below one
+/// second, otherwise seconds with one decimal, so the same gap reads the same
+/// on Align, Signal and the event list.
+pub fn gap_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +495,23 @@ mod tests {
             .filter(|v| theme.rsrp_step(*v) == QualityClass::Poor.step())
             .count();
         assert_eq!(poor_rsrp, rsrp.poor);
+    }
+
+    #[test]
+    fn gap_duration_has_one_form() {
+        for (ms, want) in [
+            (4_700, "4.7 s"),
+            (4_000, "4.0 s"),
+            (3_999, "4.0 s"),
+            (1_500, "1.5 s"),
+            (1_000, "1.0 s"),
+            (999, "999 ms"),
+            (500, "500 ms"),
+            (0, "0 ms"),
+            (25_000, "25.0 s"),
+        ] {
+            assert_eq!(gap_duration(ms), want, "{ms} ms");
+        }
     }
 
     #[test]

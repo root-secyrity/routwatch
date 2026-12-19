@@ -1,8 +1,10 @@
 //! XML -> typed structs. Two kinds of field live here. A value the firmware may
 //! simply not report (signal, status, identity, the WAN address) is Option, so a
-//! missing field stays absent and never reads as 0. A counter the UI always sums
-//! (traffic, quota) reads 0 when it is absent: absence and zero lead the same
-//! decision on screen, and a sum has no way to tell them apart once added.
+//! missing field stays absent and never reads as 0. A display-only counter
+//! (session bytes, month counters) reads 0 when it is absent. The traffic rates
+//! and lifetime totals keep 0 in their field and carry a missing flag beside
+//! it, because the rate history and the usage ledger must not count an
+//! unanswered field as a measured zero.
 
 use crate::error::ApiError;
 use crate::model::*;
@@ -247,16 +249,30 @@ pub fn parse_signal(n: &Node) -> Signal {
     }
 }
 
+/// A rate or a lifetime total that is absent, empty, negative, malformed or
+/// beyond u64 is flagged missing rather than read as zero: a zero here is a
+/// measurement (an idle link), a missing value is none. The session counters
+/// follow the same rule under `Traffic::session_missing`.
 pub fn parse_traffic(n: &Node) -> Traffic {
+    let dl_rate = u64_of(n, "CurrentDownloadRate");
+    let ul_rate = u64_of(n, "CurrentUploadRate");
+    let total_dl = u64_of(n, "TotalDownload");
+    let total_ul = u64_of(n, "TotalUpload");
+    let session_dl = u64_of(n, "CurrentDownload");
+    let session_ul = u64_of(n, "CurrentUpload");
     Traffic {
-        dl_rate_bytes: u64_of(n, "CurrentDownloadRate").unwrap_or(0),
-        ul_rate_bytes: u64_of(n, "CurrentUploadRate").unwrap_or(0),
-        session_dl_bytes: u64_of(n, "CurrentDownload").unwrap_or(0),
-        session_ul_bytes: u64_of(n, "CurrentUpload").unwrap_or(0),
-        total_dl_bytes: u64_of(n, "TotalDownload").unwrap_or(0),
-        total_ul_bytes: u64_of(n, "TotalUpload").unwrap_or(0),
+        dl_rate_bytes: dl_rate.unwrap_or(0),
+        ul_rate_bytes: ul_rate.unwrap_or(0),
+        session_dl_bytes: session_dl.unwrap_or(0),
+        session_ul_bytes: session_ul.unwrap_or(0),
+        total_dl_bytes: total_dl.unwrap_or(0),
+        total_ul_bytes: total_ul.unwrap_or(0),
         session_secs: u64_of(n, "CurrentConnectTime").unwrap_or(0),
         total_secs: u64_of(n, "TotalConnectTime").unwrap_or(0),
+        dl_rate_missing: dl_rate.is_none(),
+        ul_rate_missing: ul_rate.is_none(),
+        totals_missing: total_dl.is_none() || total_ul.is_none(),
+        session_missing: session_dl.is_none() || session_ul.is_none(),
     }
 }
 
@@ -266,8 +282,8 @@ pub fn parse_traffic(n: &Node) -> Traffic {
 /// else has been observed on a device, and a guessed spelling only buys a wrong
 /// number in the UI.
 pub fn parse_quota(month: &Node, start: Option<&Node>) -> Quota {
-    let dl = u64_of(month, "CurrentMonthDownload").unwrap_or(0);
-    let ul = u64_of(month, "CurrentMonthUpload").unwrap_or(0);
+    let dl = u64_of(month, "CurrentMonthDownload");
+    let ul = u64_of(month, "CurrentMonthUpload");
     let start_day = start
         .and_then(|n| u32_of(n, "StartDay"))
         // The ledger clamps a cycle day to 1..=28, so the parser clamps the same
@@ -282,8 +298,9 @@ pub fn parse_quota(month: &Node, start: Option<&Node>) -> Quota {
         .and_then(|raw| limit_bytes(&raw))
         .filter(|b| *b > 0);
     Quota {
-        month_dl_bytes: dl,
-        month_ul_bytes: ul,
+        month_dl_bytes: dl.unwrap_or(0),
+        month_ul_bytes: ul.unwrap_or(0),
+        month_missing: dl.is_none() || ul.is_none(),
         start_day,
         data_limit_bytes: data_limit,
         last_clear: month.value("MonthLastClearTime").map(str::to_string),
@@ -601,6 +618,23 @@ pub fn wan_addr(client: &mut HuaweiClient) -> Result<Option<String>, ApiError> {
 mod tests {
     use super::*;
     use crate::xml::parse;
+
+    /// A month or session counter the firmware left out is flagged, not
+    /// read as 0; a counter that says 0 is a measurement.
+    #[test]
+    fn a_missing_month_or_session_counter_is_flagged() {
+        let month = parse("<response><CurrentMonthDownload>0</CurrentMonthDownload><CurrentMonthUpload>0</CurrentMonthUpload></response>").unwrap();
+        assert!(!parse_quota(&month, None).month_missing, "a measured zero");
+        let month =
+            parse("<response><CurrentMonthUpload>7</CurrentMonthUpload></response>").unwrap();
+        let q = parse_quota(&month, None);
+        assert!(q.month_missing);
+        assert_eq!(q.month_dl_bytes, 0, "placeholder only");
+        let tr = parse("<response><CurrentDownload>5</CurrentDownload><TotalDownload>1</TotalDownload><TotalUpload>1</TotalUpload></response>").unwrap();
+        assert!(parse_traffic(&tr).session_missing);
+        let tr = parse("<response><CurrentDownload>0</CurrentDownload><CurrentUpload>0</CurrentUpload></response>").unwrap();
+        assert!(!parse_traffic(&tr).session_missing);
+    }
 
     /// The radio document of `mock_cpe::RADIOS`, with the second radio off.
     const RADIOS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><radios><radio><wifienable>1</wifienable><index>0</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.1.</ID></radio><radio><wifienable>0</wifienable><index>1</index><ID>InternetGatewayDevice.X_Config.Wifi.Radio.2.</ID></radio></radios></response>";
@@ -1032,6 +1066,85 @@ mod tests {
         let t = parse_traffic(&n);
         assert!(t.total_dl_bytes > 0);
         assert!(t.session_secs > 0);
+        assert!(!t.dl_rate_missing && !t.ul_rate_missing && !t.totals_missing);
+    }
+
+    fn traffic_of(fields: &str) -> Traffic {
+        parse_traffic(&parse(&format!("<response>{fields}</response>")).expect("xml"))
+    }
+
+    const TOTALS: &str = "<TotalDownload>10</TotalDownload><TotalUpload>20</TotalUpload>";
+
+    /// Each rate is judged on its own: a zero is an idle link, while an absent,
+    /// empty, negative, malformed or overflowing value is no measurement.
+    #[test]
+    fn traffic_validity_flags_each_rate_on_its_own() {
+        let both = traffic_of(&format!(
+            "<CurrentDownloadRate>1250</CurrentDownloadRate><CurrentUploadRate>0</CurrentUploadRate>{TOTALS}"
+        ));
+        assert_eq!((both.dl_rate_bytes, both.ul_rate_bytes), (1250, 0));
+        assert!(!both.dl_rate_missing && !both.ul_rate_missing);
+        assert!(!both.totals_missing);
+
+        let overflow = "99999999999999999999999";
+        for bad in ["", "-5", "abc", "1.5", overflow] {
+            let dl_bad = traffic_of(&format!(
+                "<CurrentDownloadRate>{bad}</CurrentDownloadRate><CurrentUploadRate>7</CurrentUploadRate>{TOTALS}"
+            ));
+            assert!(dl_bad.dl_rate_missing, "dl {bad:?}");
+            assert_eq!(dl_bad.dl_rate_bytes, 0);
+            assert!(!dl_bad.ul_rate_missing, "ul stays valid beside dl {bad:?}");
+            assert_eq!(dl_bad.ul_rate_bytes, 7);
+
+            let ul_bad = traffic_of(&format!(
+                "<CurrentDownloadRate>7</CurrentDownloadRate><CurrentUploadRate>{bad}</CurrentUploadRate>{TOTALS}"
+            ));
+            assert!(
+                ul_bad.ul_rate_missing && !ul_bad.dl_rate_missing,
+                "ul {bad:?}"
+            );
+        }
+
+        let absent = traffic_of("<CurrentUploadRate>3</CurrentUploadRate>");
+        assert!(absent.dl_rate_missing && !absent.ul_rate_missing);
+        let none = traffic_of("");
+        assert!(none.dl_rate_missing && none.ul_rate_missing && none.totals_missing);
+    }
+
+    /// One unreadable lifetime total is enough to keep the read out of the
+    /// usage ledger: the ledger compares both totals against the last pair.
+    #[test]
+    fn missing_totals_flag_either_lifetime_counter() {
+        assert!(!traffic_of(TOTALS).totals_missing);
+        assert!(
+            !traffic_of("<TotalDownload>0</TotalDownload><TotalUpload>0</TotalUpload>")
+                .totals_missing
+        );
+        assert!(traffic_of("<TotalDownload>10</TotalDownload>").totals_missing);
+        assert!(traffic_of("<TotalUpload>10</TotalUpload>").totals_missing);
+        assert!(
+            traffic_of("<TotalDownload>x</TotalDownload><TotalUpload>1</TotalUpload>")
+                .totals_missing
+        );
+    }
+
+    /// A recording written before the flags existed reads as valid, and a
+    /// valid read writes no flag key, so recordings keep their shape.
+    #[test]
+    fn traffic_validity_is_backward_compatible_in_json() {
+        let legacy = r#"{"dl_rate_bytes":5,"ul_rate_bytes":0,"session_dl_bytes":0,"session_ul_bytes":0,"total_dl_bytes":1,"total_ul_bytes":2,"session_secs":0,"total_secs":0}"#;
+        let t: Traffic = serde_json::from_str(legacy).expect("legacy traffic");
+        assert!(!t.dl_rate_missing && !t.ul_rate_missing && !t.totals_missing);
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(!out.contains("missing"), "{out}");
+
+        let flagged = Traffic {
+            dl_rate_missing: true,
+            ..Traffic::default()
+        };
+        let out = serde_json::to_string(&flagged).unwrap();
+        let back: Traffic = serde_json::from_str(&out).unwrap();
+        assert!(back.dl_rate_missing && !back.ul_rate_missing);
     }
 
     #[test]

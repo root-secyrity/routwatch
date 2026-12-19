@@ -22,20 +22,45 @@ pub fn bytes(v: u64) -> String {
 }
 
 pub fn bps(v: f64) -> String {
-    let bits = v * 8.0;
-    if bits >= 1e9 {
-        format!("{:.2} Gbps", bits / 1e9)
-    } else if bits >= 1e6 {
-        format!("{:.2} Mbps", bits / 1e6)
-    } else if bits >= 1e3 {
-        format!("{:.1} kbps", bits / 1e3)
+    bitrate(v * 8.0)
+}
+
+/// A router-reported rate in bytes per second as text, `n/a` when the read
+/// carried no rate: the placeholder 0 behind a missing flag is not a reading.
+pub fn rate_text(bytes: u64, missing: bool) -> String {
+    if missing {
+        "n/a".into()
     } else {
-        format!("{bits:.0} bps")
+        bps(bytes as f64)
+    }
+}
+
+/// A byte counter, or `n/a` under `Traffic::session_missing`.
+pub fn counter_text(v: u64, missing: bool) -> String {
+    if missing {
+        "n/a".into()
+    } else {
+        bytes(v)
+    }
+}
+
+#[cfg(test)]
+mod rate_text_tests {
+    use super::rate_text;
+
+    #[test]
+    fn a_missing_rate_is_not_a_zero() {
+        assert_eq!(rate_text(0, true), "n/a");
+        assert_eq!(rate_text(125, true), "n/a", "the placeholder is ignored");
+        assert_eq!(rate_text(0, false), "0 bps", "a measured zero stays zero");
+        assert_eq!(rate_text(125, false), "1.0 kbps");
     }
 }
 
 /// `bps` is for byte counters: it multiplies by eight. A measured rate is
-/// already in bits, so it needs this one instead.
+/// already in bits, so it needs this one instead. A positive rate too small
+/// for the last printed digit reads `<1 bps`, never `0 bps`: zero is a
+/// reading of its own.
 pub fn bitrate(bits: f64) -> String {
     if bits >= 1e9 {
         format!("{:.2} Gbps", bits / 1e9)
@@ -43,9 +68,50 @@ pub fn bitrate(bits: f64) -> String {
         format!("{:.2} Mbps", bits / 1e6)
     } else if bits >= 1e3 {
         format!("{:.1} kbps", bits / 1e3)
+    } else if bits > 0.0 && bits < 0.5 {
+        "<1 bps".into()
     } else {
         format!("{bits:.0} bps")
     }
+}
+
+/// A scale label for a rate in bits per second, short enough for a chart
+/// gutter: an SI prefix (`k`, `M`, `G`, none for plain bits), at most three
+/// significant digits and no trailing zeros, so `5M`, `1.25M`, `200k`, `40`.
+/// The panel title names the unit. A positive value under one bit reads `<1`.
+pub fn rate_tick(bits: f64) -> String {
+    if !bits.is_finite() || bits <= 0.0 {
+        return "0".into();
+    }
+    if bits < 1.0 {
+        return "<1".into();
+    }
+    let (scaled, prefix) = if bits >= 1e9 {
+        (bits / 1e9, "G")
+    } else if bits >= 1e6 {
+        (bits / 1e6, "M")
+    } else if bits >= 1e3 {
+        (bits / 1e3, "k")
+    } else {
+        (bits, "")
+    };
+    let digits = if scaled >= 100.0 {
+        0
+    } else if scaled >= 10.0 {
+        1
+    } else {
+        2
+    };
+    let mut text = format!("{scaled:.digits$}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    format!("{text}{prefix}")
 }
 
 pub fn dur(secs: u64) -> String {
@@ -80,12 +146,14 @@ pub fn kv<'a>(label: &'a str, value: String, value_style: Style, dim: Color) -> 
     ])
 }
 
-/// A horizontal fill bar, e.g. a local data budget.
-pub fn bar<'a>(fraction: f64, width: usize, color: Color, dim: Color) -> Line<'a> {
+/// A horizontal fill bar, e.g. a local data budget. `ascii` draws it with
+/// `#` and `.` for terminals without block glyphs.
+pub fn bar<'a>(fraction: f64, width: usize, color: Color, dim: Color, ascii: bool) -> Line<'a> {
     let filled = ((fraction.clamp(0.0, 1.0)) * width as f64).round() as usize;
+    let (full, empty) = if ascii { ('#', '.') } else { ('█', '░') };
     let mut s = String::new();
     for i in 0..width {
-        s.push(if i < filled { '█' } else { '░' });
+        s.push(if i < filled { full } else { empty });
     }
     Line::from(vec![
         Span::styled(s, Style::default().fg(color)),
@@ -294,6 +362,38 @@ mod tests {
         // The kilo prefix is lowercase, as SI writes it.
         assert_eq!(bps(25_000.0), "200.0 kbps");
         assert_eq!(bitrate(200_000.0), "200.0 kbps");
+    }
+
+    /// Every rate decade prints a non-zero label, and only a zero prints 0.
+    #[test]
+    fn a_positive_rate_never_prints_as_zero() {
+        for (bytes, text) in [
+            (0.0, "0 bps"),
+            (0.01, "<1 bps"),
+            (12.5, "100 bps"),
+            (125.0, "1.0 kbps"),
+            (12_500.0, "100.0 kbps"),
+            (125_000.0, "1.00 Mbps"),
+            (1_250_000.0, "10.00 Mbps"),
+            (12_500_000.0, "100.00 Mbps"),
+            (125_000_000.0, "1.00 Gbps"),
+        ] {
+            assert_eq!(bps(bytes), text, "{bytes} B/s");
+        }
+        for (bits, text) in [
+            (0.0, "0"),
+            (0.4, "<1"),
+            (100.0, "100"),
+            (1_000.0, "1k"),
+            (100_000.0, "100k"),
+            (1_250_000.0, "1.25M"),
+            (10_000_000.0, "10M"),
+            (100_000_000.0, "100M"),
+            (1e9, "1G"),
+            (f64::NAN, "0"),
+        ] {
+            assert_eq!(rate_tick(bits), text, "{bits} bit/s");
+        }
     }
 
     #[test]

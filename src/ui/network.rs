@@ -1,4 +1,5 @@
 //! Network pages share selection, timing and raw statistics across renderers.
+use super::chart::UnifiedChart;
 use crate::{
     app::App,
     network::{
@@ -176,7 +177,7 @@ fn header(f: &mut Frame, r: Rect, app: &App) {
 pub(super) fn axis(n: &NetworkView, at: u64, width: u16) -> u16 {
     let (a, b) = n.bounds();
     let span = b.saturating_sub(a).max(1);
-    ((at.saturating_sub(a).min(span) * u64::from(width.saturating_sub(1)) + span / 2) / span) as u16
+    UnifiedChart::project(at.saturating_sub(a), span, width.into()) as u16
 }
 pub(super) fn series(n: &NetworkView) -> Vec<Vec<(u64, f64)>> {
     let Some(k) = n.key() else { return vec![] };
@@ -261,11 +262,12 @@ fn latency(f: &mut Frame, r: Rect, app: &App) {
         ),
         t.fg,
     );
-    if h < 10 {
-        row(f, r, 3, selected(n), t.accent);
-        return;
-    }
-    let mut plot = middle(r, 4, 5);
+    let compact = h < 12;
+    let mut plot = if compact {
+        middle(r, 3, 5)
+    } else {
+        middle(r, 4, 6)
+    };
     plot.x += 10;
     plot.width -= 12;
     let max = s.max_ms.unwrap_or(1.).max(1.);
@@ -277,15 +279,18 @@ fn latency(f: &mut Frame, r: Rect, app: &App) {
     } else {
         "Unicode Solid"
     };
-    row(
-        f,
-        r,
-        3,
-        format!(" RTT (ms)   {mode}   ! timeout / no reply   x other gap"),
-        t.dim,
-    );
-    row(f, r, 4, format!("{max:>8.2}"), t.value);
-    row(f, r, h - 6, "       0", t.value);
+    if !compact {
+        row(
+            f,
+            r,
+            3,
+            format!(" RTT (ms)   {mode}   ! timeout / no reply   x other gap"),
+            t.dim,
+        );
+    }
+    let gutter = Rect { width: 10, ..r };
+    row(f, gutter, plot.y - r.y, format!("{max:>8.2}"), t.value);
+    row(f, gutter, plot.bottom() - r.y - 1, "       0", t.value);
     if pixel {
         n.plot.set(Some(plot))
     } else if !n.visible().is_empty() {
@@ -315,7 +320,7 @@ fn latency(f: &mut Frame, r: Rect, app: &App) {
     row(
         f,
         r,
-        h - 5,
+        plot.bottom() - r.y + 1,
         format!(
             " Local    {:<w$}{}",
             crate::signal_history::local_clock_ms(lo),
@@ -339,6 +344,18 @@ fn latency(f: &mut Frame, r: Rect, app: &App) {
                 .set_symbol(mark)
                 .set_fg(t.danger);
         }
+    }
+    if compact {
+        row(f, r, h - 3, selected(n), t.accent);
+        row(
+            f,
+            r,
+            h - 2,
+            " RTT ms   ! no reply   x gap   w window",
+            t.dim,
+        );
+        row(f, r, h - 1, " Left/Right page   ? Help", t.accent);
+        return;
     }
     row(f, r, h - 4, selected(n), t.accent);
     row(
@@ -385,12 +402,15 @@ fn solid(
     }
     let w = r.width as usize;
     let h = r.height as usize;
+    if !segments.is_empty() {
+        UnifiedChart::new(w, h).background(f.buffer_mut(), r, ascii);
+    }
     let mut mask = vec![0u8; w * h];
     for seg in segments {
         let mut last = None;
         for &(time, v) in seg {
             let x = axis(n, time, r.width) as usize;
-            let y = (((hi - v) / (hi - lo)).clamp(0., 1.) * (h - 1) as f64).round() as usize;
+            let y = UnifiedChart::ordinate(v, [lo, hi], h);
             // A point left of the previous one starts a fresh run instead of
             // drawing backwards: only the wall-clock rate series can regress.
             let (mut a, mut z) = last.filter(|&(a, _)| a <= x).unwrap_or((x, y));
@@ -542,21 +562,20 @@ fn overview(f: &mut Frame, r: Rect, a: &App) {
         );
     }
     let mut cards = middle(body, 1, 2);
-    cards.height = cards.height.min(7);
+    let idle = n.visible().is_empty();
+    cards.height = cards
+        .height
+        .min(if idle && a.history.is_empty() && n.key().is_none() {
+            5
+        } else {
+            7
+        });
     let [l, h] =
         ratatui::layout::Layout::horizontal([ratatui::layout::Constraint::Percentage(50); 2])
             .areas(cards);
-    let l = panel(
-        f,
-        Rect {
-            height: l.height.min(if a.history.is_empty() { 4 } else { 7 }),
-            ..l
-        },
-        a,
-        "SPEED · LAST RECORDED TEST",
-    );
+    let l = panel(f, l, a, "SPEED · LAST RECORDED TEST");
     let h = panel(f, h, a, "HOST CONNECTIVITY");
-    if let Some(e) = a.history.first() {
+    if let Some(e) = crate::history::latest_saved(&a.history) {
         let lines = last_test(e, n.now() / 1000);
         for (i, text) in lines.into_iter().enumerate() {
             let style = match i {
@@ -573,24 +592,31 @@ fn overview(f: &mut Frame, r: Rect, a: &App) {
     let s = n.stats();
     row(f, h, 0, route(n), t.fg);
     row(f, h, 1, reach(n), t.fg);
-    row(
-        f,
-        h,
-        2,
-        format!(
-            "RTT {}  jitter {} ms",
-            value(s.current_ms),
-            value(s.jitter_ms)
-        ),
-        t.value,
-    );
-    row(
-        f,
-        h,
-        3,
-        format!("Loss {} %   {}s window", value(s.loss_pct), n.seconds()),
-        t.dim,
-    );
+    if idle {
+        row(f, h, 2, format!("RTT · {}", absent(n)), t.dim);
+        if n.replay.is_none() {
+            row(f, h, 3, "Latency · u target   o protocol", t.accent);
+        }
+    } else {
+        row(
+            f,
+            h,
+            2,
+            format!(
+                "RTT {}  jitter {} ms",
+                value(s.current_ms),
+                value(s.jitter_ms)
+            ),
+            t.value,
+        );
+        row(
+            f,
+            h,
+            3,
+            format!("Loss {} %   {}s window", value(s.loss_pct), n.seconds()),
+            t.dim,
+        );
+    }
     if let Some(k) = n.key() {
         row(f, h, 4, format!("{:?} {}", k.kind, k.target.host), t.dim)
     }
@@ -642,14 +668,52 @@ fn overview(f: &mut Frame, r: Rect, a: &App) {
             format!(" RTT trend ms   {lo:.2} .. {hi:.2}   Latency page for samples"),
             t.dim,
         );
-        let plot = Rect::new(
-            body.x + 1,
-            body.y + line + 1,
-            body.width - 2,
-            spare.min(12) - 1,
-        );
+        let plot = Rect::new(body.x + 1, body.y + line + 1, body.width - 2, spare - 1);
         solid(f, plot, n, &data, [lo, hi], t.value, a.graph.is_ascii());
         line += plot.height + 1;
+    } else if spare >= 5 && body.width >= 64 && !a.history_dl.is_empty() {
+        row(
+            f,
+            body,
+            line,
+            " Router traffic · independent of host probes",
+            t.dim,
+        );
+        super::dash::dash_throughput(
+            f,
+            Rect::new(body.x, body.y + line + 1, body.width, spare - 1),
+            a,
+        );
+        line += spare;
+    } else if spare >= 4 {
+        let info = panel(
+            f,
+            Rect::new(body.x, body.y + line, body.width, 4),
+            a,
+            "HOST MEASUREMENTS",
+        );
+        row(
+            f,
+            info,
+            0,
+            format!(
+                "{} attempts   {} replies   {} no reply   {} errors",
+                s.attempts, s.replies, s.no_reply, s.errors
+            ),
+            t.value,
+        );
+        row(
+            f,
+            info,
+            1,
+            if n.replay.is_some() {
+                "Replay · recorded samples only"
+            } else {
+                "Latency · u target   o protocol   Enter start"
+            },
+            t.dim,
+        );
+        line += 4;
     }
     row(
         f,
@@ -1271,8 +1335,12 @@ fn correlation(f: &mut Frame, r: Rect, a: &App) {
         5
     } else if h >= 34 {
         4
-    } else {
+    } else if h >= 16 {
         3
+    } else if h >= 13 {
+        2
+    } else {
+        1
     };
     let body = h.saturating_sub(7);
     let colors = [t.value, t.accent, t.ok, t.warn, t.fg, t.title, t.danger];
@@ -1352,9 +1420,21 @@ fn correlation(f: &mut Frame, r: Rect, a: &App) {
                 min -= 1.;
                 max += 1.;
             }
-            row(f, r, y + 1, format!("{max:>8.2}"), t.dim);
+            row(
+                f,
+                Rect { width: 10, ..r },
+                y + 1,
+                format!("{max:>8.2}"),
+                t.dim,
+            );
             if height > 2 {
-                row(f, r, y + height - 1, format!("{min:>8.2}"), t.dim);
+                row(
+                    f,
+                    Rect { width: 10, ..r },
+                    y + height - 1,
+                    format!("{min:>8.2}"),
+                    t.dim,
+                );
             }
         }
         solid(f, plot, n, &data, [min, max], colors[m], a.graph.is_ascii());
@@ -1447,6 +1527,57 @@ fn correlation(f: &mut Frame, r: Rect, a: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timeout_has_its_own_row_at_the_window_edge() {
+        use crate::network::{MeasurePhase, MeasureSource, NetworkSample, ProbeRunId};
+        let mut app = App::new(
+            crate::theme::by_name("dark"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        app.net.target("test.local").unwrap();
+        let target = app.net.key().unwrap().target.clone();
+        for (seq, time, outcome, rtt) in [
+            (1, 1000, ProbeOutcome::Timeout, None),
+            (
+                2,
+                1000 + app.net.seconds() * 1000,
+                ProbeOutcome::Success,
+                Some(3.),
+            ),
+        ] {
+            app.net.ingest(NetworkSample::new(
+                ProbeRunId(1),
+                seq,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                time,
+                0,
+                outcome,
+                rtt,
+            ));
+        }
+        for h in [10, 11, 12, 24] {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+            let frame = t.draw(|f| latency(f, f.area(), &app)).unwrap();
+            let y = if h < 12 { h - 4 } else { h - 5 };
+            assert_eq!(frame.buffer[(10, y - 1)].symbol(), "!");
+            let axis: String = (0..80).map(|x| frame.buffer[(x, y)].symbol()).collect();
+            assert!(
+                axis.starts_with(&format!(
+                    " Local    {}",
+                    crate::signal_history::local_clock_ms(1000)
+                )),
+                "{axis}"
+            );
+            assert!(axis.contains(&crate::signal_history::local_clock_ms(app.net.bounds().1)));
+        }
+    }
     #[test]
     fn net_chart_draws_a_regressing_series_without_wrapping() {
         let n = NetworkView::default();

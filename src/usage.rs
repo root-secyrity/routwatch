@@ -195,8 +195,20 @@ pub fn counted_at(quota: Option<&Quota>, now: u64) -> u64 {
         .map_or(now, |at| at.min(now))
 }
 
+/// Bytes counted against the budget. A read without the counter the ledger
+/// counts holds the last sound total (`Quota::month_missing`,
+/// `Traffic::totals_missing`).
 pub fn used(tr: &Traffic, quota: Option<&Quota>, u: &Usage) -> u64 {
-    source_total(tr, quota).saturating_sub(u.base_bytes)
+    let unread = match quota {
+        Some(q) => q.month_missing,
+        None => tr.totals_missing,
+    };
+    let total = if unread {
+        u.last_total
+    } else {
+        source_total(tr, quota)
+    };
+    total.saturating_sub(u.base_bytes)
 }
 
 /// True when the budget is judged on the router's whole cycle rather than on
@@ -339,6 +351,24 @@ pub fn switch_router(u: &mut Usage, now: u64, tr: &Traffic, quota: Option<&Quota
     u.thr_80 = false;
     u.thr_95 = false;
     u.manual = false;
+    if quota.is_some_and(|q| q.month_missing) {
+        // The new router's month counter was not read: no baseline yet, and
+        // `cycle_start` 0 makes the next sound read set it.
+        u.base_bytes = 0;
+        u.last_total = 0;
+    }
+    if tr.totals_missing {
+        // The new router's lifetime counters were not read, so there is no
+        // pair to measure the next read against: the next sound read sets it.
+        // Without a month counter the baseline is unknown as well.
+        u.last_at = 0;
+        u.last_dl = 0;
+        u.last_ul = 0;
+        if quota.is_none() {
+            u.base_bytes = 0;
+            u.last_total = 0;
+        }
+    }
 }
 
 fn add(days: &mut Vec<DayBucket>, day: i64, dl: u64, ul: u64) {
@@ -384,6 +414,11 @@ pub fn observe_day(
     // next sample that does carry counters is a delta on that pair. A real
     // clearing still arrives: the sample after it is below the baseline.
     if src == 0 && u.last_at != 0 && u.last_total != 0 {
+        return false;
+    }
+    // A lifetime total the read did not carry leaves the baseline nothing to
+    // stand on when the ledger counts against those totals: skip the read.
+    if tr.totals_missing && quota.is_none() {
         return false;
     }
 
@@ -450,6 +485,12 @@ pub fn observe_held(u: &mut Usage, now: u64, tr: &Traffic) -> bool {
 /// Credit the day bucket with the lifetime counters' delta since the last
 /// sample and move the last pair to this one.
 fn credit_day(u: &mut Usage, now: u64, day: LocalDay, tr: &Traffic) -> bool {
+    // An unread total is no counter: crediting against it would book a false
+    // delta, and keeping it as the last pair would book one on the next read.
+    // The pair and its time stay, so a long run of such reads ends as a gap.
+    if tr.totals_missing {
+        return false;
+    }
     let mut dirty = false;
     if u.last_at != 0 {
         let dt = now.saturating_sub(u.last_at);
@@ -1051,6 +1092,104 @@ mod tests {
         assert_eq!(u.gaps.len(), 1);
     }
 
+    fn missing_totals(dl: u64, ul: u64) -> Traffic {
+        Traffic {
+            totals_missing: true,
+            ..tr(dl, ul)
+        }
+    }
+
+    /// One lifetime total unread, no month counter: the placeholder zero must
+    /// not read as a cleared counter, and the next sound read credits only
+    /// the real delta since the last sound pair.
+    #[test]
+    fn missing_totals_move_no_baseline_and_book_no_delta() {
+        let mut u = Usage::default();
+        let d = day(20_700, 4);
+        observe_day(&mut u, 1_000, d, &tr(10_000, 2_000), None, 1);
+        let base = u.base_bytes;
+        assert!(!observe_day(
+            &mut u,
+            1_060,
+            d,
+            &missing_totals(10_500, 0),
+            None,
+            1
+        ));
+        assert_eq!(u.base_bytes, base, "no false reset");
+        assert_eq!(
+            (u.last_dl, u.last_ul),
+            (10_000, 2_000),
+            "the sound pair stays"
+        );
+        assert_eq!(used(&missing_totals(10_500, 0), None, &u), 0, "used holds");
+        assert!(observe_day(&mut u, 1_120, d, &tr(11_000, 2_100), None, 1));
+        assert_eq!(u.base_bytes, base);
+        assert_eq!((u.days[0].dl, u.days[0].ul), (1_000, 100));
+        assert!(u.gaps.is_empty());
+    }
+
+    /// With a month counter the baseline follows that counter, so it still
+    /// moves; only the day buckets wait for sound lifetime totals.
+    #[test]
+    fn missing_totals_with_a_quota_book_no_false_delta() {
+        let mut u = Usage::default();
+        let d = day(20_700, 4);
+        observe_day(&mut u, 1_000, d, &tr(10_000, 0), Some(&month(GIB, 0)), 1);
+        observe_day(
+            &mut u,
+            1_060,
+            d,
+            &missing_totals(0, 0),
+            Some(&month(GIB + 5, 0)),
+            1,
+        );
+        assert!(u.days.is_empty(), "nothing credited from a placeholder");
+        assert_eq!(u.last_dl, 10_000);
+        observe_day(
+            &mut u,
+            1_120,
+            d,
+            &tr(10_400, 0),
+            Some(&month(GIB + 9, 0)),
+            1,
+        );
+        assert_eq!(u.days[0].dl, 400);
+    }
+
+    /// A first read without totals sets no baseline; the first sound read does.
+    #[test]
+    fn missing_totals_on_the_first_read_set_no_baseline() {
+        let mut u = Usage::default();
+        let d = day(20_700, 4);
+        assert!(!observe_day(
+            &mut u,
+            1_000,
+            d,
+            &missing_totals(0, 0),
+            None,
+            1
+        ));
+        assert_eq!((u.cycle_start, u.last_at), (0, 0));
+        observe_day(&mut u, 1_060, d, &tr(5_000, 0), None, 1);
+        assert_eq!(u.base_bytes, 5_000);
+        assert!(u.days.is_empty());
+    }
+
+    /// A router change read without totals keeps no placeholder pair, so the
+    /// first sound read of the new router is not booked as traffic.
+    #[test]
+    fn missing_totals_at_a_router_switch_leave_no_baseline() {
+        let mut u = Usage::default();
+        let d = day(20_700, 4);
+        observe_day(&mut u, 1_000, d, &tr(50_000, 0), None, 1);
+        switch_router(&mut u, 1_060, &missing_totals(0, 0), None);
+        assert_eq!((u.last_at, u.base_bytes), (0, 0));
+        observe_day(&mut u, 1_120, d, &tr(7_000, 0), None, 1);
+        assert_eq!(u.base_bytes, 7_000);
+        assert!(u.days.is_empty());
+    }
+
     #[test]
     fn a_counter_that_goes_backwards_adds_nothing() {
         let mut u = Usage::default();
@@ -1602,6 +1741,7 @@ mod tests {
             data_limit_bytes: None,
             last_clear: None,
             read_at: 0,
+            month_missing: false,
         };
         let mut u = Usage::default();
         observe_day(
@@ -1680,6 +1820,7 @@ mod tests {
             data_limit_bytes: None,
             last_clear: None,
             read_at: at,
+            month_missing: false,
         };
         let t0 = 1_000_000;
         let t1 = t0 + 3_600;

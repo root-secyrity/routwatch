@@ -384,12 +384,16 @@ pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
     );
 
     out.push_str("\n## Traffic and clients\n\n");
-    let _ = writeln!(
-        out,
-        "- session: {} B down / {} B up",
-        snap.traffic.session_dl_bytes, snap.traffic.session_ul_bytes
-    );
-    let _ = writeln!(out, "- clients: {}", snap.clients.len());
+    if snap.traffic.session_missing {
+        out.push_str("- session: n/a (the router did not send the counter)\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "- session: {} B down / {} B up",
+            snap.traffic.session_dl_bytes, snap.traffic.session_ul_bytes
+        );
+    }
+    let _ = writeln!(out, "- clients: {}", snap.wifi_count_text());
     if red.identity && !snap.clients.is_empty() {
         out.push_str("\n| name | ip | band |\n|---|---|---|\n");
         for c in &snap.clients {
@@ -402,7 +406,19 @@ pub fn markdown(snap: &Snapshot, when: u64, red: Redaction) -> String {
             );
         }
     }
-    if let Some(wired) = snap.wired_hosts.as_ref() {
+    match (snap.wired_hosts.as_ref(), snap.client_source("wired")) {
+        (_, crate::model::ClientSource::Unsupported) => {}
+        (None, _) => out.push_str("- wired: n/a (the cable list was not read)\n"),
+        (Some(w), crate::model::ClientSource::Missing) => {
+            let _ = writeln!(out, "- wired: {} held (the latest read failed)", w.len());
+        }
+        (Some(_), _) => {}
+    }
+    if let Some(wired) = snap
+        .wired_hosts
+        .as_ref()
+        .filter(|_| snap.client_source("wired") == crate::model::ClientSource::Read)
+    {
         let _ = writeln!(out, "- wired: {}", wired.len());
         if red.identity && !wired.is_empty() {
             out.push_str("\n| name | ip | link |\n|---|---|---|\n");
@@ -503,6 +519,17 @@ pub fn write(snap: &Snapshot, dir: &Path, when: u64, red: Redaction) -> io::Resu
 mod tests {
     use super::*;
     use crate::model::{Client, Device, DnsInfo, Signal, Snapshot, WiredHost};
+
+    /// A session counter the router did not send is named, not printed as
+    /// 0 B used.
+    #[test]
+    fn a_missing_session_counter_reads_as_missing_in_the_report() {
+        let mut s = sample();
+        s.traffic.session_missing = true;
+        let text = markdown(&s, 0, Redaction::redacted());
+        assert!(text.contains("- session: n/a"), "{text}");
+        assert!(!text.contains("- session: 0 B"), "{text}");
+    }
 
     fn sample() -> Snapshot {
         let mut s = Snapshot {

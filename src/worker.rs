@@ -720,26 +720,51 @@ pub fn tier_cadence(tier: Tier, refresh_ms: u64) -> Duration {
 
 /// The deadline after a read that started at `started`. It is counted from the
 /// start, so the read's own duration is not added to the cadence, which is the
-/// 3088 ms the measured cycle carried. A deadline already a full interval in the
-/// past is dropped instead of replayed: one run at the first opportunity, then a
-/// fresh deadline, so a slow answer cannot start a burst of reads.
+/// 3088 ms the measured cycle carried. A read that overran its interval is due
+/// again at once, not a full interval later: the overrun already spent the wait.
+/// Missed deadlines are never replayed, so the next deadline is one interval
+/// after that late start and a slow answer cannot start a burst of reads.
 pub fn due_at(started: Instant, interval: Duration, now: Instant) -> Instant {
-    let next = started + interval;
-    if next <= now {
-        now + interval
-    } else {
-        next
-    }
+    (started + interval).max(now)
 }
 
-/// The tier whose deadline has passed and is the earliest, or `None` when the
-/// loop may sleep.
-pub fn due_tier(due: &[Instant; 3], now: Instant) -> Option<Tier> {
-    Tier::ALL
-        .iter()
-        .copied()
-        .filter(|t| due[t.index()] <= now)
-        .min_by_key(|t| due[t.index()])
+/// The tier the loop reads next on its single session, or `None` when it may
+/// sleep until [`next_wake`].
+///
+/// A slow tier runs only straight after a radio read, and only when it was due
+/// by the time that read ended. The session is serial, so a slow read that
+/// starts late in a radio period pushes the next radio read back by its own
+/// duration; started at the head of the period it spends the slack the radio
+/// read left instead. The loop keeps `after_radio` open for a second stage
+/// only when [`extra_stage_fits`] finds measured room before the radio
+/// deadline, so two slow stages run back to back only when both fit.
+pub fn next_tier(due: &[Instant; 3], now: Instant, after_radio: Option<Instant>) -> Option<Tier> {
+    if let Some(ended) = after_radio {
+        let slow = [Tier::Clients, Tier::Static]
+            .into_iter()
+            .filter(|t| due[t.index()] <= ended)
+            .min_by_key(|t| due[t.index()]);
+        if slow.is_some() {
+            return slow;
+        }
+    }
+    (due[Tier::Radio.index()] <= now).then_some(Tier::Radio)
+}
+
+/// When the loop must look again: at once when a slow tier is waiting for the
+/// read that just ended, otherwise at the radio deadline, because every other
+/// tier waits for a radio read.
+pub fn next_wake(due: &[Instant; 3], after_radio: Option<Instant>) -> Instant {
+    match after_radio {
+        Some(ended)
+            if [Tier::Clients, Tier::Static]
+                .iter()
+                .any(|t| due[t.index()] <= ended) =>
+        {
+            ended
+        }
+        _ => due[Tier::Radio.index()],
+    }
 }
 
 /// The moment each tier last answered, carried to the UI on the event and not on
@@ -803,9 +828,13 @@ fn spawn_speed(
 
 /// `tier_cadence` with the loop's live interval, which `SetInterval` moves away
 /// from the configured value.
-fn cadence(tier: Tier, interval: Duration) -> Duration {
-    tier_cadence(tier, interval.as_millis() as u64)
+fn cadence(cadences: Cadences, tier: Tier, interval: Duration) -> Duration {
+    cadences(tier, interval.as_millis() as u64)
 }
+
+/// The cadence table the loop runs: [`tier_cadence`] in the product, a shorter
+/// one in a test that must see a thirty second tier inside a few seconds.
+type Cadences = fn(Tier, u64) -> Duration;
 
 /// One failed read: reported, and a session-level failure hands the next tick
 /// back to the login ladder instead of retrying against a dead cookie.
@@ -866,6 +895,18 @@ fn run(
     cmd_rx: Receiver<Cmd>,
     ev_tx: Sender<Ev>,
 ) {
+    run_with(cfg, password, log, allow_write, cmd_rx, ev_tx, tier_cadence)
+}
+
+fn run_with(
+    cfg: Config,
+    password: String,
+    log: Option<PathBuf>,
+    allow_write: bool,
+    cmd_rx: Receiver<Cmd>,
+    ev_tx: Sender<Ev>,
+    cadences: Cadences,
+) {
     let mut interval = Duration::from_millis(cfg.app.refresh_ms.max(500));
     let mut client = HuaweiClient::new(&cfg.router.ip, cfg.app.timeout_ms);
     let mut authed = false;
@@ -886,6 +927,19 @@ fn run(
     let mut held: Option<Snapshot> = None;
     let mut due = [Instant::now(); Tier::ALL.len()];
     let mut stamps = TierStamp::default();
+    // When the last read was the radio tier, the moment it ended: the only
+    // point a slow tier may start (see `next_tier`).
+    let mut after_radio: Option<Instant> = None;
+    // A slow tier in flight: read one stage per radio period into a copy, and
+    // merged into `held` only when its last stage answered.
+    let mut staged: Option<Staged> = None;
+    // When the last Refresh that was acted on arrived.
+    let mut refresh_at: Option<Instant> = None;
+    // Slow stages run since the last radio read.
+    let mut stages_per_slot: u32 = 0;
+    let mut stage_times = StageTimes::default();
+    let mut deferred = [0u32; Tier::ALL.len()];
+    let timing = TimingLog::from_env();
     // Rows are earned by a change, so the watch carries the previous read. A
     // failed event write is dropped: an observation log that can stop the poller
     // is a liability, and the next transition is another row.
@@ -910,10 +964,7 @@ fn run(
         } else if held.is_none() {
             Duration::ZERO
         } else {
-            due.iter()
-                .min()
-                .expect("three deadlines")
-                .saturating_duration_since(Instant::now())
+            next_wake(&due, after_radio).saturating_duration_since(Instant::now())
         };
         let got = match cmd_rx.recv_timeout(wait) {
             // The second gate: the UI refuses first, and this one holds for any
@@ -924,6 +975,40 @@ fn run(
             }
             other => other,
         };
+        // A refresh is still being answered until every slow tier has started
+        // a read after it, for at most the longest slow cadence: a held key
+        // then changes nothing. Otherwise each press would reset every
+        // deadline, close the slot and drop the copy in flight, and a key held
+        // through the reads would starve the slow tiers.
+        if matches!(got, Ok(Cmd::Refresh))
+            && refresh_at.is_some_and(|at| {
+                at.elapsed() < cadence(cadences, Tier::Static, interval)
+                    && [Tier::Clients, Tier::Static]
+                        .iter()
+                        .any(|t| stamps.get(*t).is_none_or(|read| read < at))
+            })
+        {
+            continue;
+        }
+        if let Ok(cmd) = &got {
+            // A command can spend the line or change the deadlines, so the
+            // moment after the last radio read is no longer the head of a
+            // radio period: a slow tier waits for the next radio read.
+            after_radio = None;
+            // A refresh asks for a whole new read, so a copy begun before it is
+            // dropped. A write can change what a half-read tier already holds,
+            // and a pause or a speed test can hold the loop for minutes, so a
+            // stage read before them would land under a fresh stamp: those drop
+            // the copy as well.
+            if matches!(cmd, Cmd::Refresh) {
+                refresh_at = Some(Instant::now());
+            }
+            if matches!(cmd, Cmd::Refresh | Cmd::Pause(true) | Cmd::SpeedTest(..))
+                || write_policy(cmd) == WritePolicy::Write
+            {
+                staged = None;
+            }
+        }
         match got {
             Ok(Cmd::Stop(ack)) => {
                 if client.is_authed() {
@@ -1232,6 +1317,9 @@ fn run(
             if Instant::now() < next_try {
                 continue;
             }
+            // A new session may face a router that restarted: nothing staged
+            // under the old one is merged.
+            staged = None;
             match client.login(&cfg.router.username, &password) {
                 Ok(()) => {
                     authed = true;
@@ -1263,7 +1351,50 @@ fn run(
         let tier = if held.is_none() {
             None
         } else {
-            due_tier(&due, Instant::now())
+            match next_tier(&due, Instant::now(), after_radio) {
+                // A tier already half read finishes before another starts.
+                Some(slow) if slow != Tier::Radio => {
+                    let slow = staged.as_ref().map_or(slow, |st| st.tier);
+                    let stage = staged.as_ref().map_or(0, |st| st.next);
+                    let now = Instant::now();
+                    let left = due[Tier::Radio.index()].saturating_duration_since(now);
+                    let p95 = stage_times.p95(slow, stage);
+                    // A second stage in the same radio period runs only on
+                    // measured room; refused, it waits for the next radio read
+                    // without counting as a deferral.
+                    if stages_per_slot > 0
+                        && !extra_stage_fits(
+                            stage_times.extra_p95(slow, stage),
+                            left,
+                            stages_per_slot,
+                        )
+                    {
+                        after_radio = None;
+                        continue;
+                    }
+                    if stages_per_slot == 0
+                        && !stage_fits(p95, left, interval, deferred[slow.index()])
+                    {
+                        deferred[slow.index()] += 1;
+                        after_radio = None;
+                        timing.write(&EndpointTiming {
+                            at: timing.offset(now),
+                            tier: slow,
+                            stage,
+                            deadline: timing.offset(due[Tier::Radio.index()]),
+                            late_ms: 0,
+                            took_ms: 0,
+                            fail_p95_ms: 0,
+                            result: "deferred",
+                        });
+                        continue;
+                    }
+                    deferred[slow.index()] = 0;
+                    Some(slow)
+                }
+                Some(tier) => Some(tier),
+                None => continue,
+            }
         };
         let started = Instant::now();
         let mut trace = |phase, state| {
@@ -1272,12 +1403,13 @@ fn run(
         match tier {
             None => match headless::collect_traced(&mut client, &cfg.router.ip, &mut trace) {
                 Ok(snap) => {
+                    staged = None;
                     watch.prime(&snap);
                     let at = Instant::now();
                     stamps = TierStamp::default();
                     for each in Tier::ALL {
                         stamps.set(each, at);
-                        due[each.index()] = due_at(at, cadence(each, interval), at);
+                        due[each.index()] = due_at(at, cadence(cadences, each, interval), at);
                     }
                     let _ = ev_tx.send(Ev::Snapshot {
                         snap: Box::new(snap.clone()),
@@ -1288,30 +1420,144 @@ fn run(
                 }
                 Err(e) => collect_failed(e, &mut authed, &mut attempt, &mut next_try, &ev_tx),
             },
+            Some(Tier::Radio) => {
+                let clock = crate::record::now_unix;
+                let Some(snap) = held.as_mut() else {
+                    continue;
+                };
+                let deadline = due[Tier::Radio.index()];
+                let read =
+                    headless::collect_tier(&mut client, snap, Tier::Radio, &clock, &mut trace);
+                let took = started.elapsed();
+                timing.write(&EndpointTiming {
+                    at: timing.offset(started),
+                    tier: Tier::Radio,
+                    stage: 0,
+                    deadline: timing.offset(deadline),
+                    late_ms: started.saturating_duration_since(deadline).as_millis() as u64,
+                    took_ms: took.as_millis() as u64,
+                    fail_p95_ms: 0,
+                    result: result_kind(&read),
+                });
+                // Moved on either way: a tier that failed must not be retried in
+                // the same breath, or a refusing endpoint becomes a hot loop.
+                due[Tier::Radio.index()] = due_at(
+                    started,
+                    cadence(cadences, Tier::Radio, interval),
+                    Instant::now(),
+                );
+                // Only an answered radio read opens the slot a slow tier may
+                // use: a failed one left the period's slack unknown.
+                after_radio = read.is_ok().then(Instant::now);
+                stages_per_slot = 0;
+                let at_unix = clock();
+                match read {
+                    Ok(()) => {
+                        snap.generated_at = at_unix;
+                        stamps.set(Tier::Radio, Instant::now());
+                        note(&mut watch, snap);
+                        let _ = ev_tx.send(Ev::Snapshot {
+                            snap: Box::new(snap.clone()),
+                            poll_ms: took.as_millis(),
+                            stamps: stamps.clone(),
+                        });
+                    }
+                    Err(e) => {
+                        staged = None;
+                        if let Some(path) = log.as_deref() {
+                            let _ = crate::events::append(
+                                path,
+                                &crate::events::read_failed(Tier::Radio, at_unix, &e),
+                            );
+                        }
+                        collect_failed(e, &mut authed, &mut attempt, &mut next_try, &ev_tx)
+                    }
+                }
+            }
             Some(tier) => {
                 let clock = crate::record::now_unix;
                 let Some(snap) = held.as_mut() else {
                     continue;
                 };
-                let read = headless::collect_tier(&mut client, snap, tier, &clock, &mut trace);
-                // Moved on either way: a tier that failed must not be retried in
-                // the same breath, or a refusing endpoint becomes a hot loop.
-                due[tier.index()] = due_at(started, cadence(tier, interval), Instant::now());
+                let deadline = due[Tier::Radio.index()];
+                let mut st = match staged.take() {
+                    Some(st) if st.tier == tier => st,
+                    _ => Staged {
+                        tier,
+                        next: 0,
+                        copy: snap.clone(),
+                        started,
+                        busy: Duration::ZERO,
+                    },
+                };
+                let stage = st.next;
+                let read = headless::collect_stage(
+                    &mut client,
+                    &mut st.copy,
+                    tier,
+                    stage,
+                    &clock,
+                    &mut trace,
+                );
+                let took = started.elapsed();
+                // Only answered reads describe how long a stage takes: a held
+                // list or a timeout would lift the p95 over the period and end
+                // deferral. Their durations go to a ring of their own, so a run
+                // of expensive failures still shows in the timing log.
+                let answered = matches!(read, Ok(headless::StageRead::Answered));
+                stage_times.push(tier, stage, took, answered);
+                st.busy += took;
+                timing.write(&EndpointTiming {
+                    at: timing.offset(started),
+                    tier,
+                    stage,
+                    deadline: timing.offset(deadline),
+                    late_ms: 0,
+                    took_ms: took.as_millis() as u64,
+                    fail_p95_ms: stage_times.fail_p95_ms(tier, stage),
+                    result: stage_result_kind(&read),
+                });
+                // The slot stays open for one more stage only after an answered
+                // one; a held or failed stage, or a full slot, closes it, and
+                // the next stage waits for the next radio read.
+                stages_per_slot += 1;
+                if !answered || stages_per_slot >= MAX_SLOT_STAGES {
+                    after_radio = None;
+                }
                 let at_unix = clock();
                 match read {
-                    Ok(()) => {
+                    Ok(_) if stage + 1 < headless::stage_count(tier) => {
+                        st.next += 1;
+                        staged = Some(st);
+                    }
+                    Ok(_) => {
+                        // The cadence counts from the tier's first stage, so a
+                        // split tier is not read less often than a whole one.
+                        due[tier.index()] = due_at(
+                            st.started,
+                            cadence(cadences, tier, interval),
+                            Instant::now(),
+                        );
+                        headless::merge_tier(snap, &st.copy, tier);
                         snap.generated_at = at_unix;
-                        stamps.set(tier, Instant::now());
-                        if tier == Tier::Radio {
-                            note(&mut watch, snap);
-                        }
+                        // The tier is as old as its first stage, so its age
+                        // never reads younger than the data it carries.
+                        stamps.set(tier, st.started);
                         let _ = ev_tx.send(Ev::Snapshot {
                             snap: Box::new(snap.clone()),
-                            poll_ms: started.elapsed().as_millis(),
+                            poll_ms: st.busy.as_millis(),
                             stamps: stamps.clone(),
                         });
                     }
                     Err(e) => {
+                        // A failed stage drops the staged copy, so half a tier
+                        // never lands, and the tier waits its cadence before the
+                        // next try, so a refusal cannot loop.
+                        due[tier.index()] = due_at(
+                            st.started,
+                            cadence(cadences, tier, interval),
+                            Instant::now(),
+                        );
                         if let Some(path) = log.as_deref() {
                             let _ = crate::events::append(
                                 path,
@@ -1324,6 +1570,242 @@ fn run(
             }
         }
     }
+}
+
+/// A slow tier part way through its stages.
+struct Staged {
+    tier: Tier,
+    /// The stage the next read runs.
+    next: usize,
+    /// `held` as it was when the first stage started, with the stages read so
+    /// far written into it.
+    copy: Snapshot,
+    started: Instant,
+    /// Time the line spent on this tier's stages: the figure the UI's read
+    /// ring files for the tier.
+    busy: Duration,
+}
+
+/// How many recent durations each stage keeps for its p95.
+const STAGE_SAMPLES: usize = 20;
+
+/// The longest a stage waits for a radio period with room for it, in radio
+/// periods. Past it the stage runs anyway: a slow tier that never fits would
+/// otherwise never be read, and its age would grow without a bound.
+pub const MAX_STAGE_DEFERRALS: u32 = 3;
+
+type StageRings = std::collections::HashMap<(usize, usize), std::collections::VecDeque<u64>>;
+
+/// Recent durations of each slow stage: answered reads in `ms`, which the
+/// scheduler sizes slots by, and failed or held reads in `fail_times`, which
+/// only the timing log reports.
+#[derive(Default)]
+pub struct StageTimes {
+    ms: StageRings,
+    fail_times: StageRings,
+    /// Stages whose latest read failed or held.
+    last_failed: std::collections::HashSet<(usize, usize)>,
+}
+
+impl StageTimes {
+    pub fn push(&mut self, tier: Tier, stage: usize, took: Duration, answered: bool) {
+        let key = (tier.index(), stage);
+        if answered {
+            self.last_failed.remove(&key);
+        } else {
+            self.last_failed.insert(key);
+        }
+        let rings = if answered {
+            &mut self.ms
+        } else {
+            &mut self.fail_times
+        };
+        let ring = rings.entry((tier.index(), stage)).or_default();
+        if ring.len() == STAGE_SAMPLES {
+            ring.pop_front();
+        }
+        ring.push_back(took.as_millis() as u64);
+    }
+
+    /// The p95 of the answered reads of one stage; `None` before the first.
+    pub fn p95(&self, tier: Tier, stage: usize) -> Option<Duration> {
+        ring_p95(self.ms.get(&(tier.index(), stage))?).map(Duration::from_millis)
+    }
+
+    /// The p95 an extra stage is judged on: none while the stage's latest read
+    /// failed, since an endpoint failing now can take its whole timeout, which
+    /// its answered history does not describe.
+    pub fn extra_p95(&self, tier: Tier, stage: usize) -> Option<Duration> {
+        if self.last_failed.contains(&(tier.index(), stage)) {
+            None
+        } else {
+            self.p95(tier, stage)
+        }
+    }
+
+    /// The p95 of the failed or held reads of one stage, 0 when there are none.
+    pub fn fail_p95_ms(&self, tier: Tier, stage: usize) -> u64 {
+        self.fail_times
+            .get(&(tier.index(), stage))
+            .and_then(ring_p95)
+            .unwrap_or(0)
+    }
+}
+
+fn ring_p95(ring: &std::collections::VecDeque<u64>) -> Option<u64> {
+    let mut v: Vec<u64> = ring.iter().copied().collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    let idx = (v.len() * 95).div_ceil(100).saturating_sub(1);
+    Some(v[idx])
+}
+
+/// Whether a slow stage may start with `left` before the next radio deadline.
+///
+/// A stage with no history yet runs, which is how it gets one. A stage whose
+/// p95 is longer than a whole radio period fits no slot, so waiting would only
+/// age the tier: it runs, and the radio read after it is late by the router's
+/// own answer time. Otherwise it runs when its p95 fits the slot, or once it
+/// has waited `MAX_STAGE_DEFERRALS` radio periods.
+pub fn stage_fits(p95: Option<Duration>, left: Duration, period: Duration, deferred: u32) -> bool {
+    match p95 {
+        None => true,
+        Some(p) if p > period => true,
+        Some(p) => p <= left || deferred >= MAX_STAGE_DEFERRALS,
+    }
+}
+
+/// The most slow stages one radio period holds: the first, plus more while
+/// measured room allows. Three lets a 10 s period carry the client tier and
+/// the start of the device tier together; the virtual-clock comparison in
+/// tests/tier_schedule.rs guards the cadence this buys.
+pub const MAX_SLOT_STAGES: u32 = 3;
+
+/// Room an extra stage must leave before the radio deadline, beyond its p95.
+/// A p95 from at most `STAGE_SAMPLES` reads can sit below the true tail, so
+/// about half the client list's p50 to p95 spread (measured on `tier_cadence`)
+/// is kept back. The margin itself is unverified on a device.
+pub const SLOT_MARGIN: Duration = Duration::from_millis(500);
+
+/// Whether one more slow stage may run in the radio period that already ran
+/// `taken` of them. Only a stage with answered history qualifies, and only when
+/// its p95 plus `SLOT_MARGIN` ends before the radio deadline, so the extra
+/// stage stays inside the radio deadline at its measured p95 plus the margin;
+/// with no history, or a latest read that failed, it waits for the next slot.
+pub fn extra_stage_fits(p95: Option<Duration>, left: Duration, taken: u32) -> bool {
+    taken < MAX_SLOT_STAGES && p95.is_some_and(|p| p + SLOT_MARGIN <= left)
+}
+
+/// One line of the timing log: a radio read, a slow stage, or a stage that
+/// waited for room. Offsets are milliseconds since the worker started, on the
+/// monotonic clock, so a line carries no wall time, address or payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointTiming {
+    pub at: u64,
+    pub tier: Tier,
+    pub stage: usize,
+    /// The radio deadline the read ran against.
+    pub deadline: u64,
+    /// How late a radio read started against its deadline.
+    pub late_ms: u64,
+    pub took_ms: u64,
+    /// p95 of this stage's failed or held reads, 0 when it has none.
+    pub fail_p95_ms: u64,
+    pub result: &'static str,
+}
+
+/// The line `ROUTWATCH_TIMING_LOG` appends for `t`.
+pub fn timing_line(t: &EndpointTiming) -> String {
+    format!(
+        "at_ms={} tier={} stage={} endpoints={} deadline_ms={} late_ms={} took_ms={} fail_p95_ms={} result={}",
+        t.at,
+        tier_label(t.tier),
+        t.stage,
+        headless::stage_name(t.tier, t.stage),
+        t.deadline,
+        t.late_ms,
+        t.took_ms,
+        t.fail_p95_ms,
+        t.result
+    )
+}
+
+/// The class of a read's outcome, never its text: an error message can carry
+/// an address.
+fn result_kind(read: &Result<(), ApiError>) -> &'static str {
+    match read {
+        Ok(()) => "ok",
+        Err(ApiError::Unsupported(_) | ApiError::Denied(_)) => "refused",
+        Err(ApiError::Busy(_)) => "busy",
+        Err(ApiError::Network(_)) => "network",
+        Err(ApiError::Http(_)) => "http",
+        Err(ApiError::Auth(_) | ApiError::Invalid(_)) => "auth",
+        Err(ApiError::Parse(_)) => "parse",
+        Err(_) => "error",
+    }
+}
+
+/// The timing log's word for one stage read: a held list is neither a success
+/// nor an error, so the row says the figure on screen is the previous one.
+fn stage_result_kind(read: &Result<headless::StageRead, ApiError>) -> &'static str {
+    match read {
+        Ok(headless::StageRead::Answered) => "ok",
+        Ok(headless::StageRead::Held(_)) => "held",
+        Err(e) => result_kind(&Err(e.clone())),
+    }
+}
+
+/// The size past which the timing log is moved to `<path>.1`, replacing the
+/// previous rotation, so the pair never holds more than twice this.
+const TIMING_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The opt-in timing log. Unset, each write is one branch on `None`.
+struct TimingLog {
+    path: Option<PathBuf>,
+    origin: Instant,
+}
+
+impl TimingLog {
+    fn from_env() -> Self {
+        TimingLog {
+            path: std::env::var_os("ROUTWATCH_TIMING_LOG")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from),
+            origin: Instant::now(),
+        }
+    }
+
+    fn offset(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.origin).as_millis() as u64
+    }
+
+    /// A failed write is dropped: a diagnostic log must not stop the poller.
+    fn write(&self, t: &EndpointTiming) {
+        if let Some(path) = self.path.as_deref() {
+            let _ = append_timing(path, &timing_line(t));
+        }
+    }
+}
+
+/// Appends one line to `path`, created owner-only, moving the file to
+/// `<path>.1` once it passes `TIMING_LOG_MAX_BYTES`. The directory must exist:
+/// the log never creates a directory or changes the mode of one the user named.
+fn append_timing(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= TIMING_LOG_MAX_BYTES) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        std::fs::rename(path, old)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    writeln!(f, "{line}")
 }
 
 /// The renew in the words the events log already uses, so one log reads the same
@@ -1395,6 +1877,222 @@ mod tests {
         let password = cfg.router.password.clone();
         // The worker tests drive writes against the mock, so they hold the flag.
         spawn_at(cfg, password, log, true)
+    }
+
+    /// The cadence table the timing tests run, on a clock short enough for a
+    /// unit test. The slow tiers are not whole multiples of the radio period:
+    /// on a router the read durations jitter, so a slow deadline lands anywhere
+    /// inside a radio period, and these offsets put it late in one, the phase
+    /// that costs the most.
+    fn quick_cadence(tier: Tier, refresh_ms: u64) -> Duration {
+        let radio = refresh_ms.max(1);
+        Duration::from_millis(match tier {
+            Tier::Radio => radio,
+            Tier::Clients => radio * 5 + radio * 9 / 10,
+            Tier::Static => radio * 11 + radio * 8 / 10,
+        })
+    }
+
+    /// What one timing run measured, all on the monotonic clock.
+    #[derive(Debug)]
+    struct Timing {
+        radio_reads: usize,
+        gaps: usize,
+        longest_ms: u64,
+        late_max_ms: u64,
+        clients_ms: Vec<u64>,
+        device_ms: Vec<u64>,
+    }
+
+    impl Timing {
+        /// The worst radio silence may exceed the cadence by at most this
+        /// much: the mock's own answer jitter, not a scheduling delay.
+        fn on_time(&self, slack_ms: u64) -> bool {
+            self.longest_ms > 0 && self.late_max_ms <= slack_ms
+        }
+    }
+
+    /// Drive the worker against `mock` for `run` and measure the radio cadence
+    /// from the mock's own request log: inter-arrival of `device/signal`,
+    /// lateness against the cadence, the reads the missed-read rule counts, and
+    /// how long each slow tier held the line.
+    fn time_worker(
+        mock: &crate::mock_cpe::MockCpe,
+        cadence_ms: u64,
+        run: Duration,
+        drain: bool,
+    ) -> Timing {
+        let mut cfg = cfg_for(mock);
+        cfg.app.refresh_ms = cadence_ms;
+        cfg.app.timeout_ms = 5_000;
+        let password = cfg.router.password.clone();
+        let (cmd_tx, cmd_rx) = channel::<Cmd>();
+        let (ev_tx, ev_rx) = channel::<Ev>();
+        let worker = std::thread::spawn(move || {
+            run_with(cfg, password, None, false, cmd_rx, ev_tx, quick_cadence)
+        });
+        let end = Instant::now() + run;
+        while Instant::now() < end {
+            if drain {
+                while ev_rx.try_recv().is_ok() {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(0);
+        let _ = cmd_tx.send(Cmd::Stop(ack_tx));
+        let _ = ack_rx.recv_timeout(Duration::from_secs(10));
+        let _ = worker.join();
+        let log = mock.requests();
+        // The first frame is one full collect; the cadence starts after it.
+        let first_tier = log
+            .iter()
+            .position(|r| r.path.starts_with("/api/net/net-mode-list"))
+            .map_or(0, |i| i + 1);
+        let tail = &log[first_tier..];
+        let signal: Vec<Instant> = tail
+            .iter()
+            .filter(|r| r.path.starts_with("/api/device/signal"))
+            .filter_map(|r| r.end)
+            .collect();
+        let gaps_ms: Vec<u64> = signal
+            .windows(2)
+            .map(|w| w[1].duration_since(w[0]).as_millis() as u64)
+            .collect();
+        let span = |from: &str, to: &str| -> Vec<u64> {
+            let mut out = Vec::new();
+            let mut open: Option<Instant> = None;
+            for r in tail {
+                if r.path.starts_with(from) {
+                    open = Some(r.start);
+                }
+                if r.path.starts_with(to) {
+                    if let (Some(s), Some(e)) = (open.take(), r.end) {
+                        out.push(e.duration_since(s).as_millis() as u64);
+                    }
+                }
+            }
+            out
+        };
+        Timing {
+            radio_reads: signal.len(),
+            gaps: gaps_ms
+                .iter()
+                .filter(|g| crate::network::radio::is_missed_read(**g, cadence_ms))
+                .count(),
+            longest_ms: gaps_ms.iter().copied().max().unwrap_or(0),
+            late_max_ms: gaps_ms
+                .iter()
+                .map(|g| g.saturating_sub(cadence_ms))
+                .max()
+                .unwrap_or(0),
+            clients_ms: span("/api/wlan/host-list", "/api/lan/HostInfo"),
+            device_ms: span("/api/net/current-plmn", "/api/net/net-mode-list"),
+        }
+    }
+
+    /// The scenarios of the cadence investigation, each against its own mock.
+    /// Printed with `--nocapture`; the assertions are the regression guard.
+    fn timing_scenario(
+        name: &str,
+        profile: crate::mock_cpe::Profile,
+        delays: &[(&str, u64)],
+        drain: bool,
+    ) -> Timing {
+        let _home = crate::test_env::isolate_data_home(&format!("worker-timing-{name}"));
+        let mock = crate::mock_cpe::MockCpe::start(profile);
+        for (prefix, ms) in delays {
+            mock.delay(prefix, *ms);
+        }
+        let t = time_worker(&mock, 600, Duration::from_millis(15_000), drain);
+        eprintln!("timing {name}: {t:?}");
+        t
+    }
+
+    /// A slow client list delays the next radio read by its own duration on a
+    /// single sequential session; the scheduler must not add the radio wait on
+    /// top of it, so no radio silence passes the missed-read rule.
+    #[test]
+    #[ignore = "wall clock: 15 s against a live mock; run with --ignored"]
+    fn a_slow_client_list_does_not_cost_a_radio_read() {
+        let t = timing_scenario(
+            "slow-clients",
+            crate::mock_cpe::Profile::H122373,
+            &[
+                ("/api/device/signal", 100),
+                ("/api/wlan/host-list", 400),
+                ("/api/lan/HostInfo", 30),
+            ],
+            true,
+        );
+        assert!(t.clients_ms.iter().all(|ms| *ms >= 430), "{t:?}");
+        assert!(t.radio_reads >= 8, "{t:?}");
+        assert!(!t.device_ms.is_empty(), "the device tier never ran: {t:?}");
+        assert_eq!(t.gaps, 0, "{t:?}");
+        assert!(t.on_time(150), "{t:?}");
+    }
+
+    #[test]
+    #[ignore = "wall clock: one 15 s run per scenario against a live mock; run with --ignored"]
+    fn worker_timing_scenarios() {
+        use crate::mock_cpe::Profile;
+        let signal = ("/api/device/signal", 100);
+        let clients = ("/api/wlan/host-list", 400);
+        let device = ("/api/device/information", 400);
+        // (name, profile, delays, UI drains events, gaps allowed). Every slow
+        // read here fits inside the slack of one radio period, so a gap is the
+        // scheduler's, except on the slow router: the device tier's endpoints
+        // at 60 ms each take longer than one 600 ms radio period on one
+        // session, so that silence is real, and it is measured, not hidden.
+        let rows = [
+            ("normal", Profile::H122373, vec![], true, false),
+            (
+                "slow-device",
+                Profile::H122373,
+                vec![signal, device],
+                true,
+                false,
+            ),
+            (
+                "clients-and-device",
+                Profile::H122373,
+                vec![signal, clients, device],
+                true,
+                false,
+            ),
+            (
+                "slow-router",
+                Profile::H122373,
+                vec![("/api/", 60)],
+                true,
+                true,
+            ),
+            (
+                "client-failure",
+                Profile::HostListReadError(500, "<response/>"),
+                vec![signal],
+                true,
+                false,
+            ),
+            (
+                "ui-not-draining",
+                Profile::H122373,
+                vec![signal, clients],
+                false,
+                false,
+            ),
+        ];
+        for (name, profile, delays, drain, gaps_allowed) in rows {
+            let t = timing_scenario(name, profile, &delays, drain);
+            assert!(t.radio_reads >= 6, "{name}: {t:?}");
+            assert!(
+                !t.device_ms.is_empty(),
+                "{name}: the device tier never ran: {t:?}"
+            );
+            if !gaps_allowed {
+                assert_eq!(t.gaps, 0, "{name}: {t:?}");
+                assert!(t.on_time(150), "{name}: {t:?}");
+            }
+        }
     }
 
     #[test]
@@ -1904,6 +2602,435 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
             answered,
             "a read is not a write: the inbox list must answer"
         );
+    }
+
+    /// The fit rule at each edge: no history runs, a p95 past the period runs
+    /// (it fits no slot), a p95 inside the slot runs, and a stage that does not
+    /// fit waits at most `MAX_STAGE_DEFERRALS` periods.
+    #[test]
+    fn a_stage_waits_for_room_but_not_for_ever() {
+        let ms = Duration::from_millis;
+        let period = ms(2_000);
+        assert!(stage_fits(None, ms(0), period, 0));
+        assert!(stage_fits(Some(ms(2_001)), ms(0), period, 0));
+        assert!(stage_fits(Some(ms(900)), ms(900), period, 0));
+        assert!(!stage_fits(Some(ms(901)), ms(900), period, 0));
+        assert!(!stage_fits(
+            Some(ms(1_500)),
+            ms(100),
+            period,
+            MAX_STAGE_DEFERRALS - 1
+        ));
+        assert!(stage_fits(
+            Some(ms(1_500)),
+            ms(100),
+            period,
+            MAX_STAGE_DEFERRALS
+        ));
+    }
+
+    /// The p95 is over the most recent samples only, so one slow read ages out.
+    #[test]
+    fn the_stage_p95_follows_the_recent_reads() {
+        let mut t = StageTimes::default();
+        assert_eq!(t.p95(Tier::Clients, 0), None);
+        t.push(Tier::Clients, 0, Duration::from_millis(2_300), true);
+        for _ in 0..19 {
+            t.push(Tier::Clients, 0, Duration::from_millis(400), true);
+        }
+        assert_eq!(t.p95(Tier::Clients, 0), Some(Duration::from_millis(400)));
+        t.push(Tier::Clients, 0, Duration::from_millis(1_000), true);
+        t.push(Tier::Clients, 0, Duration::from_millis(1_200), true);
+        assert_eq!(t.p95(Tier::Clients, 0), Some(Duration::from_millis(1_000)));
+        assert_eq!(t.p95(Tier::Clients, 1), None, "each stage keeps its own");
+    }
+
+    /// A held or failed stage does not size a slot: its duration goes to the
+    /// failure ring, which the timing log reports, and the p95 keeps reading
+    /// the answered reads only.
+    #[test]
+    fn a_failed_stage_does_not_lift_the_p95() {
+        let mut t = StageTimes::default();
+        for _ in 0..5 {
+            t.push(Tier::Clients, 0, Duration::from_millis(400), true);
+        }
+        for _ in 0..5 {
+            t.push(Tier::Clients, 0, Duration::from_millis(9_000), false);
+        }
+        assert_eq!(t.p95(Tier::Clients, 0), Some(Duration::from_millis(400)));
+        assert_eq!(t.fail_p95_ms(Tier::Clients, 0), 9_000);
+        assert_eq!(t.fail_p95_ms(Tier::Clients, 1), 0);
+        // A stage that has only failed has no answered history, so it still
+        // runs rather than waiting for room it cannot measure.
+        let mut only_failed = StageTimes::default();
+        only_failed.push(Tier::Static, 1, Duration::from_millis(9_000), false);
+        assert_eq!(only_failed.p95(Tier::Static, 1), None);
+        assert!(stage_fits(
+            only_failed.p95(Tier::Static, 1),
+            Duration::ZERO,
+            Duration::from_millis(2_000),
+            0
+        ));
+    }
+
+    /// An extra stage is not judged on old answered history while its latest
+    /// read failed: it waits for the next slot until a read answers again.
+    #[test]
+    fn a_failing_stage_gets_no_extra_place() {
+        let mut t = StageTimes::default();
+        for _ in 0..5 {
+            t.push(Tier::Static, 3, Duration::from_millis(300), true);
+        }
+        assert_eq!(
+            t.extra_p95(Tier::Static, 3),
+            Some(Duration::from_millis(300))
+        );
+        t.push(Tier::Static, 3, Duration::from_millis(3_000), false);
+        assert_eq!(t.extra_p95(Tier::Static, 3), None);
+        assert!(!extra_stage_fits(
+            t.extra_p95(Tier::Static, 3),
+            Duration::from_secs(9),
+            1
+        ));
+        t.push(Tier::Static, 3, Duration::from_millis(300), true);
+        assert_eq!(
+            t.extra_p95(Tier::Static, 3),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    /// The timing log names a held stage as held, neither ok nor an error.
+    #[test]
+    fn a_held_stage_is_logged_as_held() {
+        let held: Result<headless::StageRead, ApiError> = Ok(headless::StageRead::Held("clients"));
+        let answered: Result<headless::StageRead, ApiError> = Ok(headless::StageRead::Answered);
+        let failed: Result<headless::StageRead, ApiError> = Err(ApiError::Busy(100004));
+        assert_eq!(stage_result_kind(&held), "held");
+        assert_eq!(stage_result_kind(&answered), "ok");
+        assert_eq!(stage_result_kind(&failed), "busy");
+    }
+
+    /// Radio every period, one slow tier on a short cadence, the other never.
+    fn clients_only(tier: Tier, refresh_ms: u64) -> Duration {
+        match tier {
+            Tier::Radio => Duration::from_millis(refresh_ms),
+            Tier::Clients => Duration::from_millis(refresh_ms * 3),
+            Tier::Static => Duration::from_secs(600),
+        }
+    }
+
+    fn both_short(tier: Tier, refresh_ms: u64) -> Duration {
+        match tier {
+            Tier::Radio => Duration::from_millis(refresh_ms),
+            Tier::Clients => Duration::from_millis(refresh_ms * 3),
+            Tier::Static => Duration::from_millis(refresh_ms * 4),
+        }
+    }
+
+    fn static_only(tier: Tier, refresh_ms: u64) -> Duration {
+        match tier {
+            Tier::Radio => Duration::from_millis(refresh_ms),
+            Tier::Clients => Duration::from_secs(600),
+            Tier::Static => Duration::from_millis(refresh_ms * 3),
+        }
+    }
+
+    /// Poll `until` on the mock's request log, failing at `deadline`. The
+    /// wait is on a condition, not a duration.
+    fn wait_log(
+        mock: &crate::mock_cpe::MockCpe,
+        deadline: Instant,
+        what: &str,
+        until: impl Fn(&[crate::mock_cpe::Request]) -> Option<usize>,
+    ) -> usize {
+        loop {
+            if let Some(i) = until(&mock.requests()) {
+                return i;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The first answered request to `path` after `from`.
+    fn answered_after(log: &[crate::mock_cpe::Request], from: usize, path: &str) -> Option<usize> {
+        log.iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, r)| r.path == path && r.end.is_some())
+            .map(|(i, _)| i)
+    }
+
+    /// Run a slow tier until its first stage answered, change what the router
+    /// holds, and send a Refresh before the second stage. Returns every
+    /// snapshot the worker published after the Refresh, the moment it was
+    /// sent, the tier stamp of the opening collect, and the write count.
+    fn refresh_between_stages(
+        tag: &str,
+        cadences: Cadences,
+        tier: Tier,
+        first: &str,
+        second: &str,
+        swap: (&str, &str),
+    ) -> (Vec<(Snapshot, TierStamp)>, Instant, Instant, usize) {
+        let _home = crate::test_env::isolate_data_home(tag);
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::H122373);
+        let mut cfg = cfg_for(&mock);
+        cfg.app.refresh_ms = 1_500;
+        cfg.app.timeout_ms = 5_000;
+        let password = cfg.router.password.clone();
+        let (cmd_tx, cmd_rx) = channel::<Cmd>();
+        let (ev_tx, ev_rx) = channel::<Ev>();
+        let worker = std::thread::spawn(move || {
+            run_with(cfg, password, None, false, cmd_rx, ev_tx, cadences)
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let opening = wait_log(&mock, deadline, "the opening collect", |log| {
+            answered_after(log, 0, "/api/net/net-mode-list").map(|i| i + 1)
+        });
+        let stage0 = wait_log(&mock, deadline, "the first stage", |log| {
+            answered_after(log, opening, first)
+        });
+        mock.set_route(swap.0, swap.1);
+        let sent = Instant::now();
+        cmd_tx.send(Cmd::Refresh).unwrap();
+        let mut opened = None;
+        let mut after = Vec::new();
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "the tier never landed after the refresh"
+            );
+            match ev_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ev::Snapshot { snap, stamps, .. }) => {
+                    opened.get_or_insert(stamps.get(tier).expect("opening stamp"));
+                    if stamps.get(tier).is_some_and(|at| at > sent) {
+                        after.push((*snap, stamps));
+                        break;
+                    }
+                    after.push((*snap, stamps));
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => panic!("worker ended"),
+            }
+        }
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(0);
+        let _ = cmd_tx.send(Cmd::Stop(ack_tx));
+        let _ = ack_rx.recv_timeout(Duration::from_secs(10));
+        let _ = worker.join();
+        // The scenario holds only when the second stage of the first copy had
+        // not started when the Refresh was sent.
+        let log = mock.requests();
+        if let Some(i) = answered_after(&log, stage0 + 1, second) {
+            assert!(
+                log[i].start > sent,
+                "the second stage ran before the refresh: inconclusive"
+            );
+        }
+        (
+            after,
+            sent,
+            opened.expect("an opening snapshot"),
+            // Login and logout are POSTs; anything else would be a write.
+            mock.posts() - mock.logins() - mock.logouts(),
+        )
+    }
+
+    const ONE_HOST: &str = "<response><Hosts><Host><HostName>new-host</HostName><IpAddress>192.168.8.109</IpAddress><MacAddress>02:00:00:00:00:09</MacAddress><WifiFrequency>5</WifiFrequency></Host></Hosts></response>";
+
+    /// A Refresh between the Wi-Fi stage and the cable stage drops the half-read
+    /// copy: the tier that lands holds only what the router held after the
+    /// Refresh, and the list read before it is never merged.
+    #[test]
+    fn a_refresh_between_stages_drops_the_half_read_clients_tier() {
+        let (snaps, sent, opened, posts) = refresh_between_stages(
+            "refresh-clients",
+            clients_only,
+            Tier::Clients,
+            "/api/wlan/host-list",
+            "/api/lan/HostInfo",
+            ("/api/wlan/host-list", ONE_HOST),
+        );
+        for (_, stamps) in &snaps {
+            let at = stamps.get(Tier::Clients).unwrap();
+            assert!(
+                at == opened || at > sent,
+                "a copy begun before the refresh was merged"
+            );
+        }
+        let (last, _) = snaps.last().unwrap();
+        let macs: Vec<_> = last.clients.iter().filter_map(|c| c.mac.clone()).collect();
+        assert_eq!(macs, ["02:00:00:00:00:09"], "no ghost from the old list");
+        assert!(last.wifi_read_at >= last.generated_at.saturating_sub(5));
+        assert_eq!(posts, 0, "a refresh writes nothing");
+    }
+
+    /// The same for the device tier, cut between its first and second stage.
+    #[test]
+    fn a_refresh_between_stages_drops_the_half_read_device_tier() {
+        let (snaps, sent, opened, posts) = refresh_between_stages(
+            "refresh-device",
+            static_only,
+            Tier::Static,
+            "/api/net/net-mode",
+            "/api/device/temperature",
+            (
+                "/api/device/information",
+                "<response><DeviceName>Swapped-CPE</DeviceName></response>",
+            ),
+        );
+        for (_, stamps) in &snaps {
+            let at = stamps.get(Tier::Static).unwrap();
+            assert!(
+                at == opened || at > sent,
+                "a copy begun before the refresh was merged"
+            );
+        }
+        let (last, _) = snaps.last().unwrap();
+        assert_eq!(last.device.name.as_deref(), Some("Swapped-CPE"));
+        assert_eq!(posts, 0);
+    }
+
+    /// A held refresh key coalesces until both slow tiers have started a read
+    /// after the press it answers, so both land: a press every period must not
+    /// restart the first stage for ever, nor starve the device tier.
+    #[test]
+    fn a_held_refresh_key_still_lands_both_slow_tiers() {
+        let _home = crate::test_env::isolate_data_home("refresh-held");
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::H122373);
+        let mut cfg = cfg_for(&mock);
+        cfg.app.refresh_ms = 600;
+        cfg.app.timeout_ms = 5_000;
+        let password = cfg.router.password.clone();
+        let (cmd_tx, cmd_rx) = channel::<Cmd>();
+        let (ev_tx, ev_rx) = channel::<Ev>();
+        let worker = std::thread::spawn(move || {
+            run_with(cfg, password, None, false, cmd_rx, ev_tx, both_short)
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let opening = wait_log(&mock, deadline, "the opening collect", |log| {
+            answered_after(log, 0, "/api/net/net-mode-list").map(|i| i + 1)
+        });
+        // The opening collect is stamped after its last request closes, so the
+        // key goes down only once its snapshot has arrived.
+        loop {
+            assert!(Instant::now() < deadline, "no opening snapshot");
+            if let Ok(Ev::Snapshot { .. }) = ev_rx.recv_timeout(Duration::from_millis(50)) {
+                break;
+            }
+        }
+        // A held key repeats at about thirty presses a second.
+        let repeat = Duration::from_millis(33);
+        let first_press = Instant::now();
+        let mut next_press = first_press;
+        let mut landed = false;
+        while !landed {
+            assert!(
+                Instant::now() < deadline,
+                "a slow tier never landed under a held key"
+            );
+            if Instant::now() >= next_press {
+                cmd_tx.send(Cmd::Refresh).unwrap();
+                next_press += repeat;
+            }
+            let wait = next_press.saturating_duration_since(Instant::now());
+            if let Ok(Ev::Snapshot { stamps, .. }) = ev_rx.recv_timeout(wait) {
+                landed = [Tier::Clients, Tier::Static]
+                    .iter()
+                    .all(|t| stamps.get(*t).is_some_and(|at| at > first_press));
+            }
+        }
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(0);
+        let _ = cmd_tx.send(Cmd::Stop(ack_tx));
+        let _ = ack_rx.recv_timeout(Duration::from_secs(10));
+        let _ = worker.join();
+        let log = mock.requests();
+        let paths: Vec<_> = log[opening..].iter().map(|r| r.path.as_str()).collect();
+        assert!(
+            answered_after(&log, opening, "/api/lan/HostInfo").is_some(),
+            "{paths:?}"
+        );
+        assert_eq!(
+            mock.posts(),
+            mock.logins() + mock.logouts(),
+            "login and logout only"
+        );
+    }
+
+    /// A timing line names the tier, the stage's endpoints and a result class;
+    /// an error's text, which can carry the router address, never appears.
+    #[test]
+    fn a_timing_line_carries_offsets_and_classes_only() {
+        let read: Result<(), ApiError> = Err(ApiError::Network("192.0.2.1 timed out".into()));
+        let line = timing_line(&EndpointTiming {
+            at: 4_100,
+            tier: Tier::Clients,
+            stage: 0,
+            deadline: 4_000,
+            late_ms: 0,
+            took_ms: 1_191,
+            fail_p95_ms: 0,
+            result: result_kind(&read),
+        });
+        assert_eq!(
+            line,
+            "at_ms=4100 tier=clients stage=0 endpoints=wlan/host-list deadline_ms=4000 \
+             late_ms=0 took_ms=1191 fail_p95_ms=0 result=network"
+        );
+        assert!(!line.contains("192.0.2.1"));
+    }
+
+    /// The log file is created owner-only, appended to, and moved aside once
+    /// it passes its cap, so two files bound it.
+    #[test]
+    fn the_timing_log_is_private_and_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rw-timing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("timing.log");
+        append_timing(&path, "one").expect("append");
+        append_timing(&path, "two").expect("append");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.set_len(TIMING_LOG_MAX_BYTES).unwrap();
+        append_timing(&path, "three").expect("append after the cap");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
+        let rotated = dir.join("timing.log.1");
+        assert_eq!(
+            std::fs::metadata(&rotated).unwrap().len(),
+            TIMING_LOG_MAX_BYTES
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Unset, the log has no path and a write touches nothing.
+    #[test]
+    fn an_unset_timing_log_writes_nothing() {
+        let log = TimingLog {
+            path: None,
+            origin: Instant::now(),
+        };
+        let dir = std::env::temp_dir().join(format!("rw-timing-unset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd_before = std::fs::read_dir(&dir).unwrap().count();
+        log.write(&EndpointTiming {
+            at: 0,
+            tier: Tier::Radio,
+            stage: 0,
+            deadline: 0,
+            late_ms: 0,
+            took_ms: 0,
+            fail_p95_ms: 0,
+            result: "ok",
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), cwd_before);
+        assert!(log.path.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The policy table: one command of each kind, and the side it falls on.

@@ -300,6 +300,14 @@ fn newest_first(a: &Entry, b: &Entry) -> std::cmp::Ordering {
         .then(b.started_unix.cmp(&a.started_unix))
 }
 
+/// The most recent saved test, whatever order `rows` holds: every view that
+/// names "the last test" asks here, so two tabs cannot name different ones.
+/// Rows with the same stamps resolve to the earlier one in `rows`, the same
+/// row the sorted list shows on top.
+pub fn latest_saved(rows: &[Entry]) -> Option<&Entry> {
+    rows.iter().min_by(|a, b| newest_first(a, b))
+}
+
 fn combine(parts: Vec<String>) -> Option<String> {
     if parts.is_empty() {
         None
@@ -600,6 +608,45 @@ mod tests {
         e.started_unix = ended.saturating_sub(18);
         e.download_bps = down;
         e
+    }
+
+    #[test]
+    fn latest_saved_is_the_newest_in_any_order() {
+        assert!(latest_saved(&[]).is_none());
+        let one = [entry(5, 1.0)];
+        assert_eq!(latest_saved(&one).unwrap().download_bps, 1.0);
+        // newest first, oldest first and shuffled all pick the same row
+        let newest_first_rows = [entry(30, 3.0), entry(20, 2.0), entry(10, 1.0)];
+        let oldest_first_rows = [entry(10, 1.0), entry(20, 2.0), entry(30, 3.0)];
+        let shuffled = [entry(20, 2.0), entry(30, 3.0), entry(10, 1.0)];
+        for rows in [&newest_first_rows[..], &oldest_first_rows, &shuffled] {
+            assert_eq!(latest_saved(rows).unwrap().download_bps, 3.0);
+        }
+        // identical stamps: the earlier row, the one the sorted list shows on top
+        let tie = [entry(30, 7.0), entry(30, 8.0)];
+        assert_eq!(latest_saved(&tie).unwrap().download_bps, 7.0);
+        // same end, later start wins, as in the sorted list
+        let mut late_start = entry(30, 9.0);
+        late_start.started_unix = 29;
+        let rows = [entry(30, 4.0), late_start];
+        assert_eq!(latest_saved(&rows).unwrap().download_bps, 9.0);
+    }
+
+    #[test]
+    fn latest_saved_matches_the_top_row_after_a_reload() {
+        let file = scratch("latest");
+        let path = file.as_ref();
+        // appended oldest first, the way the file grows
+        let mut text = String::new();
+        for (ended, down) in [(10, 1.0), (30, 3.0), (20, 2.0)] {
+            text.push_str(&serde_json::to_string(&entry(ended, down)).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(path, text).unwrap();
+        let loaded = load(path);
+        let top = loaded.rows.first().expect("rows");
+        assert_eq!(top.download_bps, 3.0);
+        assert_eq!(latest_saved(&loaded.rows).unwrap().download_bps, 3.0);
     }
 
     #[test]
