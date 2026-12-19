@@ -86,7 +86,8 @@ The Network tab opens a workspace of six pages, moved with `Left` and `Right`.
 - **Rendering.** Every page draws with ratatui text cells, and the charts use a
   Unicode Solid line that keeps the terminal's own background. In Kitty, the
   Latency chart can be drawn as an anti-aliased RGBA image by setting
-  `app.kitty_latency = true`; it is off by default and nothing else needs it.
+  `app.kitty_latency = true`, and `app.kitty_bars = true` draws transparent gaps
+  between chart columns; both are off by default and nothing else needs them.
 - **No new dependencies.** The workspace is built on the crates routwatch already
   used.
 

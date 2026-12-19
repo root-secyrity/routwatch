@@ -888,13 +888,13 @@ fn the_throughput_paints_solid_columns_on_the_map_grid() {
         let a = app(samples);
         let tput = throughput_frame(&a, width, 12);
         let map = map_frame(&a, width);
-        for row in [row_of(&tput, "↓ down"), row_of(&tput, "↑ up")] {
+        for row in [row_of(&tput, "│ ↓ "), row_of(&tput, "│ ↑ ")] {
             for ch in row.chars().filter(|c| !c.is_ascii() && !"│↓↑".contains(*c)) {
                 assert!(is_bar(ch), "{width}: the strip paints {ch:?}: {row}");
             }
         }
         // The bottom row of the download band always draws a floor glyph.
-        let floor = row_of(&tput, "│ 0 ");
+        let floor = row_of(&tput, "│  0 ");
         let map_row = row_of(&map, "▍RSRP");
         assert_eq!(
             floor.chars().position(is_bar),
@@ -1022,7 +1022,7 @@ fn signal_map_and_throughput_share_one_time_axis() {
     for samples in [40, 120] {
         for (w, h) in [(120u16, 42u16), (100, 46), (86, 60)] {
             let frame = render_to_string(&app(samples), w, h);
-            let down_row = row_of(&frame, "↓ down");
+            let down_row = row_of(&frame, "│ ↓ ");
             let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
             // Absolute column of the first drawn cell in each row: the two
             // plots must start their bar on the same column, not merely look
@@ -1042,21 +1042,28 @@ fn signal_map_and_throughput_share_one_time_axis() {
     }
 }
 
-/// Each direction is drawn to its own peak: an upload a twentieth of the
-/// download still fills a whole cell on the top row of its own band.
+/// Each direction is drawn to its own scale: an upload a twentieth of the
+/// download gets a ceiling a twentieth as high, so its band paints the same
+/// heights as the download band instead of a sliver on the floor.
 #[test]
 fn each_throughput_band_reaches_its_own_peak() {
     let mut a = app(120);
     let dl: Vec<f64> = a.history_dl.iter().copied().collect();
     a.history_ul = dl.iter().map(|v| v / 20.0).collect();
     let frame = render_to_string(&a, 120, 46);
-    for label in ["↓ down", "↑ up"] {
-        let row = row_of(&frame, label);
-        assert!(
-            row.contains('█'),
-            "{label}: no full cell on the top row of its band, so it is not drawn to its own peak\n{frame}"
-        );
-    }
+    let bars = |label: &str| -> String {
+        row_of(&frame, label)
+            .chars()
+            .filter(|c| is_bar(*c))
+            .collect()
+    };
+    let (down, up) = (bars("│ ↓ "), bars("│ ↑ "));
+    assert!(!down.is_empty(), "the download top row paints:\n{frame}");
+    assert_eq!(down, up, "the upload is drawn to its own scale:\n{frame}");
+    assert!(
+        frame.contains("↓ 10M") && frame.contains("↑ 500k"),
+        "{frame}"
+    );
 }
 
 /// THROUGHPUT draws solid bars for both directions, and the newest read
@@ -1064,7 +1071,7 @@ fn each_throughput_band_reaches_its_own_peak() {
 #[test]
 fn throughput_still_renders_and_still_shares_the_time_axis() {
     let frame = render_to_string(&app(120), 120, 42);
-    for row in [row_of(&frame, "↓ down"), row_of(&frame, "↑ up")] {
+    for row in [row_of(&frame, "│ ↓ "), row_of(&frame, "│ ↑ ")] {
         let painted: Vec<char> = row
             .chars()
             .filter(|c| !c.is_whitespace() && !"│↓↑·".contains(*c) && !c.is_ascii())
@@ -1082,7 +1089,7 @@ fn throughput_still_renders_and_still_shares_the_time_axis() {
             .rposition(|c| is_bar(*c))
     };
     let map_row = row_in(&frame, "SIGNAL MAP", "▍RSRP");
-    let down_row = row_of(&frame, "↓ down");
+    let down_row = row_of(&frame, "│ ↓ ");
     assert_eq!(
         last(map_row),
         last(down_row),
@@ -1393,7 +1400,7 @@ fn a_short_record_draws_only_the_samples_it_has() {
     // window blank instead of stretching ten samples across 240 seconds.
     let a = app(10);
     let tput = throughput_frame(&a, 200, 12);
-    let floor: Vec<char> = row_of(&tput, "│ 0 ").chars().collect();
+    let floor: Vec<char> = row_of(&tput, "│  0 ").chars().collect();
     let cells = &floor[1 + GUTTER_W..floor.len() - 1 - GAP_W - STATS_W];
     let first = cells.iter().position(|c| is_bar(*c)).expect("a bar");
     assert!(

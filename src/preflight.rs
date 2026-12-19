@@ -57,7 +57,7 @@ pub fn for_intent(intent: &WriteIntent, snap: Option<&Snapshot>) -> Preflight {
                 ));
                 rows.push((
                     "clients".to_string(),
-                    format!("{} associated", s.clients.len()),
+                    format!("{} associated", s.wifi_count_text()),
                 ));
             }
             Preflight {

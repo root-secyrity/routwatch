@@ -33,7 +33,23 @@ Exit codes: `0` ok Â· `1` router or write failure (the real reason is printed) Â
 The Waybar `class` is one of `good`, `fair`, `poor`, `unknown` (a live link the
 firmware gives no RSRP for) or `offline` (no link). `status --json` reports
 `dl_bps` and `ul_bps` in bits per second, and `clients_known` is false when the
-firmware refused the host list instead of printing a fake zero.
+firmware refused the host list instead of printing a fake zero. `clients` counts
+the Wi-Fi list. `wifi_clients_missing` and `lan_clients_missing` are always
+present: `true` means this frame carries no measured list for that source (its
+latest read failed without a refusal, or, for the cable list, the frame holds
+none), so `clients` is not a measured count (0, or the last list read). A refusal
+is not missing: it stays in `clients_known`. `clients_source` names both lists
+together: `complete` (every list the firmware exposes was read), `partial` (one
+read, one missing), `missing` (none read, one or both missing) or `unsupported`
+(both refused). A list that
+answered empty is read: `clients: 0` with `clients_source: "complete"` is a
+measured zero. The tooltip, `status` and the `e` report print `n/a` for a list
+that was not read and `N held` for one that shows the last list read. `dl_rate_missing`
+and `ul_rate_missing` are always present: `true` means the router left that
+rate out or sent something that is not a number, and the matching `*_bps` then
+holds `0` only to keep its numeric type, not a measured zero. The two
+directions are judged on their own. The Waybar tooltip prints `n/a` for such a
+rate; its structure is unchanged.
 
 `cells list --json` (no network, no config) prints one array of the records the
 catalog holds, newest `last_seen` first. The keys are fixed:

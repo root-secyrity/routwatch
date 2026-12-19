@@ -96,6 +96,17 @@ fn note_unsupported(seen: &mut Vec<String>, id: &str, e: &ApiError) {
     }
 }
 
+/// Record whether the latest read of a kept document (a client list, the band
+/// catalog, the month counter) answered. A refusal is already in
+/// `unsupported`; any other failure marks it unread, so the kept copy is shown
+/// as held and never read as a fresh observation.
+fn note_unread(unread: &mut Vec<String>, id: &str, answered: bool) {
+    unread.retain(|u| u != id);
+    if !answered {
+        unread.push(id.to_string());
+    }
+}
+
 /// `collect` with no observer: the CLI and every existing call site.
 pub fn collect(c: &mut HuaweiClient, ip: &str) -> Result<Snapshot, ApiError> {
     collect_traced(c, ip, &mut |_, _| {})
@@ -143,20 +154,30 @@ pub fn collect_traced(
             None
         }
     };
+    let mut unread = Vec::new();
+    let (mut wifi_read_at, mut wired_read_at) = (0, 0);
     let clients = match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
-        Ok(node) => parse::parse_clients(&node),
+        Ok(node) => {
+            wifi_read_at = crate::record::now_unix();
+            parse::parse_clients(&node)
+        }
         Err(e) => {
             note_unsupported(&mut unsupported, "clients", &e);
+            note_unread(&mut unread, "clients", is_endpoint_refusal(&e));
             Vec::new()
         }
     };
     let (wired_hosts, known_hosts) = match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
-        Ok(node) => (
-            Some(parse::parse_wired_hosts(&node)),
-            Some(parse::inactive_hosts(&node)),
-        ),
+        Ok(node) => {
+            wired_read_at = crate::record::now_unix();
+            (
+                Some(parse::parse_wired_hosts(&node)),
+                Some(parse::inactive_hosts(&node)),
+            )
+        }
         Err(e) => {
             note_unsupported(&mut unsupported, "wired", &e);
+            note_unread(&mut unread, "wired", is_endpoint_refusal(&e));
             (None, None)
         }
     };
@@ -184,7 +205,13 @@ pub fn collect_traced(
                     catalog.network_all.map(bands::to_hex),
                 )
             }
-            Err(_) => (Vec::new(), None, None),
+            // One read has no previous catalog to keep, so the catalog is empty,
+            // and a failure that is not a refusal names the gap as the staged
+            // path does.
+            Err(e) => {
+                note_unread(&mut unread, "bands", is_endpoint_refusal(&e));
+                (Vec::new(), None, None)
+            }
         };
 
     let snap = Snapshot {
@@ -210,6 +237,9 @@ pub fn collect_traced(
         quota,
         wired_hosts,
         known_hosts,
+        unread,
+        wifi_read_at,
+        wired_read_at,
     };
     // Best effort, and silent on purpose: a log that cannot be written must not
     // fail a `status` the user asked for. `ROUTWATCH_DISABLE_SIGNAL_LOG` is the
@@ -274,43 +304,132 @@ pub fn collect_tier(
                 crate::cells::record_cell(snap, at);
             }
         }
-        Tier::Clients => {
+        tier => {
+            for stage in 0..stage_count(tier) {
+                collect_stage(c, snap, tier, stage, now, trace)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The stages a tier is read in. The radio tier is one read; a slow tier is
+/// split so that each stage fits the slack a radio period leaves, and the
+/// worker runs one stage per radio period instead of the whole tier at once.
+pub fn stage_count(tier: crate::worker::Tier) -> usize {
+    use crate::worker::Tier;
+    match tier {
+        Tier::Radio => 1,
+        Tier::Clients => CLIENT_STAGES.len(),
+        Tier::Static => DEVICE_STAGES.len(),
+    }
+}
+
+/// The endpoints of each client stage, in the order they are read.
+pub const CLIENT_STAGES: [&str; 2] = ["wlan/host-list", "lan/HostInfo"];
+
+/// The endpoints of each device stage, in the order they are read.
+pub const DEVICE_STAGES: [&str; 4] = [
+    "net/current-plmn+device/information+net/net-mode",
+    "device/temperature+monitoring/month_statistics+monitoring/start_date",
+    "sms/sms-count+dhcp/settings+dhcp/feature-switch",
+    "net/net-mode-list",
+];
+
+/// The endpoints `stage` of `tier` reads, as the timing log names them.
+pub fn stage_name(tier: crate::worker::Tier, stage: usize) -> &'static str {
+    use crate::worker::Tier;
+    match tier {
+        Tier::Radio => "device/signal+monitoring/status+monitoring/traffic-statistics",
+        Tier::Clients => CLIENT_STAGES.get(stage).copied().unwrap_or(""),
+        Tier::Static => DEVICE_STAGES.get(stage).copied().unwrap_or(""),
+    }
+}
+
+/// What one stage read of the endpoints it owns.
+///
+/// A stage that kept its last value because a read failed is not an error: the
+/// tier still lands, with the list marked unread. It is not a measurement either,
+/// so its duration describes a failure and the scheduler must not learn a stage
+/// length from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageRead {
+    /// Every endpoint the stage owns answered, or refused and is named in
+    /// `unsupported`.
+    Answered,
+    /// A read failed without a refusal and the stage kept the last value under
+    /// this id.
+    Held(&'static str),
+}
+
+/// One stage of a slow tier into `snap`. A stage writes only fields its tier
+/// owns, so a caller that stages into a copy can merge the copy back with
+/// [`merge_tier`] once every stage has answered.
+pub fn collect_stage(
+    c: &mut HuaweiClient,
+    snap: &mut Snapshot,
+    tier: crate::worker::Tier,
+    stage: usize,
+    now: &dyn Fn() -> u64,
+    trace: &mut impl FnMut(Phase, PhaseState),
+) -> Result<StageRead, ApiError> {
+    use crate::worker::Tier;
+    let mut read = StageRead::Answered;
+    match (tier, stage) {
+        (Tier::Radio, _) => {
+            return collect_tier(c, snap, tier, now, trace).map(|()| StageRead::Answered)
+        }
+        (Tier::Clients, 0) => {
             match step(trace, Phase::Clients, || c.get("wlan/host-list")) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "clients");
+                    note_unread(&mut snap.unread, "clients", true);
                     snap.clients = parse::parse_clients(&node);
+                    snap.wifi_read_at = now();
                 }
                 Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "clients", &e);
+                    note_unread(&mut snap.unread, "clients", true);
                     snap.clients = Vec::new();
                 }
                 // A busy or dropped read says nothing about who is connected:
-                // the last list stays until a read answers.
-                Err(_) => {}
-            }
-            // The cable hosts, read after the Wi-Fi list so the refusal order
-            // in `unsupported` matches the one-shot collect.
-            match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
-                Ok(node) => {
-                    snap.unsupported.retain(|id| id != "wired");
-                    snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
-                    snap.known_hosts = Some(parse::inactive_hosts(&node));
+                // the last list stays until a read answers, marked unread.
+                Err(_) => {
+                    note_unread(&mut snap.unread, "clients", false);
+                    read = StageRead::Held("clients");
                 }
-                Err(e) if is_endpoint_refusal(&e) => {
-                    note_unsupported(&mut snap.unsupported, "wired", &e);
-                    snap.wired_hosts = None;
-                    snap.known_hosts = None;
-                }
-                // A failed read cannot replace a measured list with an unknown one.
-                Err(_) => {}
             }
         }
-        Tier::Static => {
+        // The cable hosts, read after the Wi-Fi list as the one-shot collect
+        // reads them.
+        (Tier::Clients, _) => match step(trace, Phase::Clients, || c.get("lan/HostInfo")) {
+            Ok(node) => {
+                snap.unsupported.retain(|id| id != "wired");
+                note_unread(&mut snap.unread, "wired", true);
+                snap.wired_hosts = Some(parse::parse_wired_hosts(&node));
+                snap.known_hosts = Some(parse::inactive_hosts(&node));
+                snap.wired_read_at = now();
+            }
+            Err(e) if is_endpoint_refusal(&e) => {
+                note_unsupported(&mut snap.unsupported, "wired", &e);
+                note_unread(&mut snap.unread, "wired", true);
+                snap.wired_hosts = None;
+                snap.known_hosts = None;
+            }
+            // A failed read cannot replace a measured list with an unknown one.
+            Err(_) => {
+                note_unread(&mut snap.unread, "wired", false);
+                read = StageRead::Held("wired");
+            }
+        },
+        (Tier::Static, 0) => {
             snap.plmn = parse::parse_plmn(&step(trace, Phase::Plmn, || c.get("net/current-plmn"))?);
             snap.device =
                 parse::parse_device(&step(trace, Phase::Device, || c.get("device/information"))?);
             snap.net_mode =
                 parse::parse_net_mode(&step(trace, Phase::NetMode, || c.get("net/net-mode"))?);
+        }
+        (Tier::Static, 1) => {
             // Optional sensor: a firmware without it answers an error, which is
             // not a failed scan - the TEMP tile simply does not exist.
             snap.temperature = step(trace, Phase::Device, || c.get("device/temperature").ok())
@@ -322,22 +441,38 @@ pub fn collect_tier(
             }) {
                 Ok(node) => {
                     snap.unsupported.retain(|id| id != "quota");
+                    note_unread(&mut snap.unread, "quota", true);
                     let start = step(trace, Phase::Traffic, || {
                         c.get("monitoring/start_date").ok()
                     });
                     let mut quota = parse::parse_quota(&node, start.as_ref());
                     quota.read_at = now();
-                    snap.quota = Some(quota);
+                    // A held quota keeps the last sound figure
+                    // (`Quota::month_missing`).
+                    if quota.month_missing && snap.quota.as_ref().is_some_and(|q| !q.month_missing)
+                    {
+                        read = StageRead::Held("quota");
+                        note_unread(&mut snap.unread, "quota", false);
+                    } else {
+                        snap.quota = Some(quota);
+                    }
                 }
                 Err(e) if is_endpoint_refusal(&e) => {
                     note_unsupported(&mut snap.unsupported, "quota", &e);
+                    note_unread(&mut snap.unread, "quota", true);
                     snap.quota = None;
                 }
                 // A failed read keeps the last counter on screen: a held
                 // figure says more than a blank row. It keeps its own
-                // `read_at`, so the ledger records no new reading of it.
-                Err(_) => {}
+                // `read_at`, so the ledger records no new reading of it, and
+                // it is named unread, so no budget reset stands on it.
+                Err(_) => {
+                    read = StageRead::Held("quota");
+                    note_unread(&mut snap.unread, "quota", false);
+                }
             }
+        }
+        (Tier::Static, 2) => {
             snap.sms = step(trace, Phase::Sms, || c.get("sms/sms-count").ok())
                 .map(|n| parse::parse_sms_count(&n));
             // The same flag the web UI checks before drawing the DNS fields.
@@ -347,28 +482,86 @@ pub fn collect_tier(
                     d.editable = c.dhcp_dns_editable();
                     d
                 });
-            let (supported, all_mask, network_mask) =
-                match step(trace, Phase::Bands, || c.get("net/net-mode-list")) {
-                    Ok(node) => {
-                        let catalog = bands::from_net_mode_list(&node);
-                        (
-                            catalog
-                                .defs
-                                .iter()
-                                .filter_map(|d| d.band.map(u32::from))
-                                .collect(),
-                            catalog.lte_all.map(bands::to_hex),
-                            catalog.network_all.map(bands::to_hex),
-                        )
-                    }
-                    Err(_) => (Vec::new(), None, None),
-                };
-            snap.supported_bands = supported;
-            snap.all_bands_mask = all_mask;
-            snap.network_bands_mask = network_mask;
+        }
+        (Tier::Static, _) => match step(trace, Phase::Bands, || c.get("net/net-mode-list")) {
+            Ok(node) => {
+                let catalog = bands::from_net_mode_list(&node);
+                note_unread(&mut snap.unread, "bands", true);
+                snap.supported_bands = catalog
+                    .defs
+                    .iter()
+                    .filter_map(|d| d.band.map(u32::from))
+                    .collect();
+                snap.all_bands_mask = catalog.lte_all.map(bands::to_hex);
+                snap.network_bands_mask = catalog.network_all.map(bands::to_hex);
+            }
+            Err(e) if is_endpoint_refusal(&e) => {
+                note_unread(&mut snap.unread, "bands", true);
+                snap.supported_bands = Vec::new();
+                snap.all_bands_mask = None;
+                snap.network_bands_mask = None;
+            }
+            // A dropped read is not a firmware without bands: the last catalog
+            // stays, marked unread. A band write cannot lean on it alone, since
+            // every write is verified by reading the router back.
+            Err(_) => {
+                note_unread(&mut snap.unread, "bands", false);
+                read = StageRead::Held("bands");
+            }
+        },
+    }
+    Ok(read)
+}
+
+/// The ids in `unsupported` and `unread` a tier answers for.
+fn tier_ids(tier: crate::worker::Tier) -> &'static [&'static str] {
+    use crate::worker::Tier;
+    match tier {
+        Tier::Radio => &[],
+        Tier::Clients => &["clients", "wired"],
+        Tier::Static => &["quota", "bands"],
+    }
+}
+
+/// Copies the fields `tier` owns from a staged copy into `dst`, and only those:
+/// the radio fields read since the copy was taken stay as `dst` has them, so a
+/// finished slow tier lands whole and never rolls a newer radio read back.
+pub fn merge_tier(dst: &mut Snapshot, staged: &Snapshot, tier: crate::worker::Tier) {
+    use crate::worker::Tier;
+    match tier {
+        Tier::Radio => {
+            dst.signal = staged.signal.clone();
+            dst.connection = staged.connection.clone();
+            dst.traffic = staged.traffic.clone();
+        }
+        Tier::Clients => {
+            dst.clients = staged.clients.clone();
+            dst.wired_hosts = staged.wired_hosts.clone();
+            dst.known_hosts = staged.known_hosts.clone();
+            dst.wifi_read_at = staged.wifi_read_at;
+            dst.wired_read_at = staged.wired_read_at;
+        }
+        Tier::Static => {
+            dst.plmn = staged.plmn.clone();
+            dst.device = staged.device.clone();
+            dst.net_mode = staged.net_mode.clone();
+            dst.temperature = staged.temperature;
+            dst.quota = staged.quota.clone();
+            dst.sms = staged.sms.clone();
+            dst.dns = staged.dns.clone();
+            dst.supported_bands = staged.supported_bands.clone();
+            dst.all_bands_mask = staged.all_bands_mask.clone();
+            dst.network_bands_mask = staged.network_bands_mask.clone();
         }
     }
-    Ok(())
+    let ids = tier_ids(tier);
+    for (to, from) in [
+        (&mut dst.unsupported, &staged.unsupported),
+        (&mut dst.unread, &staged.unread),
+    ] {
+        to.retain(|id| !ids.contains(&id.as_str()));
+        to.extend(from.iter().filter(|id| ids.contains(&id.as_str())).cloned());
+    }
 }
 
 /// Lazily-fetched extras (opened by the SMS/Device tabs, the `R` key, or `sms`).
@@ -909,17 +1102,25 @@ pub fn status_waybar(snap: Option<&Snapshot>, err: Option<&str>) -> WaybarStatus
     ));
     tooltip.push(format!(
         "↓ {} · ↑ {}",
-        crate::ui::widgets::bps(s.traffic.dl_rate_bytes as f64),
-        crate::ui::widgets::bps(s.traffic.ul_rate_bytes as f64)
+        crate::ui::widgets::rate_text(s.traffic.dl_rate_bytes, s.traffic.dl_rate_missing),
+        crate::ui::widgets::rate_text(s.traffic.ul_rate_bytes, s.traffic.ul_rate_missing)
     ));
     tooltip.push(format!(
         "session ↓ {} · ↑ {}",
-        waybar_bytes(s.traffic.session_dl_bytes),
-        waybar_bytes(s.traffic.session_ul_bytes)
+        if s.traffic.session_missing {
+            "n/a".into()
+        } else {
+            waybar_bytes(s.traffic.session_dl_bytes)
+        },
+        if s.traffic.session_missing {
+            "n/a".into()
+        } else {
+            waybar_bytes(s.traffic.session_ul_bytes)
+        }
     ));
     tooltip.push(format!(
         "{} clients · mode {}",
-        s.clients.len(),
+        s.wifi_count_text(),
         s.net_mode
             .network_mode
             .clone()
@@ -954,12 +1155,19 @@ pub fn status_json(s: &Snapshot) -> serde_json::Value {
         "band": s.signal.band,
         "dl_mhz": s.signal.dl_mhz,
         "pci": s.signal.pci,
-        "dl_bps": s.traffic.dl_rate_bytes * 8,
-        "ul_bps": s.traffic.ul_rate_bytes * 8,
+        // A missing rate keeps the numeric 0 for existing consumers and says
+        // so in its own flag; each direction stands alone.
+        "dl_bps": if s.traffic.dl_rate_missing { 0 } else { s.traffic.dl_rate_bytes.saturating_mul(8) },
+        "ul_bps": if s.traffic.ul_rate_missing { 0 } else { s.traffic.ul_rate_bytes.saturating_mul(8) },
+        "dl_rate_missing": s.traffic.dl_rate_missing,
+        "ul_rate_missing": s.traffic.ul_rate_missing,
         "session_dl_bytes": s.traffic.session_dl_bytes,
         "session_ul_bytes": s.traffic.session_ul_bytes,
         "clients": s.clients.len(),
         "clients_known": !s.unsupported.iter().any(|u| u == "clients"),
+        "wifi_clients_missing": s.client_source("clients") == crate::model::ClientSource::Missing,
+        "lan_clients_missing": s.client_source("wired") == crate::model::ClientSource::Missing,
+        "clients_source": s.clients_source(),
         "net_mode": s.net_mode.network_mode,
         "dns_primary": s.dns.as_ref().and_then(|d| d.primary.clone()),
         // Null on a firmware that refuses the month counters; an object when it
@@ -1032,6 +1240,22 @@ mod status_tests {
         assert!(!w.tooltip.contains("GiB"), "{}", w.tooltip);
     }
 
+    /// A session counter the read did not carry prints `n/a` in the tooltip,
+    /// and the JSON keeps its numeric 0 with the key set unchanged.
+    #[test]
+    fn a_missing_session_counter_is_not_zero_used() {
+        let mut s = snap_with(Some(-96.0), false, None);
+        s.traffic.session_missing = true;
+        let w = status_waybar(Some(&s), None);
+        assert!(w.tooltip.contains("session ↓ n/a · ↑ n/a"), "{}", w.tooltip);
+        let v = status_json(&s);
+        assert_eq!(v["session_dl_bytes"], 0);
+        assert!(
+            v.get("session_missing").is_none(),
+            "no new key in status --json"
+        );
+    }
+
     #[test]
     fn waybar_prefers_nr_when_endc_carries_it() {
         let s = snap_with(Some(-96.0), true, Some(-115.0));
@@ -1075,6 +1299,36 @@ mod status_tests {
         let v = status_json(&s);
         assert_eq!(v["dl_bps"], 8_000);
         assert_eq!(v["ul_bps"], 2_000);
+        assert_eq!(v["dl_rate_missing"], false);
+        assert_eq!(v["ul_rate_missing"], false);
+    }
+
+    #[test]
+    fn status_rate_flags_keep_each_direction_apart() {
+        // (dl bytes, dl missing, ul bytes, ul missing) -> (dl_bps, ul_bps)
+        let cases = [
+            ((1_000, false, 250, false), (8_000, 2_000)),
+            ((0, false, 0, false), (0, 0)),
+            ((0, true, 250, false), (0, 2_000)),
+            ((1_000, false, 0, true), (8_000, 0)),
+            ((0, true, 0, true), (0, 0)),
+        ];
+        for ((dl, dm, ul, um), (dl_bps, ul_bps)) in cases {
+            let mut s = snap_with(Some(-96.0), false, None);
+            s.traffic.dl_rate_bytes = dl;
+            s.traffic.dl_rate_missing = dm;
+            s.traffic.ul_rate_bytes = ul;
+            s.traffic.ul_rate_missing = um;
+            let v = status_json(&s);
+            assert_eq!(v["dl_bps"], dl_bps);
+            assert_eq!(v["ul_bps"], ul_bps);
+            assert_eq!(v["dl_rate_missing"], dm, "the flag is always emitted");
+            assert_eq!(v["ul_rate_missing"], um, "the flag is always emitted");
+            let tip = status_waybar(Some(&s), None).tooltip;
+            assert_eq!(tip.contains("↓ n/a"), dm, "{tip}");
+            assert_eq!(tip.contains("↑ n/a"), um, "{tip}");
+            assert!(!tip.contains("NaN"), "{tip}");
+        }
     }
 
     #[test]
@@ -1120,6 +1374,153 @@ mod status_tests {
             );
         }
         assert!(!text.contains('\n'), "status --json is one line");
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum List {
+        Read,
+        Empty,
+        Failed,
+        Held,
+        Refused,
+    }
+
+    /// A frame whose Wi-Fi and cable lists stand as named, the way
+    /// `collect_traced` and `collect_stage` leave them.
+    fn with_lists(wifi: List, lan: List) -> Snapshot {
+        let mut s = snap_with(Some(-96.0), false, None);
+        s.clients = match wifi {
+            List::Read | List::Held => vec![crate::model::Client::default(); 2],
+            _ => Vec::new(),
+        };
+        s.wired_hosts = match lan {
+            List::Read | List::Held => Some(vec![crate::model::WiredHost::default(); 3]),
+            List::Empty => Some(Vec::new()),
+            List::Failed | List::Refused => None,
+        };
+        for (id, l) in [("clients", wifi), ("wired", lan)] {
+            match l {
+                List::Failed | List::Held => s.unread.push(id.into()),
+                List::Refused => s.unsupported.push(id.into()),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// Every Wi-Fi x cable combination: the JSON keeps `clients` and
+    /// `clients_known` as they were, `wifi_clients_missing` and
+    /// `lan_clients_missing` name a failed list, and no
+    /// human surface shows a failed list as a confirmed zero while a read
+    /// empty list stays 0.
+    #[test]
+    fn every_client_source_combination_is_named() {
+        use List::*;
+        let all = [Read, Empty, Failed, Held, Refused];
+        for wifi in all {
+            for lan in all {
+                let s = with_lists(wifi, lan);
+                let v = status_json(&s);
+                let tag = format!("{wifi:?} x {lan:?}");
+                assert_eq!(v["clients"], s.clients.len(), "{tag}");
+                assert_eq!(v["clients_known"], !matches!(wifi, Refused), "{tag}");
+                assert_eq!(
+                    v["wifi_clients_missing"],
+                    matches!(wifi, Failed | Held),
+                    "{tag}"
+                );
+                assert_eq!(
+                    v["lan_clients_missing"],
+                    matches!(lan, Failed | Held),
+                    "{tag}"
+                );
+                // Rows Wi-Fi Read, Empty, Failed, Held, Refused; columns the
+                // cable list in the same order.
+                const SOURCE: [[&str; 5]; 5] = [
+                    ["complete", "complete", "partial", "partial", "complete"],
+                    ["complete", "complete", "partial", "partial", "complete"],
+                    ["partial", "partial", "missing", "missing", "missing"],
+                    ["partial", "partial", "missing", "missing", "missing"],
+                    ["complete", "complete", "missing", "missing", "unsupported"],
+                ];
+                let ix = |l: List| l as usize;
+                assert_eq!(v["clients_source"], SOURCE[ix(wifi)][ix(lan)], "{tag}");
+
+                let words = s.wifi_count_text();
+                let want_words = match wifi {
+                    Read => "2",
+                    Empty => "0",
+                    Failed | Refused => "n/a",
+                    Held => "2 held",
+                };
+                assert_eq!(words, want_words, "{tag}");
+                let tip = status_waybar(Some(&s), None).tooltip;
+                assert!(
+                    tip.contains(&format!("{want_words} clients")),
+                    "{tag}: {tip}"
+                );
+
+                let report = crate::report::markdown(&s, 0, crate::report::Redaction::redacted());
+                assert!(
+                    report.contains(&format!("- clients: {want_words}\n")),
+                    "{tag}: {report}"
+                );
+                let wired_line = match lan {
+                    Read => Some("- wired: 3\n"),
+                    Empty => Some("- wired: 0\n"),
+                    Failed => Some("- wired: n/a"),
+                    Held => Some("- wired: 3 held"),
+                    Refused => None,
+                };
+                match wired_line {
+                    Some(line) => assert!(report.contains(line), "{tag}: {report}"),
+                    None => assert!(!report.contains("- wired:"), "{tag}: {report}"),
+                }
+            }
+        }
+    }
+
+    /// The top-level key set is the public contract a status bar parses.
+    #[test]
+    fn status_json_keeps_its_key_set() {
+        let v = status_json(&Snapshot::default());
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        keys.sort_unstable();
+        let mut want = vec![
+            "band",
+            "clients",
+            "clients_known",
+            "clients_source",
+            "dl_bps",
+            "dl_mhz",
+            "dl_rate_missing",
+            "dns_primary",
+            "endc",
+            "generated_at",
+            "net_mode",
+            "net_type",
+            "nr_band",
+            "nr_bars",
+            "nr_rsrp_dbm",
+            "nr_sinr_db",
+            "operator",
+            "operator_numeric",
+            "pci",
+            "quota",
+            "router",
+            "rsrp_dbm",
+            "rsrq_db",
+            "rssi_dbm",
+            "session_dl_bytes",
+            "session_ul_bytes",
+            "sinr_db",
+            "ul_bps",
+            "ul_rate_missing",
+            "wifi_clients_missing",
+            "lan_clients_missing",
+        ];
+        want.sort_unstable();
+        assert_eq!(keys, want);
     }
 
     #[test]
@@ -1356,5 +1757,305 @@ mod phase_tests {
         for (i, phase) in Phase::ALL.iter().enumerate() {
             assert_eq!(phase.index(), i, "{phase:?} is out of order");
         }
+    }
+}
+
+#[cfg(test)]
+mod stage_read_tests {
+    use super::*;
+    use crate::mock_cpe::{MockCpe, Profile};
+    use crate::worker::Tier;
+
+    const BUSY: &str = "<error><code>100004</code><message></message></error>";
+    const REFUSED: &str = "<error><code>100003</code><message></message></error>";
+    /// Two LTE bands and the "All bands" rows, in the firmware's shape.
+    const CATALOG: &str = "<response><BandList><Band><Name>All bands</Name><Value>3fffffff</Value></Band></BandList><LTEBandList><LTEBand><Name>LTE BC1/LTE BC3</Name><Value>5</Value></LTEBand><LTEBand><Name>All bands</Name><Value>7fffffffffffffff</Value></LTEBand></LTEBandList></response>";
+
+    fn signed_in(profile: Profile) -> (MockCpe, HuaweiClient) {
+        let mock = MockCpe::start(profile);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        (mock, c)
+    }
+
+    fn stage(
+        c: &mut HuaweiClient,
+        snap: &mut Snapshot,
+        tier: Tier,
+        n: usize,
+        at: u64,
+    ) -> Result<StageRead, ApiError> {
+        collect_stage(c, snap, tier, n, &|| at, &mut |_, _| {})
+    }
+
+    #[test]
+    fn a_dropped_list_is_held_and_keeps_its_read_time() {
+        let _home = crate::test_env::isolate_data_home("stage-wifi-drop");
+        let (_m, mut c) = signed_in(Profile::HostListReadError(0, ""));
+        let mut snap = Snapshot {
+            wifi_read_at: 900,
+            ..Default::default()
+        };
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 0, 1_000),
+            Ok(StageRead::Held("clients"))
+        );
+        assert!(snap.unread.iter().any(|u| u == "clients"));
+        assert_eq!(
+            snap.wifi_read_at, 900,
+            "a failed read must not date the list"
+        );
+
+        let (_m, mut c) = signed_in(Profile::WiredReadError(0, ""));
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 1, 1_000),
+            Ok(StageRead::Held("wired"))
+        );
+        assert!(snap.unread.iter().any(|u| u == "wired"));
+        assert_eq!(snap.wired_read_at, 0);
+    }
+
+    #[test]
+    fn each_list_is_dated_by_its_own_read() {
+        let _home = crate::test_env::isolate_data_home("stage-stamps");
+        let (_m, mut c) = signed_in(Profile::H122373);
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 0, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 1, 1_002),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!((snap.wifi_read_at, snap.wired_read_at), (1_000, 1_002));
+        let mut dst = Snapshot::default();
+        merge_tier(&mut dst, &snap, Tier::Clients);
+        assert_eq!((dst.wifi_read_at, dst.wired_read_at), (1_000, 1_002));
+    }
+
+    #[test]
+    fn a_refused_or_empty_list_is_an_answer() {
+        let _home = crate::test_env::isolate_data_home("stage-wifi-refused");
+        let (_m, mut c) = signed_in(Profile::NoHostList);
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 0, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.unsupported.iter().any(|u| u == "clients"));
+
+        let (mock, mut c) = signed_in(Profile::H122373);
+        mock.set_route(
+            "/api/wlan/host-list",
+            "<response><Hosts></Hosts></response>",
+        );
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Clients, 0, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.clients.is_empty());
+        assert!(
+            snap.unread.is_empty(),
+            "an empty list was read: {:?}",
+            snap.unread
+        );
+        assert_eq!(snap.wifi_read_at, 1_000);
+    }
+
+    #[test]
+    fn a_busy_month_counter_is_held() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-busy");
+        let (mock, mut c) = signed_in(Profile::Quota);
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Static, 1, 1_000),
+            Ok(StageRead::Answered)
+        );
+        let before = snap.quota.as_ref().map(|q| q.month_dl_bytes);
+        assert!(before.is_some());
+        mock.set_route("/api/monitoring/month_statistics", BUSY);
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Static, 1, 1_060),
+            Ok(StageRead::Held("quota"))
+        );
+        assert_eq!(snap.quota.as_ref().map(|q| q.month_dl_bytes), before);
+    }
+
+    /// A month counter of 100 GiB, with the field names of the mock's own
+    /// month document.
+    const MONTH_100G: &str = "<response><CurrentMonthDownload>107374182400</CurrentMonthDownload><CurrentMonthUpload>0</CurrentMonthUpload><MonthDuration>86400</MonthDuration></response>";
+    const MONTH_ZERO: &str = "<response><CurrentMonthDownload>0</CurrentMonthDownload><CurrentMonthUpload>0</CurrentMonthUpload><MonthDuration>0</MonthDuration></response>";
+    /// The document answered, the counter it carries did not.
+    const MONTH_BLANK: &str = "<response><MonthDuration>86400</MonthDuration></response>";
+
+    /// One month-counter stage through the worker's own path: the staged copy
+    /// starts from the published snapshot, the stage reads into it, the tier
+    /// merges back, and the app takes the result as a published frame.
+    fn quota_round(
+        c: &mut HuaweiClient,
+        app: &mut crate::app::App,
+        published: &mut Snapshot,
+        at: u64,
+    ) -> Result<StageRead, ApiError> {
+        let mut copy = published.clone();
+        let read = stage(c, &mut copy, Tier::Static, 1, at)?;
+        merge_tier(published, &copy, Tier::Static);
+        app.on_snapshot(published.clone(), 0);
+        Ok(read)
+    }
+
+    fn budget_app() -> crate::app::App {
+        crate::app::App::new(
+            crate::theme::Theme::get("terminal"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            1000,
+        )
+    }
+
+    fn first_frame() -> Snapshot {
+        let mut s = crate::app::fixture_snap();
+        s.quota = None;
+        s.unsupported.clear();
+        s.unread.clear();
+        s.traffic.totals_missing = false;
+        s.traffic.total_dl_bytes = 5_000;
+        s.traffic.total_ul_bytes = 0;
+        s
+    }
+
+    #[test]
+    fn a_held_month_counter_refuses_a_budget_reset() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-reset");
+        let (mock, mut c) = signed_in(Profile::Quota);
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        mock.set_route("/api/monitoring/month_statistics", MONTH_100G);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok((107_374_182_400, true)));
+        // A radio frame after a sound month read leaves the reset open.
+        merge_tier(&mut snap, &first_frame(), Tier::Radio);
+        app.on_snapshot(snap.clone(), 0);
+        assert_eq!(app.reset_sample(), Ok((107_374_182_400, true)));
+
+        for (why, body) in [("busy", BUSY), ("counter missing", MONTH_BLANK)] {
+            mock.set_route("/api/monitoring/month_statistics", body);
+            assert_eq!(
+                quota_round(&mut c, &mut app, &mut snap, 1_060),
+                Ok(StageRead::Held("quota")),
+                "{why}"
+            );
+            let held = snap.quota.as_ref().expect("the last figure stays");
+            assert_eq!(held.month_dl_bytes, 107_374_182_400, "{why}");
+            assert!(!held.month_missing, "{why}");
+            assert!(app.reset_sample().is_err(), "{why}: reset on a held figure");
+        }
+
+        mock.set_route("/api/monitoring/month_statistics", MONTH_ZERO);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_120),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok((0, true)), "a measured zero");
+    }
+
+    #[test]
+    fn a_timed_out_month_counter_refuses_a_budget_reset() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-timeout");
+        let mock = MockCpe::start(Profile::Quota);
+        let mut c = HuaweiClient::new(mock.addr(), 300);
+        c.login("admin", "demo").expect("mock login");
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        let sound = app.reset_sample().expect("a sound month read");
+        mock.delay("/api/monitoring/month_statistics", 900);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_060),
+            Ok(StageRead::Held("quota"))
+        );
+        assert!(app.reset_sample().is_err(), "reset on a timed-out read");
+        mock.delay("/api/monitoring/month_statistics", 0);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_120),
+            Ok(StageRead::Answered)
+        );
+        assert_eq!(app.reset_sample(), Ok(sound), "a recovered read");
+    }
+
+    #[test]
+    fn a_month_counter_never_read_or_refused_keeps_its_reset_rule() {
+        let _home = crate::test_env::isolate_data_home("stage-quota-first");
+        let (mock, mut c) = signed_in(Profile::Quota);
+        let mut app = budget_app();
+        let mut snap = first_frame();
+        mock.set_route("/api/monitoring/month_statistics", MONTH_BLANK);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_000),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.quota.as_ref().is_some_and(|q| q.month_missing));
+        assert!(app.reset_sample().is_err(), "no month figure was ever read");
+
+        mock.set_route("/api/monitoring/month_statistics", REFUSED);
+        assert_eq!(
+            quota_round(&mut c, &mut app, &mut snap, 1_060),
+            Ok(StageRead::Answered)
+        );
+        assert!(snap.quota.is_none());
+        assert_eq!(
+            app.reset_sample(),
+            Ok((5_000, false)),
+            "a refused counter resets on the lifetime totals"
+        );
+    }
+
+    #[test]
+    fn a_dropped_band_catalog_is_kept_and_named() {
+        let _home = crate::test_env::isolate_data_home("stage-bands");
+        let (mock, mut c) = signed_in(Profile::H122373);
+        mock.set_route("/api/net/net-mode-list", CATALOG);
+        let mut snap = Snapshot::default();
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Static, 3, 1_000),
+            Ok(StageRead::Answered)
+        );
+        let catalog = (snap.supported_bands.clone(), snap.all_bands_mask.clone());
+        assert!(!catalog.0.is_empty());
+
+        mock.set_route("/api/net/net-mode-list", BUSY);
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Static, 3, 1_060),
+            Ok(StageRead::Held("bands"))
+        );
+        assert_eq!(
+            (snap.supported_bands.clone(), snap.all_bands_mask.clone()),
+            catalog
+        );
+        let mut dst = Snapshot::default();
+        merge_tier(&mut dst, &snap, Tier::Static);
+        assert!(dst.unread.iter().any(|u| u == "bands"), "{:?}", dst.unread);
+        assert_eq!(dst.supported_bands, catalog.0);
+
+        mock.set_route("/api/net/net-mode-list", REFUSED);
+        assert_eq!(
+            stage(&mut c, &mut snap, Tier::Static, 3, 1_120),
+            Ok(StageRead::Answered)
+        );
+        assert!(
+            snap.supported_bands.is_empty(),
+            "a refusal clears the catalog"
+        );
+        assert!(!snap.unread.iter().any(|u| u == "bands"));
     }
 }

@@ -702,7 +702,7 @@ pub fn correlation_events(
                     s.at_unix_ms,
                     CorrKind::MeasurementGap,
                     Evidence::Observed,
-                    format!("{gap} ms without a sample"),
+                    format!("{} without a sample", crate::radio::gap_duration(gap)),
                     vec![SampleRef::of(prev), SampleRef::of(s)],
                 ));
             }

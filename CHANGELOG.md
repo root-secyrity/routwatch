@@ -10,9 +10,20 @@ carries it.
 that names its source and shows the router month past a fresh baseline, and binary units in
 the TUI**
 
-The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and Align.
+**Unified charts and Network** share adaptive guides and time labels. Network keeps
+timeout markers clear of timestamps and counts repeated device identities once per list.
+Overview uses spare space for the selected RTT trend or router traffic when available.
+DNS remains unchanged.
 
 ### Added
+
+- `ROUTWATCH_TIMING_LOG=<file>` writes one line per scheduled router read (tier, stage,
+  endpoints, lateness, duration, result class) to a private, size-bounded file. Off by
+  default; `docs/limits.md` states what each line holds and what it never holds.
+- Set `kitty_bars = true` under `[app]` to separate chart columns and stacked
+  trends in a local Kitty session. This works independently of `kitty_latency`.
+  Full and Gauges keep their existing time buckets. Continuous meters keep
+  their fill. ASCII, remote terminals and plain previews keep the text renderer.
 
 - **Adaptive layouts**: Dashboard (1), Traffic (3), Clients (5), SMS (6) and Device (7) size
   each panel from what it holds and the space the terminal gives. A larger terminal gives the
@@ -36,6 +47,36 @@ The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and 
 
 ### Fixed
 
+- A slow-tier stage whose read failed and kept the last value (`wlan/host-list`,
+  `lan/HostInfo`, the month counter, the band catalog) is no longer treated as a measured
+  read: its duration stays out of the scheduler's p95 and the timing log calls it `held`.
+  A transient band-catalog failure keeps the last catalog instead of blanking it.
+- Client arrivals, departures and last-seen times are dated from the read of each device's
+  own list, not from the moment the frame was published.
+- A Refresh between two stages of a slow tier drops the half-read copy; a held refresh key
+  no longer restarts the client and device tiers for ever.
+- At long refresh intervals a radio period runs up to three slow stages when their
+  measured duration fits before the next radio read, so the client and device tiers are not
+  starved at 10 s.
+- A month counter the router did not send no longer sets a usage baseline of 0 or books
+  the whole month as used on the next read; a missing session counter prints `n/a`.
+  `snapshot --json` carries `traffic.session_missing` and `quota.month_missing` only when
+  set, and `status --json` shows `quota.month_missing` inside its `quota` object the same
+  way; its top-level keys and numeric types are unchanged. A manual budget reset is refused
+  while the counter the ledger counts was not read, and while the month counter on screen is
+  the last sound figure held after its latest read failed.
+- `status --json` adds `wifi_clients_missing`, `lan_clients_missing` and `clients_source`
+  (`complete`, `partial`, `missing`, `unsupported`); `clients` and `clients_known` keep their
+  meaning. A client list whose read failed prints `n/a` (or `N held` when the last list is
+  kept) in `status`, the Waybar tooltip, the `e` report and the device tallies, never a
+  count of 0; a list read empty still reads 0.
+- `replay --json` and recordings carry an `unread` list on a frame whose read could not
+  answer a list; older recordings load unchanged.
+- **A missing rate is no longer a measured zero**: when the router leaves out the download or
+  upload rate, or sends one that is not a number, that direction is recorded as a gap. Charts
+  draw nothing there, NOW reads `n/a`, and AVG, PEAK and the percentiles skip it; the other
+  direction is unaffected. A read missing a lifetime total moves no usage baseline and books no
+  traffic, so it cannot look like a counter reset, and its lifetime totals read `n/a`.
 - **A mid-cycle baseline no longer hides the router month**: when the ledger reads the router
   month counter and the program took its baseline mid-cycle (first start, a source or router
   change), Traffic showed `budget 0 B/100 GiB 0%` while the router counted 119 GiB. The budget
@@ -121,8 +162,13 @@ The DNS tab (8) is unchanged in this section, as are Bands, Network, Signal and 
 
 ### Compatibility
 
+- **`routwatch status --json` gains `dl_rate_missing` and `ul_rate_missing`** (always present,
+  booleans). `dl_bps` and `ul_bps` keep their names and numeric type; a missing rate prints
+  `0` there with its flag set to `true`. Recordings write the matching `Traffic` flags only
+  when set, so older recordings read as before.
 - No new dependency, no new router read on the default cadence, no change to the Waybar
-  module or the recording format: known hosts are not recorded, so a replay has no known list.
+  module, and no breaking change to the recording format (three optional `Traffic` keys,
+  written only when set): known hosts are not recorded, so a replay has no known list.
 - **`routwatch budget --json` keeps its keys and types, not all of its values**: `over` is the
   verdict above; `days_left` divides what is left of that figure by the pace; `per_day_bytes`
   divides the bytes since the baseline by the whole time since it, not the watched part;

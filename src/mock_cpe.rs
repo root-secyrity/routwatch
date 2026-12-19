@@ -531,6 +531,9 @@ pub struct MockCpe {
     /// POST `sms/delete-sms` plus `sms/set-read`: the only two writes this round
     /// adds, counted apart from `posts` because listing is a POST too.
     sms_writes: Arc<AtomicUsize>,
+    delays: Arc<Mutex<Vec<(String, u64)>>>,
+    swaps: Arc<Mutex<Vec<(String, String)>>>,
+    log: Arc<Mutex<Vec<Request>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -568,6 +571,12 @@ impl MockCpe {
         let sw = Arc::clone(&sms_writes);
         let wifi = Arc::new(Mutex::new(RADIOS_INNER.to_string()));
         let wf = Arc::clone(&wifi);
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let de = Arc::clone(&delays);
+        let swaps = Arc::new(Mutex::new(Vec::new()));
+        let sp = Arc::clone(&swaps);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let lg = Arc::clone(&log);
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
@@ -589,8 +598,14 @@ impl MockCpe {
                     link: &lk,
                     sms: &sm,
                     wifi: &wf,
+                    delays: &de,
+                    swaps: &sp,
+                    log: &lg,
                 };
                 let _ = serve(stream, profile, &counters, &stores);
+                if let Some(last) = lg.lock().ok().as_mut().and_then(|l| l.last_mut()) {
+                    last.end.get_or_insert_with(std::time::Instant::now);
+                }
             }
         });
         MockCpe {
@@ -604,8 +619,33 @@ impl MockCpe {
             link_downs,
             sms,
             sms_writes,
+            delays,
+            swaps,
+            log,
             thread: Some(thread),
         }
+    }
+
+    /// Answer every path that starts with `prefix` `ms` milliseconds late.
+    pub fn delay(&self, prefix: &str, ms: u64) {
+        if let Ok(mut d) = self.delays.lock() {
+            d.retain(|(p, _)| p != prefix);
+            d.push((prefix.to_string(), ms));
+        }
+    }
+
+    /// Answer GET `path` with `body` from now on, ahead of the profile's own
+    /// document: how a test changes what the router holds between two reads.
+    pub fn set_route(&self, path: &str, body: &str) {
+        if let Ok(mut s) = self.swaps.lock() {
+            s.retain(|(p, _)| p != path);
+            s.push((path.to_string(), body.to_string()));
+        }
+    }
+
+    /// The requests answered so far, in arrival order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.log.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
     /// `host:port`, the exact string a config's `ip` would carry.
@@ -699,6 +739,22 @@ struct Stores<'a> {
     sms: &'a Mutex<SmsState>,
     /// The inner text of `wlan/status-switch-settings` for the Wi-Fi profiles.
     wifi: &'a Mutex<String>,
+    /// Path prefixes answered late, in milliseconds: how a test makes one
+    /// endpoint slow without touching the others.
+    delays: &'a Mutex<Vec<(String, u64)>>,
+    /// GET bodies a test swapped in at run time, by exact path.
+    swaps: &'a Mutex<Vec<(String, String)>>,
+    /// Every request in arrival order: path, the moment it was accepted, and
+    /// the moment its answer was written.
+    log: &'a Mutex<Vec<Request>>,
+}
+
+/// One request the mock answered, timed on the monotonic clock.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub path: String,
+    pub start: std::time::Instant,
+    pub end: Option<std::time::Instant>,
 }
 
 /// The text between `<tag>` and `</tag>` in a POST body, when it is there.
@@ -722,6 +778,9 @@ fn serve(
         link,
         sms,
         wifi,
+        delays,
+        swaps,
+        log,
     } = stores;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -729,6 +788,21 @@ fn serve(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/").to_string();
+    if let Ok(mut l) = log.lock() {
+        l.push(Request {
+            path: path.clone(),
+            start: std::time::Instant::now(),
+            end: None,
+        });
+    }
+    let late = delays.lock().ok().and_then(|d| {
+        d.iter()
+            .find(|(prefix, _)| path.starts_with(prefix.as_str()))
+            .map(|(_, ms)| *ms)
+    });
+    if let Some(ms) = late {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 
     if path.starts_with("/api/device/signal") {
         counters.signals.fetch_add(1, Ordering::SeqCst);
@@ -1023,6 +1097,14 @@ fn serve(
                 return Ok(());
             }
             (status, body.to_string())
+        }
+        ("GET", p) if swaps.lock().is_ok_and(|s| s.iter().any(|(r, _)| r == p)) => {
+            let body = swaps
+                .lock()
+                .ok()
+                .and_then(|s| s.iter().find(|(r, _)| r == p).map(|(_, b)| b.clone()))
+                .unwrap_or_default();
+            (200, body)
         }
         ("GET", p) => match profile.routes().into_iter().find(|(route, _)| *route == p) {
             Some((_, body)) => (200, body.to_string()),

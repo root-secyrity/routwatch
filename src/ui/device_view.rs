@@ -13,7 +13,7 @@ use crate::model::Snapshot;
 use crate::theme::Theme;
 use crate::ui::adapt::{self, PanelSpec};
 use crate::ui::tabs::{collecting, truncate, wrap_to_cells};
-use crate::ui::usage_view::{boxed, column, fit_cells};
+use crate::ui::usage_view::{boxed, column};
 use crate::ui::widgets::{dur, opt_s, pad, width_of};
 use crate::worker::{tier_cadence, tier_label, Tier};
 use ratatui::layout::Rect;
@@ -870,7 +870,9 @@ fn events_panel(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Read times as zero-based columns, oldest at the left, each cell the
-/// slowest read of its bucket so a spike is never averaged away.
+/// slowest read of its bucket so a spike is never averaged away. A read owns
+/// one cell and is never stretched across several, so the spaced renderer
+/// separates every read from its neighbour.
 fn read_time_panel(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let dim = Style::default().fg(t.dim);
@@ -885,29 +887,68 @@ fn read_time_panel(f: &mut Frame, area: Rect, app: &App) {
         .map(u64::from)
         .collect();
     let mut lines = Vec::new();
-    let rows = inner_h.saturating_sub(1);
-    if !ms.is_empty() && plot > 0 && rows > 0 {
-        let cells = fit_cells(&ms, plot.min(ms.len().max(1) * 4).min(plot));
-        let top = cells.iter().copied().max().unwrap_or(1).max(1) as f64;
-        let cols: Vec<Vec<char>> = cells.iter().map(|v| column(*v as f64, top, rows)).collect();
+    // The sample axis takes a row of its own once the panel can spare it.
+    let axis = inner_h >= 4;
+    let rows = inner_h.saturating_sub(1 + usize::from(axis));
+    if plot > 0 && rows > 0 {
+        // The plot is the full width from the first read: one read per cell,
+        // newest at the right edge, the older cells empty until reads reach
+        // them. Only a record longer than the plot is squeezed, peak per cell.
+        // Before the first read the frame, guides and axis still draw, every
+        // cell blank and no value on the scale but its zero.
+        let empty = ms.is_empty();
+        let cells = super::chart::place_samples(&ms, plot);
+        let peak = cells.iter().flatten().copied().max().unwrap_or(0) as f64;
+        let top = super::chart::nice_ceiling(peak).max(1.0);
+        let cols: Vec<Vec<char>> = cells
+            .iter()
+            .map(|v| match v {
+                Some(v) => column(*v as f64, top, rows),
+                None => vec![' '; rows],
+            })
+            .collect();
+        app.bars.band(area, 2 + GUTTER, 1, plot, rows);
+        let ticks = super::chart::value_ticks(top, rows);
+        let chart =
+            super::chart::UnifiedChart::new(plot, rows).with_rows(ticks.iter().map(|t| t.0));
         for r in 0..rows {
-            let gutter = if r == 0 {
+            let gutter = if empty && r + 1 < rows {
+                " ".repeat(GUTTER - 1)
+            } else if r == 0 {
                 format!("{:>5} ", format!("{top:.0}"))
             } else if r + 1 == rows {
                 format!("{:>5} ", "0")
+            } else if let Some((_, v)) = ticks.iter().find(|t| t.0 == r) {
+                format!("{:>5} ", format!("{v:.0}"))
             } else {
                 " ".repeat(GUTTER - 1)
             };
             let bar: String = cols.iter().map(|c| c[r]).collect();
-            lines.push(Line::from(vec![
-                Span::styled(pad(&gutter, GUTTER), dim),
-                Span::styled(bar, Style::default().fg(t.value)),
-            ]));
+            let mut spans = vec![Span::styled(pad(&gutter, GUTTER), dim)];
+            spans.extend(chart.band(&bar, r, t.value, dim, app.graph.is_ascii()));
+            lines.push(Line::from(spans));
         }
+        if axis {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{:GUTTER$}{}",
+                    "",
+                    super::chart::sample_axis(plot, ms.len().max(plot))
+                ),
+                dim,
+            )));
+        }
+        let squeeze = if empty {
+            " · no read answered yet"
+        } else if ms.len() > plot {
+            " · each cell the slowest of its reads"
+        } else {
+            " · one read per cell"
+        };
         lines.push(Line::from(Span::styled(
             truncate(
                 &format!(
-                    "{:GUTTER$}{} reads kept · ms · oldest left · each cell the slowest",
+                    "{:GUTTER$}{} reads kept · ms · newest right{squeeze}",
                     "",
                     ms.len()
                 ),
@@ -1123,7 +1164,9 @@ pub fn device(f: &mut Frame, area: Rect, app: &App) {
         collection: collection_lines(app, 60).len() as u16 + 2,
         freshness: freshness_rows(app).len() as u16 + 2,
         events: event_lines(app, event_w, 40).len() as u16 + 2,
-        chart: !app.reads.is_empty(),
+        // The read-time panel keeps its place before the first read, so the
+        // grid does not jump when reads arrive.
+        chart: true,
     };
     let a = device_layout(area, &needs);
     if let Some(r) = a.device {
@@ -1201,6 +1244,30 @@ mod tests {
         assert!(narrow.contains("COLLECTION"), "{narrow}");
         let mid = render_to_string(&app, 120, 36);
         assert!(mid.contains("EVENTS"), "events survive at 120x36:\n{mid}");
+    }
+
+    /// Before the first answered read the panel still draws its frame, its
+    /// zero label and its axis, with every cell blank and no invented value.
+    #[test]
+    fn read_time_draws_its_frame_before_the_first_read() {
+        let mut app = app_with(fixture());
+        app.reads = Default::default();
+        assert!(app.reads.read_durations(None).is_empty());
+        let frame = render_to_string(&app, 200, 55);
+        assert!(frame.contains("no read answered yet"), "{frame}");
+        assert!(frame.contains("newest"), "the axis stands:\n{frame}");
+        let head = frame
+            .lines()
+            .position(|l| l.contains("READ TIME"))
+            .expect("panel");
+        let x = frame.lines().nth(head).unwrap().find("READ TIME").unwrap();
+        for line in frame.lines().skip(head + 1).take(4) {
+            let cell: String = line.chars().skip(x).take(40).collect();
+            assert!(
+                !cell.chars().any(|c| ('\u{2581}'..='\u{2588}').contains(&c)),
+                "no bar before a read: {line}"
+            );
+        }
     }
 
     /// The read-time ring keeps a fixed number of entries however long the

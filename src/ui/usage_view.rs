@@ -14,7 +14,7 @@ use crate::model::Snapshot;
 use crate::theme::Theme;
 use crate::ui::adapt::{self, PanelSpec};
 use crate::ui::tabs::{collecting, panel, truncate, wrap_words};
-use crate::ui::widgets::{bps, bytes, dur, pad, width_of};
+use crate::ui::widgets::{bps, bytes, dur, pad, rate_tick, width_of};
 use crate::usage::{self, Usage};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -42,7 +42,8 @@ const RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
 /// The statistics of one rate window, in bytes per second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WindowStats {
-    pub now: f64,
+    /// The newest read of the window; `None` when that read carried no rate.
+    pub now: Option<f64>,
     pub avg: f64,
     pub p50: f64,
     pub p95: f64,
@@ -58,7 +59,7 @@ pub(crate) fn traffic_window_stats(samples: &[f64]) -> Option<WindowStats> {
     if sorted.is_empty() {
         return None;
     }
-    let now = samples.iter().rev().copied().find(|v| v.is_finite())?;
+    let now = samples.last().copied().filter(|v| v.is_finite());
     let avg = sorted.iter().sum::<f64>() / sorted.len() as f64;
     sorted.sort_by(|a, b| a.total_cmp(b));
     let rank = |p| crate::network::stats::nearest_rank_sorted(&sorted, p).unwrap_or(0.0);
@@ -336,15 +337,88 @@ pub(crate) fn boxed(title: String, t: &Theme) -> Block<'static> {
     panel(title, t).padding(Padding::horizontal(1))
 }
 
-/// `vals` spread over exactly `cells` cells: a longer series keeps the largest
-/// sample of each bucket, a shorter one repeats each sample over its share of
-/// the cells instead of leaving the cells between them at zero.
-pub(crate) fn fit_cells(vals: &[u64], cells: usize) -> Vec<u64> {
-    if vals.len() >= cells {
-        crate::ui::chart::bucket_max(vals, cells)
-    } else {
-        (0..cells).map(|i| vals[i * vals.len() / cells]).collect()
+/// A ring of `vals` on a window of `width` cells that stands for `need`
+/// samples, newest on the right. The record covers its share of the window at
+/// the right edge and the older cells stay empty; inside that share a cell
+/// keeps the largest sample of its bucket, and a sample is never repeated to
+/// fill a cell the record does not reach.
+/// A missing read (`None`) keeps its place on the time axis and draws
+/// nothing; a cell that holds only missing reads stays blank.
+pub(crate) fn window_cells(vals: &[Option<u64>], need: usize, width: usize) -> Vec<Option<u64>> {
+    if width == 0 {
+        return Vec::new();
     }
+    let used = (width * vals.len())
+        .div_ceil(need.max(1))
+        .clamp(usize::from(!vals.is_empty()), width);
+    let mut out = vec![None; width - used];
+    out.extend(place_reads(vals, used));
+    out
+}
+
+/// [`crate::ui::chart::place_samples`] for reads that may be missing: a short
+/// record leaves the older cells empty, a longer one keeps the largest read of
+/// each bucket, and a bucket of missing reads only is empty.
+fn place_reads(vals: &[Option<u64>], cells: usize) -> Vec<Option<u64>> {
+    if cells == 0 {
+        return Vec::new();
+    }
+    if vals.len() <= cells {
+        let mut out = vec![None; cells - vals.len()];
+        out.extend_from_slice(vals);
+        return out;
+    }
+    let mut out = vec![None; cells];
+    for (i, v) in vals.iter().enumerate() {
+        let slot = (i * cells / vals.len()).min(cells - 1);
+        if let Some(v) = *v {
+            out[slot] = Some(out[slot].map_or(v, |c: u64| c.max(v)));
+        }
+    }
+    out
+}
+
+/// A rate sample in whole bytes per second for a plot cell: `None` for a
+/// missing read (NaN) or any other non-finite value, 0 for a measured zero,
+/// and at least 1 for a positive rate under one byte per second.
+pub(crate) fn rate_cell(v: f64) -> Option<u64> {
+    if !v.is_finite() {
+        None
+    } else if v > 0.0 {
+        Some((v as u64).max(1))
+    } else {
+        Some(0)
+    }
+}
+
+/// The cells of a `width`-cell plot over the last `window_ms`, each read placed
+/// by its acquisition stamp and each cell the peak of the reads it holds, so a
+/// pause or a failed read stays a blank run instead of being squeezed out.
+/// `None` when the ring carries no stamp per value; the caller falls back to
+/// [`window_cells`] and its sample-count domain.
+pub(crate) fn stamped_cells(
+    vals: &[Option<u64>],
+    stamps: &VecDeque<u64>,
+    window_ms: u64,
+    width: usize,
+) -> Option<Vec<Option<u64>>> {
+    let newest = *stamps.back()?;
+    if stamps.len() != vals.len() || width == 0 || window_ms == 0 {
+        return None;
+    }
+    let mut out = vec![None; width];
+    for (&v, &at) in vals.iter().zip(stamps) {
+        let age = newest.saturating_sub(at);
+        let Some(v) = v else {
+            continue;
+        };
+        if age >= window_ms {
+            continue;
+        }
+        let slot = crate::ui::chart::slot_of(window_ms - age - 1, window_ms, width);
+        out[slot] = Some(out[slot].map_or(v, |c: u64| c.max(v)));
+    }
+    Some(out)
 }
 
 /// The budget figures every panel shares, computed once per frame.
@@ -492,12 +566,18 @@ fn head(f: &mut Frame, area: Rect, app: &App, s: &Snapshot, b: &Budget) {
             0,
             vec![
                 Span::styled(
-                    format!("↓{}", bps(tr.dl_rate_bytes as f64)),
+                    format!(
+                        "↓{}",
+                        crate::ui::widgets::rate_text(tr.dl_rate_bytes, tr.dl_rate_missing)
+                    ),
                     Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
                 Span::styled(
-                    format!("↑{}", bps(tr.ul_rate_bytes as f64)),
+                    format!(
+                        "↑{}",
+                        crate::ui::widgets::rate_text(tr.ul_rate_bytes, tr.ul_rate_missing)
+                    ),
                     Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                 ),
             ],
@@ -629,30 +709,79 @@ fn rate_rows(cadence_ms: u64) -> u16 {
         .sum::<u16>()
 }
 
+/// A byte rate in Mbps for the RATE table. A positive rate under the last
+/// printed digit reads `<0.01`, so a quiet link never reads as a dead one.
 fn mbps(v: f64) -> String {
-    format!("{:.2}", v * 8.0 / 1e6)
+    let m = v * 8.0 / 1e6;
+    if m > 0.0 && m < 0.005 {
+        "<0.01".into()
+    } else {
+        format!("{m:.2}")
+    }
+}
+
+/// NOW, AVG and PEAK of one direction over the last `secs`, as printed text.
+/// NOW is the newest read and says `stale` once the radio read is late; AVG
+/// is the plain mean of the reads in the window (the reads come at one
+/// cadence, so each stands for the same span of time); PEAK is the largest
+/// read, never a scale ceiling. A window with no read prints `n/a`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RateFigures {
+    pub now: String,
+    pub avg: String,
+    pub peak: String,
+}
+
+pub(crate) fn rate_figures(app: &App, ring: &VecDeque<f64>, secs: u64) -> RateFigures {
+    let need = window_reads(secs, app.radio_cadence_ms().max(1));
+    let win = window_samples(ring, &app.history_at, secs, need);
+    match traffic_window_stats(&win) {
+        Some(w) => RateFigures {
+            now: match w.now {
+                None => "n/a".into(),
+                Some(now) if app.stale() => format!("{} stale", bps(now)),
+                Some(now) => bps(now),
+            },
+            avg: bps(w.avg),
+            peak: bps(w.peak),
+        },
+        None => RateFigures {
+            now: "n/a".into(),
+            avg: "n/a".into(),
+            peak: "n/a".into(),
+        },
+    }
+}
+
+impl RateFigures {
+    /// The three figures on one line, for a panel too narrow for a column.
+    pub(crate) fn inline(&self) -> String {
+        format!("now {} · avg {} · peak {}", self.now, self.avg, self.peak)
+    }
 }
 
 /// A one-row trend of `samples` in `width` cells. A window the ring has only
 /// partly filled draws its reads at their true place on the right and leaves
-/// the older cells blank.
+/// the older cells blank. A measured zero draws [`ZERO_MARK`], a small positive
+/// read the lowest bar.
 fn trend(samples: &[f64], need: usize, width: usize) -> String {
     if width == 0 || samples.is_empty() {
         return String::new();
     }
-    let used = (width * samples.len())
-        .div_ceil(need.max(1))
-        .clamp(1, width);
-    let vals: Vec<u64> = samples.iter().map(|v| v.max(0.0) as u64).collect();
-    let cells = fit_cells(&vals, used);
-    let top = cells.iter().copied().max().unwrap_or(0) as f64;
-    let mut out = " ".repeat(width - used);
+    let vals: Vec<Option<u64>> = samples.iter().map(|&v| rate_cell(v)).collect();
+    let cells = window_cells(&vals, need, width);
+    let top = cells.iter().flatten().copied().max().unwrap_or(0) as f64;
+    let mut out = String::with_capacity(width);
     for v in cells {
-        let idx = if top <= 0.0 {
-            0
-        } else {
-            ((v as f64 / top) * 7.0).round() as usize
+        let Some(v) = v else {
+            out.push(' ');
+            continue;
         };
+        if v == 0 {
+            out.push(ZERO_MARK);
+            continue;
+        }
+        let idx = ((v as f64 / top) * 7.0).round() as usize;
         out.push(RAMP[idx.min(7)]);
     }
     out
@@ -671,6 +800,13 @@ fn rate_panel(f: &mut Frame, area: Rect, app: &App, cadence: u64) {
     ))];
     let fixed = 7 + 2 + 35 + 8 + 1;
     let spark_w = inner_w.saturating_sub(fixed);
+    app.bars.rows(
+        area,
+        2 + fixed,
+        2,
+        spark_w,
+        area.height.saturating_sub(3) as usize,
+    );
     let ring_secs = (HISTORY as u64).saturating_mul(cadence) / 1000;
     for (secs, label) in WINDOWS {
         let need = window_reads(secs, cadence);
@@ -705,7 +841,7 @@ fn rate_panel(f: &mut Frame, area: Rect, app: &App, cadence: u64) {
                     spans.push(Span::styled(
                         format!(
                             "{:>7}{:>7}{:>7}{:>7}{:>7}",
-                            mbps(w.now),
+                            w.now.map_or_else(|| "n/a".into(), mbps),
                             mbps(w.avg),
                             mbps(w.p50),
                             mbps(w.p95),
@@ -718,7 +854,7 @@ fn rate_panel(f: &mut Frame, area: Rect, app: &App, cadence: u64) {
                         dim,
                     ));
                     spans.push(Span::styled(
-                        trend(&win, need, spark_w),
+                        super::chart::ascii_row(&trend(&win, need, spark_w), app.graph.is_ascii()),
                         Style::default().fg(colour),
                     ));
                 }
@@ -758,12 +894,26 @@ fn counter_lines(
     type Row<'a> = (&'a str, Option<u64>, Option<u64>, Option<u64>, String);
     let mut rows: Vec<Row> = vec![(
         "session",
-        Some(tr.session_dl_bytes),
-        Some(tr.session_ul_bytes),
-        Some(tr.session_dl_bytes.saturating_add(tr.session_ul_bytes)),
-        format!("router, this dial · {}", dur(tr.session_secs)),
+        (!tr.session_missing).then_some(tr.session_dl_bytes),
+        (!tr.session_missing).then_some(tr.session_ul_bytes),
+        (!tr.session_missing).then(|| tr.session_dl_bytes.saturating_add(tr.session_ul_bytes)),
+        if tr.session_missing {
+            format!(
+                "router, this dial · {} · counter not read",
+                dur(tr.session_secs)
+            )
+        } else {
+            format!("router, this dial · {}", dur(tr.session_secs))
+        },
     )];
     rows.push(match &s.quota {
+        Some(q) if q.month_missing => (
+            "month",
+            None,
+            None,
+            None,
+            "router month · counter not read".to_string(),
+        ),
         Some(q) => (
             "month",
             Some(q.month_dl_bytes),
@@ -816,11 +966,13 @@ fn counter_lines(
             "since the baseline · the router counted the cycle before it".to_string(),
         ));
     }
+    // An unread lifetime total is shown as n/a, not as a measured 0 B.
+    let total = (!tr.totals_missing).then_some((tr.total_dl_bytes, tr.total_ul_bytes));
     rows.push((
         "total",
-        Some(tr.total_dl_bytes),
-        Some(tr.total_ul_bytes),
-        Some(tr.total_dl_bytes.saturating_add(tr.total_ul_bytes)),
+        total.map(|t| t.0),
+        total.map(|t| t.1),
+        total.map(|(d, u)| d.saturating_add(u)),
         format!("router since its reset · {}", dur(tr.total_secs)),
     ));
     let notes = [
@@ -1078,9 +1230,33 @@ fn gap_lines(u: &Usage) -> Vec<String> {
     out
 }
 
-/// One column of `rows` cells for `v` against `top`, top cell first. A zero
-/// keeps the floor glyph: a measured zero is a reading, a blank is none.
+/// The mark a measured zero leaves on the bottom row of a quantity chart: a
+/// reading of nothing, kept apart from the blank of no reading and from the
+/// minimum-height bar of a small positive value. It is text, not a bar, so
+/// the Kitty layer leaves it as a glyph.
+pub(crate) const ZERO_MARK: char = '·';
+
+/// One column of `rows` cells for the quantity `v` against `top`, top cell
+/// first. A measured zero draws [`ZERO_MARK`] on the bottom row; any positive
+/// value draws at least the lowest bar, so a small reading never reads as
+/// zero; a caller with no sample draws blanks instead of calling this.
 pub(crate) fn column(v: f64, top: f64, rows: usize) -> Vec<char> {
+    // A missing read is no reading at all: blank, never the zero mark.
+    if !v.is_finite() {
+        return vec![' '; rows];
+    }
+    if v <= 0.0 {
+        return (0..rows)
+            .map(|i| if i + 1 == rows { ZERO_MARK } else { ' ' })
+            .collect();
+    }
+    level_column(v, top, rows)
+}
+
+/// One column of `rows` cells for `v` on an offset scale (the lowest value
+/// of the window at zero), top cell first. The lowest value keeps the floor
+/// bar: it is a reading at the bottom of the range, not a reading of nothing.
+pub(crate) fn level_column(v: f64, top: f64, rows: usize) -> Vec<char> {
     let eighths = if top <= 0.0 {
         1
     } else {
@@ -1128,60 +1304,153 @@ fn chart_panel(f: &mut Frame, area: Rect, app: &App, cadence: u64) {
     let inner_w = area.width.saturating_sub(4) as usize;
     let inner_h = area.height.saturating_sub(2) as usize;
     const GUTTER: usize = 8;
-    let plot_w = inner_w.saturating_sub(GUTTER);
+    /// The NOW/AVG/PEAK column beside the plot on a wide panel.
+    const FIGS: usize = 30;
     let window_secs = (HISTORY as u64).saturating_mul(cadence) / 1000;
-    let title = format!(
-        "THROUGHPUT · last {} · Mbps · each band to its own peak",
+    let figs = [
+        rate_figures(app, &app.history_dl, window_secs),
+        rate_figures(app, &app.history_ul, window_secs),
+    ];
+    // Wide: the figures stand in a column beside each band. Medium: one line
+    // above the plots. Small: the newest download read in the title.
+    let beside = inner_w >= 100;
+    let above = !beside && inner_h >= 8;
+    let plot_w = inner_w.saturating_sub(GUTTER + if beside { FIGS } else { 0 });
+    let mut title = format!(
+        "THROUGHPUT · last {} · bit/s · ↓ download ↑ upload · each to its own scale",
         window_word(window_secs)
     );
+    if !beside && !above {
+        title = format!(
+            "THROUGHPUT ↓ {} · last {} · bit/s",
+            figs[0].now,
+            window_word(window_secs)
+        );
+    }
     let mut lines = Vec::new();
     let len = app.history_dl.len();
-    if len == 0 || plot_w == 0 || inner_h < 2 {
+    if plot_w == 0 || inner_h < 2 {
         lines.push(Line::from(Span::styled(
             "waiting for the first sample",
             dim,
         )));
     } else {
-        let bands = inner_h - 1;
-        let dl_rows = if bands >= 2 {
-            (bands * 2).div_ceil(3)
-        } else {
-            bands
-        };
-        let ul_rows = bands - dl_rows;
-        let used = (plot_w * len).div_ceil(HISTORY).clamp(1, plot_w);
-        for (ring, rows, arrow, colour) in [
+        if above {
+            lines.push(Line::from(vec![
+                Span::styled(format!("↓ {}", figs[0].inline()), Style::default().fg(t.ok)),
+                Span::styled("   ", dim),
+                Span::styled(
+                    format!("↑ {}", figs[1].inline()),
+                    Style::default().fg(t.accent),
+                ),
+            ]));
+        }
+        // Download and upload share the time axis and get even heights, a
+        // separator row between them once both keep two rows. The plot rects
+        // and the grid are fixed by the panel size, never by the record, so
+        // they stand at their final place before the first sample.
+        let bands = inner_h - 1 - usize::from(above);
+        let (dl_rows, ul_rows, sep) = super::chart::split_even(bands);
+        for (i, (ring, rows, arrow, colour)) in [
             (&app.history_dl, dl_rows, "↓", t.ok),
             (&app.history_ul, ul_rows, "↑", t.accent),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if rows == 0 {
                 continue;
             }
-            let vals: Vec<u64> = ring.iter().map(|v| v.max(0.0) as u64).collect();
-            let cells = fit_cells(&vals, used);
-            let top = cells.iter().copied().max().unwrap_or(0) as f64;
-            let cols: Vec<Vec<char>> = cells.iter().map(|v| column(*v as f64, top, rows)).collect();
+            if i == 1 && sep {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{}{}",
+                        " ".repeat(GUTTER),
+                        if app.graph.is_ascii() { "-" } else { "─" }.repeat(plot_w)
+                    ),
+                    dim,
+                )));
+            }
+            let vals: Vec<Option<u64>> = ring.iter().map(|&v| rate_cell(v)).collect();
+            let cells = stamped_cells(&vals, &app.history_at, window_secs * 1000, plot_w)
+                .unwrap_or_else(|| window_cells(&vals, HISTORY, plot_w));
+            let peak = cells.iter().flatten().copied().max().unwrap_or(0) as f64;
+            // A round ceiling in bits per second at or above the peak, so the
+            // top label is the real top of the band and every tick between
+            // names the value of its guide.
+            let top_bits = super::chart::nice_ceiling(peak * 8.0);
+            let top = top_bits / 8.0;
+            app.bars
+                .band(area, 2 + GUTTER, 1 + lines.len(), plot_w, rows);
+            let cols: Vec<Vec<char>> = cells
+                .iter()
+                .map(|v| match v {
+                    Some(v) => column(*v as f64, top, rows),
+                    None => vec![' '; rows],
+                })
+                .collect();
+            let ticks = super::chart::value_ticks(top_bits, rows);
+            let chart =
+                super::chart::UnifiedChart::new(plot_w, rows).with_rows(ticks.iter().map(|t| t.0));
+            let fig = &figs[i];
+            let side = if rows >= 3 {
+                vec![
+                    format!("{arrow} now  {}", fig.now),
+                    format!("  avg  {}", fig.avg),
+                    format!("  peak {}", fig.peak),
+                ]
+            } else if rows == 2 {
+                vec![
+                    format!("{arrow} now  {}", fig.now),
+                    format!("  avg {} pk {}", fig.avg, fig.peak),
+                ]
+            } else {
+                vec![format!("{arrow} {} pk {}", fig.now, fig.peak)]
+            };
             for r in 0..rows {
+                // The floor row names the zero the bars stand on: a baseline
+                // label, not a reading.
                 let gutter = if r == 0 {
-                    pad(&format!("{arrow} {}", mbps(top)), GUTTER)
+                    pad(&format!("{arrow} {}", rate_tick(top_bits)), GUTTER)
+                } else if r + 1 == rows && rows >= 2 {
+                    pad("  0", GUTTER)
+                } else if let Some((_, v)) = ticks.iter().find(|t| t.0 == r && top > 0.0) {
+                    pad(&format!("  {}", rate_tick(*v)), GUTTER)
                 } else {
                     " ".repeat(GUTTER)
                 };
-                let mut s = " ".repeat(plot_w - used);
-                s.extend(cols.iter().map(|c| c[r]));
-                lines.push(Line::from(vec![
-                    Span::styled(gutter, dim),
-                    Span::styled(s, Style::default().fg(colour)),
-                ]));
+                let s: String = cols.iter().map(|c| c[r]).collect();
+                let mut spans = vec![Span::styled(gutter, dim)];
+                spans.extend(chart.band(&s, r, colour, dim, app.graph.is_ascii()));
+                if beside {
+                    let text = side.get(r).map(String::as_str).unwrap_or("");
+                    spans.push(Span::styled(
+                        format!("  {}", pad(&truncate(text, FIGS - 2), FIGS - 2)),
+                        if r == 0 {
+                            Style::default().fg(colour)
+                        } else {
+                            dim
+                        },
+                    ));
+                }
+                lines.push(Line::from(spans));
             }
         }
-        let record = (len as u64).saturating_mul(cadence) / 1000;
+        let axis = if len == 0 {
+            "waiting for the first sample".to_string()
+        } else {
+            // The record is the stamped span when every read carries a stamp,
+            // so the axis and the plot agree on where the oldest read sits.
+            let record = match (app.history_at.front(), app.history_at.back()) {
+                (Some(&first), Some(&last)) if app.history_at.len() == len => {
+                    last.saturating_sub(first).saturating_add(cadence) / 1000
+                }
+                _ => (len as u64).saturating_mul(cadence) / 1000,
+            };
+            crate::ui::chart::time_axis_window(plot_w as u16, window_secs, record)
+        };
         lines.push(Line::from(Span::styled(
-            format!(
-                "{}{}",
-                " ".repeat(GUTTER),
-                crate::ui::chart::time_axis_window(plot_w as u16, window_secs, record)
-            ),
+            format!("{}{axis}", " ".repeat(GUTTER)),
             dim,
         )));
     }
@@ -1214,7 +1483,6 @@ fn bars_panel(f: &mut Frame, area: Rect, app: &App, days: &[LedgerDay]) {
             for c in &cols {
                 let ch = match c {
                     Some(c) => c[r],
-                    None if r + 1 == rows => '·',
                     None => ' ',
                 };
                 s.push(' ');
@@ -1223,7 +1491,10 @@ fn bars_panel(f: &mut Frame, area: Rect, app: &App, days: &[LedgerDay]) {
                 }
                 s.push(' ');
             }
-            lines.push(Line::from(Span::styled(s, Style::default().fg(t.ok))));
+            lines.push(Line::from(Span::styled(
+                super::chart::ascii_row(&s, app.graph.is_ascii()),
+                Style::default().fg(t.ok),
+            )));
         }
         lines.push(Line::from(Span::styled(
             shown
@@ -1239,12 +1510,13 @@ fn bars_panel(f: &mut Frame, area: Rect, app: &App, days: &[LedgerDay]) {
     );
 }
 
-fn share_bar(label: &str, frac: f64, width: usize, colour: Color, t: &Theme) -> Line<'static> {
+fn share_bar(label: &str, frac: f64, width: usize, colour: Color, app: &App) -> Line<'static> {
+    let t = &app.theme;
     let mut spans = vec![Span::styled(
         format!("{label:<9}"),
         Style::default().fg(t.dim),
     )];
-    spans.extend(crate::ui::widgets::bar(frac, width, colour, t.dim).spans);
+    spans.extend(crate::ui::widgets::bar(frac, width, colour, t.dim, app.graph.is_ascii()).spans);
     Line::from(spans)
 }
 
@@ -1277,13 +1549,43 @@ fn cycle_panel(f: &mut Frame, area: Rect, app: &App, b: &Budget, today: i64) {
                 Style::default().fg(t.value),
             ),
         ]));
-        lines.push(share_bar("time", gone as f64 / len as f64, bar_w, t.dim, t));
+        app.bars.meters(
+            Rect::new(
+                area.x + 11,
+                area.y + 1 + lines.len() as u16,
+                bar_w as u16,
+                1,
+            )
+            .intersection(area),
+        );
+        lines.push(share_bar(
+            "time",
+            gone as f64 / len as f64,
+            bar_w,
+            t.dim,
+            app,
+        ));
     } else {
         lines.push(Line::from(Span::styled("cycle start not known yet", dim)));
     }
     match (b.counted(), b.fraction()) {
         (Some(_), Some(frac)) => {
-            lines.push(share_bar("budget", frac, bar_w, budget_colour(t, frac), t));
+            app.bars.meters(
+                Rect::new(
+                    area.x + 11,
+                    area.y + 1 + lines.len() as u16,
+                    bar_w as u16,
+                    1,
+                )
+                .intersection(area),
+            );
+            lines.push(share_bar(
+                "budget",
+                frac,
+                bar_w,
+                budget_colour(t, frac),
+                app,
+            ));
             // The bar stops at its end; the figure beyond it is printed.
             if let Some(o) = b.over_by() {
                 lines.push(Line::from(vec![
@@ -1367,6 +1669,116 @@ mod tests {
         app
     }
 
+    /// A stamped ring places each read at its acquisition time: a pause in the
+    /// reads stays a blank run of cells, never squeezed out or filled, and a
+    /// ring without a stamp per value falls back to the sample-count domain.
+    #[test]
+    fn stamped_cells_keep_a_pause_blank() {
+        let stamps: VecDeque<u64> = [0, 1_000, 2_000, 7_000, 8_000, 9_000].into();
+        let vals = [5, 6, 7, 0, 9, 4].map(Some);
+        let cells = stamped_cells(&vals, &stamps, 10_000, 10).expect("stamped");
+        assert_eq!(
+            cells,
+            vec![
+                Some(5),
+                Some(6),
+                Some(7),
+                None,
+                None,
+                None,
+                None,
+                Some(0),
+                Some(9),
+                Some(4)
+            ]
+        );
+        let unstamped: VecDeque<u64> = [0, 1_000].into();
+        assert!(stamped_cells(&vals, &unstamped, 10_000, 10).is_none());
+        // Two reads in one cell keep the peak.
+        let stamps: VecDeque<u64> = [0, 100].into();
+        assert_eq!(
+            stamped_cells(&[Some(3), Some(8)], &stamps, 1_000, 1),
+            Some(vec![Some(8)])
+        );
+    }
+
+    /// A missing read, a measured zero, a small positive read and a full read
+    /// draw four different things: blank, the zero mark, the lowest bar, a
+    /// full column.
+    #[test]
+    fn zero_missing_and_small_positive_stay_apart() {
+        assert_eq!(column(0.0, 100.0, 3), vec![' ', ' ', ZERO_MARK]);
+        assert_eq!(column(0.4, 100.0, 3), vec![' ', ' ', '▁']);
+        assert_eq!(column(100.0, 100.0, 3), vec!['█', '█', '█']);
+        assert_eq!(column(f64::NAN, 100.0, 2), vec![' ', ' ']);
+        // A level scale keeps its floor bar for the lowest value.
+        assert_eq!(level_column(0.0, 10.0, 2), vec![' ', '▁']);
+        let row = trend(&[0.0, 0.3, 1000.0], 3, 3);
+        assert_eq!(row.chars().collect::<Vec<_>>(), vec![ZERO_MARK, '▁', '█']);
+        // A window the ring has not filled leaves its older cells blank.
+        let row = trend(&[0.0, 1000.0], 4, 4);
+        assert_eq!(row, format!("  {ZERO_MARK}█"));
+    }
+
+    /// Download and upload get even bands, a rule between them, and the grid
+    /// stands before the first sample at the same place it keeps afterwards.
+    #[test]
+    fn traffic_bands_are_even_and_fixed_before_the_first_sample() {
+        let mut app = fixture_app();
+        app.history_dl.clear();
+        app.history_ul.clear();
+        app.history_at.clear();
+        let empty = crate::ui::render_to_string(&app, 160, 45);
+        let full = crate::ui::render_to_string(&fixture_app(), 160, 45);
+        let band = |frame: &str, arrow: &str| -> usize {
+            let lines: Vec<&str> = frame.lines().collect();
+            let start = lines.iter().position(|l| l.contains(arrow)).unwrap();
+            lines[start..]
+                .iter()
+                .take_while(|l| !l.contains('─') || l.contains(arrow))
+                .take_while(|l| !l.contains("now") && !l.contains("waiting"))
+                .count()
+        };
+        for frame in [&empty, &full] {
+            let dl = band(frame, "↓ ");
+            let ul = band(frame, "↑ ");
+            assert!(dl >= ul && dl - ul <= 1, "{dl}/{ul}\n{frame}");
+        }
+        let guides = |frame: &str| -> Vec<(usize, usize)> {
+            frame
+                .lines()
+                .enumerate()
+                .flat_map(|(y, l)| {
+                    l.chars()
+                        .enumerate()
+                        .filter(|(_, c)| *c == '┼')
+                        .map(move |(x, _)| (x, y))
+                })
+                .collect()
+        };
+        assert!(
+            !guides(&empty).is_empty(),
+            "no grid before the first sample\n{empty}"
+        );
+        for g in guides(&empty) {
+            let row = full.lines().nth(g.1).unwrap_or("");
+            let c = row.chars().nth(g.0).unwrap_or(' ');
+            assert!(
+                c == '┼' || "▁▂▃▄▅▆▇█".contains(c),
+                "guide {g:?} moved: {c:?}"
+            );
+        }
+    }
+
+    /// The band top is a round number in bits per second: a 0.20 Mbps upload
+    /// peak is labelled 200k, not a byte-rounded 400k.
+    #[test]
+    fn traffic_band_tops_are_round_in_mbps() {
+        let frame = crate::ui::render_to_string(&fixture_app(), 200, 55);
+        assert!(frame.contains("↑ 200k"), "{frame}");
+        assert!(!frame.contains("↑ 0.40"), "{frame}");
+    }
+
     fn rows_of(text: &str, title: &str) -> usize {
         let lines: Vec<&str> = text.lines().collect();
         let Some(top) = lines.iter().position(|l| l.contains(title)) else {
@@ -1407,12 +1819,16 @@ mod tests {
     fn traffic_window_stats_reads_nearest_rank() {
         let w = traffic_window_stats(&[1.0, 2.0, 3.0, 4.0, f64::NAN, 10.0]).expect("stats");
         assert_eq!(w.reads, 5, "a NaN is not a read");
-        assert_eq!(w.now, 10.0);
+        assert_eq!(w.now, Some(10.0));
         assert_eq!(w.peak, 10.0);
         assert_eq!(w.p50, 3.0);
         assert_eq!(w.p95, 10.0);
         assert!((w.avg - 4.0).abs() < 1e-9);
         assert_eq!(traffic_window_stats(&[]), None);
+        let w = traffic_window_stats(&[4.0, 6.0, f64::NAN]).expect("stats");
+        assert_eq!(w.now, None, "a newest read without a rate has no NOW");
+        assert_eq!((w.reads, w.peak), (2, 6.0));
+        assert_eq!(traffic_window_stats(&[f64::NAN, f64::NAN]), None);
     }
 
     /// A router month counter that appears mid-cycle sets a fresh baseline.

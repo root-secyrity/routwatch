@@ -27,12 +27,19 @@ pub struct RecordFrame {
         deserialize_with = "crate::network::radio::lenient_appendix"
     )]
     pub network: Option<crate::network::radio::NetworkAppendix>,
+    /// The lists this frame's read could not answer (`Snapshot::unread`, which
+    /// the snapshot's own JSON leaves out). Written only when not empty, so a
+    /// frame where everything answered keeps its shape; a recording without
+    /// the key cannot tell a failed read from an answered one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
 }
 
 impl RecordFrame {
     pub fn new(at: u64, snapshot: Snapshot) -> Self {
         Self {
             at,
+            unread: snapshot.unread.clone(),
             snapshot,
             network: None,
         }
@@ -132,7 +139,8 @@ pub fn load(path: &Path) -> std::io::Result<Vec<RecordFrame>> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(frame) = serde_json::from_str::<RecordFrame>(line) {
+        if let Ok(mut frame) = serde_json::from_str::<RecordFrame>(line) {
+            frame.snapshot.unread = frame.unread.clone();
             out.push(frame);
         }
     }
@@ -386,5 +394,100 @@ mod tests {
         }
         // A real pace is untouched by the cap.
         assert_eq!(cadence_ms(&frames(&[0, 300])), Some(300_000));
+    }
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rw-rec-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("r.jsonl")
+    }
+
+    /// A failed client read replays as failed: the unread set survives the
+    /// file, and a frame where everything answered keeps its old shape.
+    #[test]
+    fn a_recording_keeps_which_lists_were_unread() {
+        let path = scratch("unread");
+        let failed = Snapshot {
+            unread: vec!["clients".into()],
+            ..Default::default()
+        };
+        append(&path, &RecordFrame::new(10, failed)).unwrap();
+        append(&path, &RecordFrame::new(20, Snapshot::default())).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].contains(r#""unread":["clients"]"#), "{}", lines[0]);
+        assert!(!lines[1].contains("unread"), "{}", lines[1]);
+        let frames = load(&path).unwrap();
+        assert_eq!(frames[0].snapshot.unread, ["clients"]);
+        assert!(frames[1].snapshot.unread.is_empty());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A recording written before the key existed loads, with nothing unread.
+    #[test]
+    fn an_older_recording_without_the_key_still_loads() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/legacy-recording-v0.12.jsonl");
+        let frames = load(&path).unwrap();
+        assert!(!frames.is_empty());
+        assert!(frames.iter().all(|f| f.snapshot.unread.is_empty()));
+    }
+
+    /// The C6 sequence: answered lists, a failed Wi-Fi read, a failed cable
+    /// read, a partial collection, a recovery, a real empty list, a zero rate
+    /// and a missing rate. Every case reads back the same after the file.
+    #[test]
+    fn a_recorded_sequence_replays_as_it_was_read() {
+        use crate::model::Client;
+        let host = |mac: &str| Client {
+            mac: Some(mac.into()),
+            ..Default::default()
+        };
+        let frame = |unread: &[&str], clients: Vec<Client>, rate: Option<u64>| {
+            let mut s = Snapshot {
+                unread: unread.iter().map(|u| u.to_string()).collect(),
+                clients,
+                ..Default::default()
+            };
+            s.traffic.dl_rate_bytes = rate.unwrap_or(0);
+            s.traffic.dl_rate_missing = rate.is_none();
+            s
+        };
+        let live = [
+            frame(&[], vec![host("02:00:00:00:00:01")], Some(500)),
+            frame(&["clients"], vec![host("02:00:00:00:00:01")], Some(500)),
+            frame(&["wired"], vec![host("02:00:00:00:00:01")], Some(500)),
+            frame(
+                &["clients", "wired"],
+                vec![host("02:00:00:00:00:01")],
+                Some(500),
+            ),
+            frame(&[], vec![host("02:00:00:00:00:02")], Some(500)),
+            frame(&[], Vec::new(), Some(500)),
+            frame(&[], Vec::new(), Some(0)),
+            frame(&[], Vec::new(), None),
+        ];
+        let path = scratch("sequence");
+        for (i, s) in live.iter().enumerate() {
+            append(&path, &RecordFrame::new(100 + i as u64, s.clone())).unwrap();
+        }
+        let replayed = load(&path).unwrap();
+        assert_eq!(replayed.len(), live.len());
+        for (l, r) in live.iter().zip(&replayed) {
+            let r = &r.snapshot;
+            assert_eq!(l.unread, r.unread);
+            assert_eq!(l.clients.len(), r.clients.len());
+            assert_eq!(
+                (l.traffic.dl_rate_bytes, l.traffic.dl_rate_missing),
+                (r.traffic.dl_rate_bytes, r.traffic.dl_rate_missing)
+            );
+        }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

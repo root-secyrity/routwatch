@@ -326,3 +326,89 @@ fn a_tier_leaves_the_other_groups_untouched() {
         "radio kept the identity"
     );
 }
+
+/// The stages of a slow tier read, in order and together, exactly what the
+/// whole tier reads, and each stage reads only the endpoints its name lists.
+#[test]
+fn the_stages_add_up_to_their_tier() {
+    let _home = isolate_data_home("the_stages_add_up_to_their_tier");
+    let stub = Stub::start();
+    let mut c = stub.client();
+    // A held snapshot with a radio read in it, so the merge has fields to keep.
+    let mut held = Snapshot::default();
+    held.signal.rsrp_dbm = Some(-95.0);
+    for tier in [Tier::Clients, Tier::Static] {
+        let mut whole = held.clone();
+        stub.clear();
+        run_tier(&mut c, &mut whole, tier, 1_000);
+        let want = stub.paths_since_login();
+
+        let mut staged = held.clone();
+        let mut got = Vec::new();
+        for stage in 0..headless::stage_count(tier) {
+            stub.clear();
+            let clock = FixedClock(1_000);
+            let now = || clock.at();
+            let read =
+                headless::collect_stage(&mut c, &mut staged, tier, stage, &now, &mut |_, _| {})
+                    .expect("stage read");
+            assert_eq!(
+                read,
+                headless::StageRead::Answered,
+                "{tier:?} stage {stage}"
+            );
+            let paths = stub.paths_since_login();
+            let named = headless::stage_name(tier, stage);
+            for p in &paths {
+                let endpoint = p.trim_start_matches("/api/");
+                assert!(
+                    named.split('+').any(|n| n == endpoint),
+                    "{tier:?} stage {stage} read {p}, not in {named}"
+                );
+            }
+            got.extend(paths);
+        }
+        assert_eq!(got, want, "{tier:?}: stages in order equal the tier");
+        // Every field a stage writes is one the merge copies.
+        let mut merged = held.clone();
+        headless::merge_tier(&mut merged, &staged, tier);
+        assert_eq!(
+            serde_json::to_value(&merged).unwrap(),
+            serde_json::to_value(&whole).unwrap(),
+            "{tier:?}: merged stages equal the whole tier"
+        );
+    }
+}
+
+/// A merge copies the tier's own fields and ids and leaves the radio fields
+/// as the destination has them, so a radio read between two stages survives.
+#[test]
+fn a_merge_keeps_a_radio_read_taken_between_stages() {
+    let mut staged = Snapshot {
+        clients: vec![Default::default()],
+        unread: vec!["clients".into()],
+        unsupported: vec!["wired".into()],
+        ..Default::default()
+    };
+    staged.signal.rsrp_dbm = Some(-110.0);
+
+    let mut held = Snapshot {
+        unsupported: vec!["quota".into(), "clients".into()],
+        ..Default::default()
+    };
+    held.signal.rsrp_dbm = Some(-95.0);
+
+    headless::merge_tier(&mut held, &staged, Tier::Clients);
+    assert_eq!(
+        held.signal.rsrp_dbm,
+        Some(-95.0),
+        "the newer radio read stays"
+    );
+    assert_eq!(held.clients.len(), 1);
+    assert_eq!(held.unread, vec!["clients".to_string()]);
+    assert_eq!(
+        held.unsupported,
+        vec!["quota".to_string(), "wired".to_string()],
+        "only the tier's own ids are replaced"
+    );
+}

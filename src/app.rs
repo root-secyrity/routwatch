@@ -602,11 +602,18 @@ pub struct ClientSeen {
     /// Snapshot time of the first and the latest read that listed it.
     pub first_at: u64,
     pub last_at: u64,
-    /// One bit per client read since it was first listed, newest in bit 0.
+    /// One bit per client read since it was first listed, newest in bit 0:
+    /// set when that read listed the device.
     pub marks: u128,
-    /// Client reads since it was first listed, and how many listed it.
+    /// Same layout as `marks`: set when that read of the device's list
+    /// failed or was refused, so the read says nothing about the device.
+    pub unknown: u128,
+    /// Client reads since it was first listed, how many listed it, how many
+    /// answered without it, and how many could not tell.
     pub reads: u32,
     pub listed: u32,
+    pub absent: u32,
+    pub unknown_reads: u32,
     /// Reads in a row that did not list it.
     pub missed: u8,
     pub gone: bool,
@@ -937,6 +944,7 @@ pub struct App {
     // --- M4 ---
     pub input: Option<Input>,
     pub net: crate::network::view::NetworkView,
+    pub bars: crate::ui::kitty::SpacedBars,
     pub ping: Option<PingOutcome>,
     /// Owner of the TUI ping run.
     pub ping_runs: crate::network::RunLedger,
@@ -1176,6 +1184,7 @@ impl App {
             input: None,
             ping: None,
             net: Default::default(),
+            bars: Default::default(),
             ping_runs: crate::network::RunLedger::default(),
             client_sort: SortKey::Name,
             client_filter: ClientFilter::All,
@@ -1338,8 +1347,11 @@ impl App {
             // tier answered, or the preview's snapshot time; a frame with none
             // of them is stamped when it arrives.
             sample_at = observed.unwrap_or_else(|| self.net.now());
-            self.history_dl.push_back(snap.traffic.dl_rate_bytes as f64);
-            self.history_ul.push_back(snap.traffic.ul_rate_bytes as f64);
+            let tr = &snap.traffic;
+            self.history_dl
+                .push_back(rate_sample(tr.dl_rate_bytes, tr.dl_rate_missing));
+            self.history_ul
+                .push_back(rate_sample(tr.ul_rate_bytes, tr.ul_rate_missing));
             self.history_at.push_back(sample_at);
             for q in [&mut self.history_dl, &mut self.history_ul] {
                 while q.len() > HISTORY {
@@ -1353,8 +1365,12 @@ impl App {
         // What the device itself reported while a test ran: a consistency check
         // on the number the test measured, not proof of it.
         if self.speed_running {
-            self.speed_peak_dl = self.speed_peak_dl.max(snap.traffic.dl_rate_bytes);
-            self.speed_peak_ul = self.speed_peak_ul.max(snap.traffic.ul_rate_bytes);
+            if !snap.traffic.dl_rate_missing {
+                self.speed_peak_dl = self.speed_peak_dl.max(snap.traffic.dl_rate_bytes);
+            }
+            if !snap.traffic.ul_rate_missing {
+                self.speed_peak_ul = self.speed_peak_ul.max(snap.traffic.ul_rate_bytes);
+            }
         }
         // A value outside the accept range is not a reading a chart may draw.
         let push = |q: &mut VecDeque<f64>,
@@ -2028,8 +2044,9 @@ impl App {
             seed ^= seed << 17;
             (seed % 1000) as f64 / 1000.0
         };
-        let dl = self.history_dl.back().copied().unwrap_or(1.0e6).max(1.0);
-        let ul = self.history_ul.back().copied().unwrap_or(1.0e5).max(1.0);
+        let finite = |q: &VecDeque<f64>| q.iter().rev().copied().find(|v| v.is_finite());
+        let dl = finite(&self.history_dl).unwrap_or(1.0e6).max(1.0);
+        let ul = finite(&self.history_ul).unwrap_or(1.0e5).max(1.0);
         let rsrp = self.history_rsrp.back().copied().unwrap_or(-90.0);
         let rsrq = self.history_rsrq.back().copied().unwrap_or(-8.0);
         let sinr = self.history_sinr.back().copied().unwrap_or(12.0);
@@ -2638,9 +2655,18 @@ impl App {
         let Some(snap) = self.snap.as_ref() else {
             return;
         };
-        let at = snap.generated_at;
-        let wifi_read = !snap.unsupported.iter().any(|id| id == "clients");
-        let wired_read = snap.wired_hosts.is_some();
+        // Each device is dated by its own list's read (`Snapshot::wifi_read_at`).
+        let stamp = |read_at: u64| {
+            if read_at > 0 {
+                read_at
+            } else {
+                snap.generated_at
+            }
+        };
+        let (wifi_at, wired_at) = (stamp(snap.wifi_read_at), stamp(snap.wired_read_at));
+        let answered = |id: &str| !snap.unread.iter().any(|u| u == id);
+        let wifi_read = !snap.unsupported.iter().any(|id| id == "clients") && answered("clients");
+        let wired_read = snap.wired_hosts.is_some() && answered("wired");
         let mut now: std::collections::BTreeMap<String, (Option<String>, Option<String>, bool)> =
             Default::default();
         if wifi_read {
@@ -2651,7 +2677,7 @@ impl App {
                 }
             }
         }
-        for h in snap.wired_hosts.iter().flatten() {
+        for h in snap.wired_hosts.iter().flatten().filter(|_| wired_read) {
             if let Some(key) = mac_key(h.mac.as_deref()) {
                 now.entry(key)
                     .or_insert((h.name.clone(), h.ip.clone(), true));
@@ -2666,13 +2692,18 @@ impl App {
                 continue;
             }
             let read = if seen.wired { wired_read } else { wifi_read };
+            let at = if seen.wired { wired_at } else { wifi_at };
+            seen.marks <<= 1;
+            seen.unknown <<= 1;
+            seen.reads = seen.reads.saturating_add(1);
             if !read {
-                // A list the firmware did not send this time is no read for
-                // its devices: no mark, no miss.
+                // A list the firmware did not send this time says nothing
+                // about its devices: an unknown mark, never a miss.
+                seen.unknown |= 1;
+                seen.unknown_reads = seen.unknown_reads.saturating_add(1);
                 continue;
             }
-            seen.marks <<= 1;
-            seen.reads = seen.reads.saturating_add(1);
+            seen.absent = seen.absent.saturating_add(1);
             seen.missed = seen.missed.saturating_add(1);
             if seen.missed == CLIENT_GONE_AFTER && !seen.gone {
                 seen.gone = true;
@@ -2696,9 +2727,11 @@ impl App {
                 n_wifi += 1;
             }
             let via = if wired { "LAN" } else { "Wi-Fi" };
+            let at = if wired { wired_at } else { wifi_at };
             match self.client_seen.get_mut(&key) {
                 Some(seen) => {
                     seen.marks = (seen.marks << 1) | 1;
+                    seen.unknown <<= 1;
                     seen.reads = seen.reads.saturating_add(1);
                     seen.listed = seen.listed.saturating_add(1);
                     if seen.gone {
@@ -2759,7 +2792,13 @@ impl App {
         }
         if first {
             events.push(ClientEvent {
-                at,
+                // The later of the reads that answered; the frame time only
+                // when neither did.
+                at: [snap.wifi_read_at, snap.wired_read_at]
+                    .into_iter()
+                    .filter(|&t| t > 0)
+                    .max()
+                    .unwrap_or(snap.generated_at),
                 kind: "start",
                 key: None,
                 text: format!(
@@ -3134,15 +3173,39 @@ impl App {
         self.net.replay.is_some()
     }
 
+    /// The figure a manual budget reset stands on, and which counter it is
+    /// (`true` for the month counter). A read that did not carry the counter
+    /// the ledger counts has no figure: a reset on its placeholder 0 would book
+    /// the whole counter as used on the next sound read, so it is refused. A
+    /// month counter held after its latest read failed is shown, not reset on.
+    pub fn reset_sample(&self) -> Result<(u64, bool), &'static str> {
+        let Some(s) = self.snap.as_ref() else {
+            return Err("no sample yet: nothing to reset against");
+        };
+        if self.quota_unknown(s)
+            || (s.quota.is_none() && s.traffic.totals_missing)
+            || s.unread.iter().any(|id| id == "quota")
+        {
+            return Err("counter not read: nothing to reset against");
+        }
+        Ok((
+            crate::usage::source_total(&s.traffic, s.quota.as_ref()),
+            s.quota.is_some(),
+        ))
+    }
+
     /// A snapshot without the month counter on a ledger that counts against it,
     /// while the firmware never refused the counter: the read failed, the
     /// counter was not withdrawn. A refusal names `quota` in `unsupported`
     /// (`headless::note_unsupported`), and only a refusal may switch the
     /// ledger to the lifetime counters.
     pub fn quota_unknown(&self, snap: &Snapshot) -> bool {
-        snap.quota.is_none()
-            && self.usage.source == 1
-            && !snap.unsupported.iter().any(|id| id == "quota")
+        // A month counter the read did not carry counts as unknown here
+        // (`Quota::month_missing`).
+        snap.quota.as_ref().is_some_and(|q| q.month_missing)
+            || (snap.quota.is_none()
+                && self.usage.source == 1
+                && !snap.unsupported.iter().any(|id| id == "quota"))
     }
 
     /// The two budget thresholds, each written to the observation log once per
@@ -3433,6 +3496,18 @@ pub(crate) fn ip_key(ip: &str) -> (u32, u32, u32, u32) {
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
     )
+}
+
+/// One rate-ring sample: the measured bytes per second, or NaN when the read
+/// carried no rate. NaN keeps the slot, so the ring's timing stays aligned
+/// with `history_at`, and every view treats it as a gap: no zero mark, no
+/// part in an average, a peak or a percentile.
+pub fn rate_sample(bytes: u64, missing: bool) -> f64 {
+    if missing {
+        f64::NAN
+    } else {
+        bytes as f64
+    }
 }
 
 /// Seconds since the epoch, for a result's age. Clock jumps are not an error.
@@ -5182,7 +5257,7 @@ mod tests {
     #[test]
     fn a_snapshot_feeds_the_usage_ledger() {
         let mut app = App::new(
-            crate::theme::Theme::get("terminal"),
+            Theme::get("terminal"),
             GraphStyle::Braille,
             View::Full,
             100,
@@ -5208,7 +5283,7 @@ mod tests {
     #[test]
     fn a_router_switch_does_not_wipe_the_days() {
         let mut app = App::new(
-            crate::theme::Theme::get("terminal"),
+            Theme::get("terminal"),
             GraphStyle::Braille,
             View::Full,
             100,
@@ -5235,7 +5310,7 @@ mod tests {
     fn fixture_app() -> App {
         // `Theme::get` is the public door (src/theme.rs:208); there is no by_id.
         App::new(
-            crate::theme::Theme::get("terminal"),
+            Theme::get("terminal"),
             GraphStyle::Braille,
             View::Full,
             100,
@@ -5585,6 +5660,111 @@ mod tests {
     }
 
     // ------------------------------------------------------------ budget events
+
+    /// A first read whose month counter was not carried sets no baseline, so
+    /// the first sound read is not booked as the whole month used; a month
+    /// counter that reads 0 is a measurement and does set one.
+    #[test]
+    fn a_month_counter_the_read_did_not_carry_books_nothing() {
+        let gib = 1024 * 1024 * 1024;
+        // A real date: day 0 of the epoch would read as an unset cycle.
+        let t0 = 1_796_000_000;
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            1000,
+        );
+        let mut s = fixture_snap();
+        s.generated_at = t0;
+        s.quota = Some(crate::model::Quota {
+            month_missing: true,
+            ..Default::default()
+        });
+        app.on_snapshot(s.clone(), 0);
+        assert_eq!((app.usage.cycle_start, app.usage.base_bytes), (0, 0));
+        s.generated_at = t0 + 60;
+        s.quota = Some(crate::model::Quota {
+            month_dl_bytes: 5 * gib,
+            start_day: 1,
+            ..Default::default()
+        });
+        app.on_snapshot(s.clone(), 0);
+        assert_eq!(app.usage.base_bytes, 5 * gib);
+        assert_eq!(
+            crate::usage::used(&s.traffic, s.quota.as_ref(), &app.usage),
+            0
+        );
+
+        // A later read without the counter holds the last sound figure.
+        let mut held = s.clone();
+        held.generated_at = t0 + 120;
+        held.quota = Some(crate::model::Quota {
+            month_missing: true,
+            start_day: 1,
+            ..Default::default()
+        });
+        app.on_snapshot(held.clone(), 0);
+        assert_eq!(app.usage.base_bytes, 5 * gib, "no reset from a placeholder");
+        assert_eq!(
+            crate::usage::used(&held.traffic, held.quota.as_ref(), &app.usage),
+            0
+        );
+
+        let mut zero = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            1000,
+        );
+        let mut m = fixture_snap();
+        m.generated_at = t0;
+        m.quota = Some(crate::model::Quota {
+            start_day: 1,
+            ..Default::default()
+        });
+        zero.on_snapshot(m, 0);
+        assert_ne!(
+            zero.usage.cycle_start, 0,
+            "a measured zero sets the baseline"
+        );
+    }
+
+    /// A manual reset needs a figure: a read without the counter the ledger
+    /// counts refuses it, so the next sound read is not booked as used.
+    #[test]
+    fn a_reset_on_a_counter_the_read_did_not_carry_is_refused() {
+        let mut app = App::new(
+            Theme::get("terminal"),
+            GraphStyle::Braille,
+            View::Full,
+            100,
+            1000,
+        );
+        assert!(app.reset_sample().is_err(), "no sample yet");
+        let mut s = fixture_snap();
+        s.generated_at = 1_796_000_000;
+        s.quota = Some(crate::model::Quota {
+            month_missing: true,
+            ..Default::default()
+        });
+        app.on_snapshot(s.clone(), 0);
+        assert_eq!(
+            app.reset_sample(),
+            Err("counter not read: nothing to reset against")
+        );
+        s.quota = None;
+        s.traffic.totals_missing = true;
+        app.on_snapshot(s.clone(), 0);
+        assert!(app.reset_sample().is_err());
+        s.traffic.totals_missing = false;
+        s.traffic.total_dl_bytes = 7;
+        s.traffic.total_ul_bytes = 0;
+        app.on_snapshot(s, 0);
+        assert_eq!(app.reset_sample(), Ok((7, false)));
+    }
 
     /// One snapshot whose lifetime counters sit at `total` bytes, on a named
     /// clock, with no month counter to measure instead.

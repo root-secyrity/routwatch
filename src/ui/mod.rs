@@ -1455,7 +1455,7 @@ mod tests {
         let frame = crate::ui::render_to_string(&app, 120, 42);
         let row = frame
             .lines()
-            .find(|l| l.contains("↓ down"))
+            .find(|l| l.contains("│ ↓ "))
             .expect("throughput down row");
         let ramp: Vec<usize> = row
             .chars()
@@ -1496,7 +1496,7 @@ mod tests {
         let frame = crate::ui::render_to_string(&app, 120, 42);
         let row = frame
             .lines()
-            .find(|l| l.contains("↓ down"))
+            .find(|l| l.contains("│ ↓ "))
             .expect("throughput down row");
         let marks = row
             .chars()
@@ -2239,6 +2239,32 @@ mod tests {
         a.history = vec![crate::history::Entry::blank()];
         let frame = render_to_string(&a, 120, 40);
         assert!(frame.contains("Latency not recorded"), "{frame}");
+    }
+
+    /// The dashboard and the Network tab name the same saved test, the most
+    /// recent one, in either order of the list.
+    #[test]
+    fn dashboard_and_network_name_the_same_latest_test() {
+        let mut newest = crate::history::Entry::blank();
+        newest.ended_unix = 2_000;
+        newest.started_unix = 1_980;
+        newest.download_bps = 51.2e6;
+        let mut older = crate::history::Entry::blank();
+        older.ended_unix = 1_000;
+        older.started_unix = 980;
+        older.download_bps = 7.3e6;
+        for rows in [vec![newest.clone(), older.clone()], vec![older, newest]] {
+            let mut a = fixture_app();
+            a.history = rows;
+            a.select_tab(Tab::Dashboard);
+            let dash = render_to_string(&a, 160, 50);
+            assert!(dash.contains("51.20 Mbps"), "{dash}");
+            assert!(!dash.contains("7.30 Mbps"), "{dash}");
+            a.select_tab(Tab::Network);
+            let net = render_to_string(&a, 120, 40);
+            assert!(net.contains("Down 51.2"), "{net}");
+            assert!(!net.contains("Down 7.3"), "{net}");
+        }
     }
 
     #[test]
