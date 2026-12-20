@@ -1014,11 +1014,19 @@ stated edges.
 - **Correlation is timing, not cause**: lanes and events share one time axis; a
   spike next to a cell change says they were close in time, nothing more.
 - **Kitty RGBA is opt-in and local only**: it needs `kitty_latency = true` and a
-  local Kitty window; SSH, tmux and screen fall back to Unicode Solid. Neither SSH
+  local Kitty window; SSH, tmux and screen fall back to the Unicode line. Neither SSH
   nor tmux sessions were tested against a real remote host; the fallback was checked
-  in simulated environments.
+  in simulated environments. That the image and the text share one range (floor and
+  top) is held by a raster test, not by a look at a live Kitty window: unverified there.
+- **A speed `result` is the transfer's own figure**: the bytes over the window the
+  transfer measured. The sampled average beside it comes from the progress ticks and
+  can differ from it by the bytes after the last tick; both are labelled.
 - **ARM64 was checked under QEMU**: the aarch64 musl build passed the test suite in
   user-mode emulation, not on physical ARM hardware.
+- **The `ascii` graph style covers plotted data only**: borders, separators and
+  status marks stay Unicode, so a terminal without any Unicode font is not served.
+- **Network recordings made before target numbering** hide every user target as
+  `(hidden)`, which merges their streams in a replay; that cannot be undone.
 - **Some tests need a router or the internet**: they are ignored by default and run
   only on request (`ROUTWATCH_LIVE=1` for the router), so CI does not exercise them.
 

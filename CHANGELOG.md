@@ -15,6 +15,80 @@ timeout markers clear of timestamps and counts repeated device identities once p
 Overview uses spare space for the selected RTT trend or router traffic when available.
 DNS remains unchanged.
 
+**Network monitoring and recording**: `m` on Latency picks manual, periodic (300 s) or
+continuous runs, which keep two probe slots free, survive a single local tool error and
+pause for a speed test (the pause breaks the line and is never counted as loss); a resumed
+periodic run keeps the attempts it had left, and `x` cancels a paused run. `*` records the
+Network tab to a 0600 file masked as `--redact` masks a recording, with every target as a
+stable `(target N)` so streams stay apart, only samples measured after the key press, and each
+sample written once; replay rebuilds phase marks across frames, also when a mark's first
+sample comes in a later frame than the mark, and keeps reading `recorded`
+through frames that carry nothing new. Speed-test latency attempts reach Correlation in their
+own run ids and stay out of the target's statistics, and live throughput is placed at the time
+the speed thread measured it. Latency draws other measured targets as strips, Correlation
+compares 60 s before and after the selected event, and Overview opens with a headline of
+figures and their sources.
+
+**Network measurements** keep their cadence and say where they stand:
+
+- A probe never waits for the screen. A slow frame used to hold the next attempt back,
+  so the history showed a gap that was not on the network. Samples the screen cannot
+  take yet wait in a bounded queue; any it never takes are shown on the Diagnostics
+  inspector as `not delivered N (local queue, not the network)`, never as packet loss.
+- The Latency header names the state of the selected target: `READY`, `LIVE` only while
+  its probe runs, then `COMPLETED`, `CANCELLED` or `FAILED`; `PINNED` on a held sample and
+  `REPLAY` in a replay. It no longer says `LIVE` in a replay or after a run ended.
+- P95 is shown from 20 replies and P99 from 100 (`n<20`, `n<100` below that), because a
+  shorter window's percentile is its maximum under another name. A positive value too
+  small for two decimals prints `<0.01`, not `0.00`.
+- Diagnostics counts history rows evicted, duplicate samples and samples with no stream
+  left to hold them.
+
+**Network charts** share one set of renderers:
+
+- Latency, the Overview trend and Correlation draw a thin connected line that ends in
+  a half line at a run's last sample and never bridges a gap. `network_glyphs =
+  "enhanced"` under `[app]` adds slanted corners for fonts with the Legacy Computing
+  half diagonals; the default stays portable Box Drawing.
+- RTT charts (Overview, Latency, the Correlation RTT lane, the Kitty image) share one
+  adaptive range: the top is the largest reply under the robust cap (from 20 replies),
+  the floor sits under the fastest reply, and the span never falls under 30 % of the
+  top, so a 129 to 187 ms link draws on 120 to 200 instead of 0 to 200. A reply above
+  the top is marked `^`; `f` switches to the full range. On Latency the top grows at
+  once and shrinks only after a 10 s hold. Guide labels never repeat a value.
+- Speed & Quality draws download and upload as two line charts, each on its own scale
+  and its own phase time, with the meter's running average (bytes over time) as a
+  dotted second line; side by side from 110 columns, stacked below. Phase latency is a
+  bar per phase against idle, and saved tests a download and an upload bar per run, a
+  run without an upload showing `-`, never a zero bar.
+- One figure per direction for every page: `now` while its transfer runs, `run avg`
+  once it ended, `result` (the transfer's own bytes over its window, the saved figure)
+  with the sampled average beside it, `partial result` when cut, and
+  `failed: sampled avg` when the run failed. Recovery is its own phase: neither
+  direction reads live while the recovery pings run. A title too wide for its chart
+  drops whole figures, the peak first, and keeps the shared `Mbps`.
+- A byte counter or clock that goes back, a reset to zero among them, starts a new
+  segment: the line is not drawn across it and no rate is invented for it.
+- The Kitty Latency image (`kitty_latency = true`) is a 1.5 px RGBA polyline on the
+  same range as the text labels, floor included; it is re-sent when the range changes.
+
+**Network Topology** shows what this host knows, with the evidence for each link:
+
+- MAP draws this host, its interfaces, gateways and neighbours, the managed CPE with
+  its radio, operator and client lists, and the measured targets. The CPE is placed
+  under a gateway only when the addresses match, and then as a logical link.
+- HOST lists the interfaces with state, MTU, addresses, routes, cumulative counters,
+  rates and errors, with receive and transmit bars; a counter reset shows `reset`.
+- PATH lays out the ordered logical relationships from source to target and marks
+  what was not observed, names every other destination with its protocol and port,
+  and wraps long evidence; `g` runs `tracepath` once on request.
+- MAP steps between layers with `<` `>` and opens an inspector with `Enter`; HOST
+  shows detail beside routes and neighbours with RX and TX in one row, and `r` re-reads
+  the host tables.
+- Diagnostics folds equal consecutive outcomes of one run, target and port into one
+  activity line `first-last ... x N`; every attempt stays in the list.
+- Host tables are re-read every 5 s on the Network tab instead of once at startup.
+
 ### Added
 
 - `ROUTWATCH_TIMING_LOG=<file>` writes one line per scheduled router read (tier, stage,

@@ -84,8 +84,9 @@ The Network tab opens a workspace of six pages, moved with `Left` and `Right`.
 - **Missing stays missing.** A timeout, a refused port or an unrecorded value is
   drawn as a gap or named in words, never as zero, and a chart never bridges a gap.
 - **Rendering.** Every page draws with ratatui text cells, and the charts use a
-  Unicode Solid line that keeps the terminal's own background. In Kitty, the
-  Latency chart can be drawn as an anti-aliased RGBA image by setting
+  thin Unicode line that keeps the terminal's own background
+  (`app.network_glyphs = "enhanced"` adds slanted corners for fonts that have them).
+  In Kitty, the Latency chart can be drawn as an anti-aliased RGBA line by setting
   `app.kitty_latency = true`, and `app.kitty_bars = true` draws transparent gaps
   between chart columns; both are off by default and nothing else needs them.
 - **No new dependencies.** The workspace is built on the crates routwatch already

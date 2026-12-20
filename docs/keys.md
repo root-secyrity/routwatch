@@ -116,8 +116,22 @@ probe runs is in [network.md](network.md).
 |---|---|---|
 | `Left` `Right` | Network | previous / next sub-page: Overview, Latency, Speed & Quality, Topology, Correlation, Diagnostics (leaves Classic) |
 | `c` | Network | toggle Classic, the single-page layout |
-| `Enter` | Latency, Correlation, Diagnostics | start a probe run on the selected target (not during a speed test, not in a replay) |
-| `x` | Network | cancel the running probe runs |
+| `Enter` | Overview, Latency, Correlation, Diagnostics | start a probe run on the selected target (not during a speed test, not in a replay; a preview says it never measures) |
+| `x` | Network | cancel the running probe runs; with nothing running the page says so |
+| `z` | Network Topology | switch MAP, HOST and PATH |
+| `Up` `Down` / `k` `j` | Network Topology | select a node (MAP) or an interface (HOST) |
+| `<` `>` | Network Topology MAP | select the nearest node in the previous / next layer |
+| `Enter` | Network Topology MAP · HOST | open or close the inspector of the selected node · the exact byte counters of the selected interface |
+| `Space` | Network Topology MAP | open or close a group (in a replay Space still pauses) |
+| `Backspace` | Network Topology MAP | select the parent node |
+| `r` | Network Topology HOST | read this host's interfaces, routes and neighbours again (no router request) |
+| `b` | Network Topology | evidence legend |
+| `g` · `x` | Network Topology PATH | run `tracepath` once to the selected target · cancel it |
+| `<` `>` | Network Topology PATH | select the previous / next path segment |
+| `n` | Network Topology PATH | next destination |
+| `f` | Network Latency | scale to the largest reply instead of the robust range, and back |
+| `m` | Network Latency | mode of the next Enter: manual (60 attempts, 1 s), periodic (one attempt every 300 s, up to 288), continuous (one a second until `x`, at most 2 streams); monitoring keeps two probe slots free and pauses for a speed test |
+| `*` | Network | start or stop an interactive recording (`tui-<time>.rwr`, 0600, in the recordings directory); the header shows REC; never in a replay or preview |
 | `n` | Latency, Correlation, Diagnostics | next target with the same protocol |
 | `o` | Latency, Correlation, Diagnostics | switch the target between ICMP and TCP port 443 |
 | `u` | Latency, Correlation, Diagnostics | type a new host to probe |
@@ -125,12 +139,17 @@ probe runs is in [network.md](network.md).
 | `End` | Latency, Correlation, Diagnostics | back to Live |
 | `w` | Latency, Correlation, Diagnostics | next time window: 60 s, 5 min, 15 min, 1 h |
 | `m` | Correlation | next metric lane in focus |
+| `<` `>` · PgUp PgDn | Correlation | previous / next event; the window follows it, `End` leaves it |
+| `f` | Correlation | next event filter |
+| `a` | Diagnostics | swap the activity and the attempts list where both do not fit |
+| `<` `>` | Speed & Quality | walk the intervals of the last run; past either end the inspector closes |
+| `Esc` | Speed & Quality | cancel the running speed test |
 | `Up` `Down` / `k` `j` · `End` | Speed & Quality | select an older saved run · back to the newest |
 | `T` | Network | speed test through this host (asks first, as before) |
 
 The Kitty RGBA latency chart is a setting, not a key: `kitty_latency = true` under
-`[app]`. Without it, or outside a local Kitty window, the same chart draws in
-Unicode Solid.
+`[app]`. Without it, or outside a local Kitty window, the same chart draws as a
+Unicode line.
 
 ## Replay
 
