@@ -16,9 +16,9 @@ pub const CHUNK: usize = 64 * 1024;
 pub const CONNECT_SECS: u64 = 5;
 pub const RESPONSE_SECS: u64 = 10;
 pub const READ_SLACK_SECS: u64 = 5;
-/// The idle attempts and quiet window must fit here; loaded attempts
-/// overlap their transfers.
-pub const PING_BUDGET_SECS: u64 = 20;
+/// The idle and recovery attempts and the quiet window must fit here;
+/// loaded attempts overlap their transfers.
+pub const PING_BUDGET_SECS: u64 = 36;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {

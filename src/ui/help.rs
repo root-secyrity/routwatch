@@ -218,7 +218,7 @@ pub fn rows() -> Vec<HelpRow> {
         Key(KeyRow {
             keys: "L/R / c",
             short: "pages / Classic",
-            full: "Left/Right pages / Classic. n target, o protocol, u host, Enter start, x stop, Up/Down pin, End live, w window, m metric",
+            full: "pages, c Classic, n o u target, Enter/x run, m mode/m metric, * rec, Up/Down pin, End live, w f range, < > step, z b g Topology",
         }),
         Heading("CLIENTS (Tab 5)"),
         Key(KeyRow {

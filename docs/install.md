@@ -70,7 +70,10 @@ graph_style = "braille" # braille is the renderer; ascii is the single-width
 budget_gb = 100         # GiB (x 1024^3 bytes) per billing cycle; the router month counter is read when it exists
 kitty_bars = false      # true adds transparent gaps between chart columns in local Kitty
 kitty_latency = false   # true draws the Network Latency chart as a Kitty RGBA image,
-                        # in a local Kitty window only; Unicode Solid otherwise
+                        # in a local Kitty window only; the Unicode line otherwise
+network_glyphs = "portable"  # "enhanced" adds the Legacy Computing half diagonals
+                        # (U+1FBA0..U+1FBA3) to the Network lines; a font without
+                        # them shows boxes, so it is off by default
 ```
 
 The password ladder is `--password-stdin` → `ROUTWATCH_PASSWORD` → `secret-tool`

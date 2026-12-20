@@ -789,6 +789,29 @@ pub struct UndoPoint {
     pub option: Option<String>,
 }
 
+/// One direction of the speed test as every page reads it
+/// ([`App::speed_figure`]). Rates are Mbit/s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SpeedFigure {
+    /// Nothing measured for this direction.
+    None,
+    /// Its transfer is running: the last interval and the running average.
+    Live { now: Option<f64>, avg: Option<f64> },
+    /// Its transfer ended inside the running run: the sampled average.
+    Run { avg: Option<f64> },
+    /// The run is over: the transfer's own result (its bytes over its
+    /// window), the sampled average beside it, partial when the run was cut.
+    Result {
+        mbps: f64,
+        sampled: Option<f64>,
+        partial: bool,
+    },
+    /// The run failed with no result: what was sampled before it stopped.
+    Stopped { avg: Option<f64>, how: &'static str },
+    /// No run in this session: the newest saved test.
+    Saved { mbps: f64 },
+}
+
 pub struct App {
     pub tab: Tab,
     pub view: View,
@@ -994,6 +1017,12 @@ pub struct App {
     // --- speed test ---
     pub speed_cfg: crate::config::Speedtest,
     pub speed_running: bool,
+    /// Set while the recovery pings run (see `worker::RECOVERING`): without it
+    /// the panel keeps the upload's title for the whole recovery phase.
+    pub speed_recovery: bool,
+    /// The run whose transfer result `speed` holds, so a figure of the
+    /// current run never comes from an earlier run.
+    pub(crate) speed_result_run: Option<u64>,
     pub speed_confirm: bool,
     /// Incremented per run; every event carries the id it belongs to.
     pub speed_run: u64,
@@ -1003,6 +1032,13 @@ pub struct App {
     pub speed_started: Option<Instant>,
     pub speed: Option<crate::speedtest::SpeedResult>,
     pub speed_progress: Option<crate::speedtest::SpeedProgress>,
+    /// Interval, average and peak rates of the running test's phase.
+    pub speed_meter: crate::network::speed::SpeedMeter,
+    /// Wall-clock milliseconds when the running test started; the live plot
+    /// places each tick at this plus its monotonic offset.
+    pub speed_wall_start: u64,
+    /// The interactive recording `*` started, if any.
+    pub recorder: Option<crate::record::Recorder>,
     pub speed_error: Option<String>,
     pub speed_context: Option<SpeedContext>,
     speed_band_at_start: Option<String>,
@@ -1211,12 +1247,17 @@ impl App {
             config_path: None,
             speed_cfg: crate::config::Speedtest::default(),
             speed_running: false,
+            speed_recovery: false,
+            speed_result_run: None,
             speed_confirm: false,
             speed_run: 0,
             speed_cancel: std::sync::Arc::new(AtomicBool::new(false)),
             speed_started: None,
             speed: None,
             speed_progress: None,
+            speed_meter: Default::default(),
+            speed_wall_start: 0,
+            recorder: None,
             speed_error: None,
             speed_context: None,
             speed_band_at_start: None,
@@ -1233,6 +1274,23 @@ impl App {
 
     pub fn on_snapshot(&mut self, snap: Snapshot, poll_ms: u128) {
         self.needs_draw = true;
+        if let Some(rec) = self.recorder.as_mut() {
+            let out = rec.frame(
+                crate::record::now_unix(),
+                snap.clone(),
+                self.net.all_samples(),
+                self.net.phase_spans(),
+            );
+            if let Err(e) = out {
+                let pending = rec.flush_pending(self.net.all_samples());
+                self.recorder = None;
+                self.note(if pending > 0 {
+                    format!("{e}; {pending} samples not written")
+                } else {
+                    e
+                });
+            }
+        }
         // A different router means different counters, not a different user:
         // keep the daily table, restart the baseline, and record the change as
         // a gap. Resetting the whole ledger here lost a month of history.
@@ -2924,7 +2982,9 @@ impl App {
             self.note("a speed test is already running");
             return false;
         }
-        if self.net.used() > 0 || self.net.active().next().is_some() {
+        // Monitoring jobs pause for the test (`monitor_pause`); a manual run
+        // or the router ping has to finish first.
+        if self.net.used() > self.net.monitoring() {
             self.note("finish host probes before starting the speed test");
             return false;
         }
@@ -2942,6 +3002,11 @@ impl App {
         self.speed_cancel = std::sync::Arc::new(AtomicBool::new(false));
         self.speed_running = true;
         self.net.rates.clear();
+        self.net.rate_avg.clear();
+        // The inspector indexes the rates it was opened on; a new run empties
+        // them, so an index into the old series points at nothing.
+        self.net.speed_inspect = None;
+        self.speed_recovery = false;
         self.net.log(
             self.net.now(),
             format!("Host speed #{} started", self.speed_run),
@@ -2956,6 +3021,9 @@ impl App {
             bytes: 0,
             rate_bps: 0.0,
         });
+        self.speed_meter = Default::default();
+        self.net.monitor_pause();
+        self.speed_wall_start = self.net.now();
         (
             self.speed_run,
             self.speed_cfg.clone(),
@@ -2979,6 +3047,9 @@ impl App {
         let Some(started) = self.speed_started else {
             return;
         };
+        if self.speed_running && crate::worker::recovering(self.speed_run, &self.speed_cancel) {
+            self.speed_recovery = true;
+        }
         let limit = Duration::from_secs(crate::speedtest::worst_case_secs(&self.speed_cfg));
         if self.speed_running && started.elapsed() > limit {
             // Stop the thread it gave up on and retire its id, so a late
@@ -2986,8 +3057,11 @@ impl App {
             self.speed_cancel.store(true, Ordering::Relaxed);
             self.speed_run = self.speed_run.wrapping_add(1);
             self.speed_running = false;
+            self.speed_recovery = false;
             self.speed_started = None;
             self.speed_progress = None;
+            self.net.monitor_resume();
+            self.speed_meter.ended = Some("Failed");
             let msg = "the test stopped answering; try again".to_string();
             self.speed_error = Some(msg.clone());
             self.note(msg);
@@ -2996,17 +3070,243 @@ impl App {
 
     /// A zero-byte tick only marks a phase boundary for the latency timeline;
     /// the gauge keeps the last tick that carried data.
+    /// The rate is placed at the time the speed thread measured the tick;
+    /// the drain clock is the fallback for a tick it did not stamp.
     pub fn on_speed_progress(&mut self, run: u64, p: crate::speedtest::SpeedProgress) {
-        if self.speed_running && run == self.speed_run && p.bytes > 0 {
-            if p.rate_bps.is_finite() && p.rate_bps >= 0. {
+        let mono = crate::worker::produced_at(run, &p).unwrap_or_else(|| {
+            self.speed_started
+                .map_or(0, |t| t.elapsed().as_millis() as u64)
+        });
+        self.on_speed_progress_at(run, p, mono)
+    }
+
+    /// `on_speed_progress` with the tick's monotonic time since the run began.
+    pub fn on_speed_progress_at(
+        &mut self,
+        run: u64,
+        p: crate::speedtest::SpeedProgress,
+        mono: u64,
+    ) {
+        if self.speed_running && run == self.speed_run {
+            // The plot shows the interval rate from byte deltas: the reported
+            // rate is the phase average, which hides a drop. A zero-byte tick
+            // reaches the meter too: it opens a phase or resets a counter,
+            // and the meter takes it as a baseline, never as a rate.
+            if let Some(mbps) = self.speed_meter.tick(p.phase, p.bytes, mono) {
                 if self.net.rates.len() >= 256 {
                     self.net.rates.pop_front();
+                    self.net.rate_avg.pop_front();
                 }
                 self.net
                     .rates
-                    .push_back((self.net.now(), p.rate_bps / 1e6, p.phase));
+                    .push_back((self.speed_wall_start + mono, mbps, p.phase));
+                self.net.rate_avg.push_back((
+                    self.speed_meter.average.unwrap_or(mbps),
+                    self.speed_meter.segment,
+                ));
             }
-            self.speed_progress = Some(p);
+            // The gauge keeps the last tick that carried data.
+            if p.bytes > 0 {
+                self.speed_progress = Some(p);
+            }
+        }
+    }
+
+    /// What one direction of the speed test shows, the same on every page:
+    /// live only while its own transfer runs, the transfer's own result once
+    /// the run is over, the sampled figures of a run that failed, and the
+    /// newest saved test when no run happened in this session.
+    pub(crate) fn speed_figure(&self, dir: crate::speedtest::Phase) -> SpeedFigure {
+        use crate::speedtest::Phase;
+        let m = &self.speed_meter;
+        let sampled = if m.phase == Some(dir) {
+            Some((m.average, m.peak))
+        } else {
+            m.last_phase.filter(|l| l.0 == dir).map(|l| (l.1, l.2))
+        };
+        if self.speed_running {
+            if !self.speed_recovery && m.phase == Some(dir) {
+                return SpeedFigure::Live {
+                    now: m.current,
+                    avg: m.average,
+                };
+            }
+            return match sampled {
+                Some((avg, _)) => SpeedFigure::Run { avg },
+                None => SpeedFigure::None,
+            };
+        }
+        let saved = || match crate::history::latest_saved(&self.history) {
+            Some(e) if dir == Phase::Download => SpeedFigure::Saved {
+                mbps: e.download_bps / 1e6,
+            },
+            Some(e) if !e.cfg_download_only && (e.upload_bps > 0. || e.bytes_up > 0) => {
+                SpeedFigure::Saved {
+                    mbps: e.upload_bps / 1e6,
+                }
+            }
+            _ => SpeedFigure::None,
+        };
+        let Some(ended) = m.ended else {
+            return saved();
+        };
+        let result = self
+            .speed
+            .as_ref()
+            .filter(|_| self.speed_result_run == Some(self.speed_run));
+        match result {
+            Some(r) => {
+                let (bps, bytes) = match dir {
+                    Phase::Download => (r.download_bps, r.down_bytes),
+                    Phase::Upload => (r.upload_bps, r.up_bytes),
+                };
+                if bytes == 0 {
+                    return SpeedFigure::None;
+                }
+                SpeedFigure::Result {
+                    mbps: bps / 1e6,
+                    sampled: sampled.and_then(|s| s.0),
+                    partial: ended != "Completed" || r.partial,
+                }
+            }
+            // Nothing of this run to show: the newest saved test, named so.
+            None => match sampled {
+                Some((avg, _)) => SpeedFigure::Stopped { avg, how: ended },
+                None => saved(),
+            },
+        }
+    }
+
+    /// The transfers ended and the run moved on to the recovery pings.
+    pub fn on_speed_recovery(&mut self, run: u64) {
+        if self.speed_running && run == self.speed_run {
+            self.speed_recovery = true;
+        }
+    }
+
+    /// The footer keys of the Network tab: each sub-page names the keys its
+    /// handler accepts, as the approved designs list them. Classic keeps the
+    /// tab's own line.
+    pub fn network_hints(&self) -> &'static str {
+        use crate::network::view::{NetworkPage as P, TopoView};
+        if self.net.classic {
+            return Tab::Network.hints();
+        }
+        match self.net.page_kind() {
+            Some(P::Overview) => {
+                "←/→ sub-page · Enter start latency run · p ping host · T speed test · c classic"
+            }
+            Some(P::Latency) => {
+                "Enter start · x cancel · u host · o protocol · n target · j/k sample · End newest · w window · m mode · f full range"
+            }
+            Some(P::Speed) => "T speed test · Esc cancel · j/k saved test · </> inspect interval",
+            Some(P::Topology) => match self.net.topo.view {
+                // Each line names only keys `ui::topology::topo_key` accepts:
+                // a hinted key with no handler of its own falls through to the
+                // global reader, which answers with something else entirely.
+                TopoView::Map => {
+                    "←/→ sub-page · </> layer · ↑/↓ node · Enter inspector · Space expand · Backspace parent · b legend · z view"
+                }
+                TopoView::Host => {
+                    "←/→ sub-page · ↑/↓ interface · Enter exact counters · r re-read host · b legend · z view"
+                }
+                TopoView::Path => {
+                    "←/→ sub-page · </> segment · n destination · g tracepath · x cancel · b legend · z view"
+                }
+            },
+            Some(P::Correlation) => {
+                "↑/↓ j/k cursor · </> event · w window · m lanes · f filter · End newest"
+            }
+            Some(P::Diagnostics) => {
+                "n next target · Enter run selected · x cancel · a attempts · u add host · o protocol"
+            }
+            None => Tab::Network.hints(),
+        }
+    }
+
+    /// Close the interactive recording: write the samples no frame had room
+    /// for, then say what the file holds. `*` calls it, and so does the end
+    /// of the session, so a quit with REC on the bar never drops samples
+    /// without a word. Nothing happens when no recording runs.
+    pub fn stop_recording(&mut self) {
+        let Some(mut r) = self.recorder.take() else {
+            return;
+        };
+        // Samples ride on a frame. A stop before the first router frame
+        // anchors one on the last genuine reading, dated when it was read;
+        // with no reading there is nothing to carry them, and nothing is
+        // invented.
+        let mut anchor = None;
+        if r.frames == 0 {
+            if let Some(snap) = self.snap.clone() {
+                let now = crate::record::now_unix();
+                let at = self
+                    .last_ok
+                    .map_or(now, |t| now.saturating_sub(t.elapsed().as_secs()));
+                anchor = r
+                    .frame(at, snap, self.net.all_samples(), self.net.phase_spans())
+                    .err();
+            }
+        }
+        let left = {
+            let held: Vec<_> = self.net.all_samples().collect();
+            let spans: Vec<_> = self.net.phase_spans().collect();
+            r.drain_pending(held.iter().copied(), spans.iter().copied())
+        };
+        if r.discard_empty() {
+            self.note(match anchor {
+                Some(e) => format!("recording discarded: {e}; {left} samples not written"),
+                None => {
+                    format!("recording discarded: no router reading to attach {left} samples to")
+                }
+            });
+            return;
+        }
+        self.note(format!(
+            "recording stopped: {} frames, {} bytes in {}{}",
+            r.frames,
+            r.bytes,
+            r.path.display(),
+            match (left, r.truncated) {
+                (0, 0) => String::new(),
+                (0, lost) => format!("; {lost} samples lost before their turn"),
+                (left, lost) if lost > left => {
+                    format!("; {left} samples not written, {lost} lost in all")
+                }
+                (left, _) => format!("; {left} samples not written"),
+            }
+        ));
+    }
+
+    /// `*` on the Network tab: start or stop the interactive recording.
+    /// Never in a replay or a preview, which have nothing live to record.
+    pub fn toggle_recording(&mut self) {
+        if self.recorder.is_some() {
+            self.stop_recording();
+            return;
+        }
+        if self.net.replay.is_some() || self.net.preview {
+            self.note("nothing live to record here");
+            return;
+        }
+        match crate::record::Recorder::start(
+            &crate::record::default_dir(),
+            crate::record::now_unix(),
+        ) {
+            Ok(r) => {
+                let held = self.net.all_samples().count();
+                self.note(format!(
+                    "recording to {}{}",
+                    r.path.display(),
+                    if held > 0 {
+                        format!("; the {held} samples measured before stay out")
+                    } else {
+                        String::new()
+                    }
+                ));
+                self.recorder = Some(r);
+            }
+            Err(e) => self.note(format!("recording not started: {e}")),
         }
     }
 
@@ -3016,7 +3316,10 @@ impl App {
             // numbers are stale by definition.
             return;
         }
+        let attempts = crate::worker::take_speed_samples(run);
+        self.net.monitor_resume();
         self.speed_running = false;
+        self.speed_recovery = false;
         self.speed_started = None;
         self.speed_progress = None;
         let result = if self.speed_cancel.load(Ordering::Relaxed) {
@@ -3028,6 +3331,7 @@ impl App {
         } else {
             "Completed"
         };
+        self.speed_meter.ended = Some(result);
         self.net
             .log(self.net.now(), format!("Host speed #{run} {result}"));
         match out {
@@ -3070,8 +3374,14 @@ impl App {
                         self.net.phase(base, span)
                     }
                 }
+                // The attempts behind the phase marks. Their run ids start
+                // at `SPEED_RUN_BASE`, so they never join a manual run's line.
+                for s in attempts {
+                    self.net.ingest(s);
+                }
                 self.record_speed(&r, elapsed, &pings);
                 self.speed = Some(r);
+                self.speed_result_run = Some(run);
             }
             Err(e) => {
                 self.speed_error = Some(e.clone());
@@ -3559,6 +3869,102 @@ fn budget_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recording_fixture(n: u32, snapshot: bool) -> (App, std::path::PathBuf) {
+        let mut app = fixture_app();
+        if snapshot {
+            app.on_snapshot(fixture_snap(), 0);
+            app.last_ok = Some(Instant::now());
+        }
+        app.net.target("192.0.2.10").unwrap();
+        let target = app.net.key().unwrap().target.clone();
+        for i in 1..=n {
+            app.net.ingest(crate::network::NetworkSample::new(
+                crate::network::ProbeRunId(1),
+                i,
+                target.clone(),
+                None,
+                crate::network::ProbeKind::Icmp,
+                crate::network::MeasureSource::Tui,
+                crate::network::MeasurePhase::Standalone,
+                1_000_000 + u64::from(i) * 1000,
+                0,
+                crate::network::ProbeOutcome::Success,
+                Some(f64::from(i)),
+            ));
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "routwatch-test-first-frame-{}-{n}-{snapshot}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut r = crate::record::Recorder::start(&dir, 1).unwrap();
+        r.since_ms = 0;
+        let path = r.path.clone();
+        app.recorder = Some(r);
+        (app, path)
+    }
+
+    fn last_note(app: &App) -> String {
+        app.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default()
+    }
+
+    /// A stop before the first router frame anchors one frame on
+    /// the last genuine reading, and every sample comes back from the file.
+    #[test]
+    fn a_stop_before_the_first_frame_keeps_every_sample() {
+        for n in [0u32, 1, 255, 256, 257, 300, 1000] {
+            let (mut app, path) = recording_fixture(n, true);
+            let held = app.net.all_samples().count();
+            assert!(held > 0 || n == 0, "n={n}");
+            assert_eq!(app.recorder.as_ref().unwrap().frames, 0);
+            app.stop_recording();
+            let frames = crate::record::load(&path).unwrap();
+            assert_eq!(
+                frames.len(),
+                1,
+                "n={n}: one anchored frame, one radio reading"
+            );
+            let back: usize = frames
+                .iter()
+                .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+                .sum();
+            assert_eq!(back, held, "n={n}: {back} of {held} samples came back");
+            let note = last_note(&app);
+            assert!(
+                note.starts_with("recording stopped: 1 frames"),
+                "n={n}: {note}"
+            );
+            assert!(
+                !note.contains("not written") && !note.contains("lost"),
+                "n={n}: {note}"
+            );
+            assert!(
+                frames[0].at <= crate::record::now_unix(),
+                "the frame is dated when the reading was taken"
+            );
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// With no router reading there is nothing to carry the samples: the
+    /// empty file goes and the note says what was not recorded.
+    #[test]
+    fn a_stop_with_no_reading_removes_the_empty_file() {
+        for n in [0u32, 3] {
+            let (mut app, path) = recording_fixture(n, false);
+            assert!(app.snap.is_none());
+            app.stop_recording();
+            assert!(!path.exists(), "n={n}: the empty recording is removed");
+            let note = last_note(&app);
+            assert_eq!(
+                note,
+                format!("recording discarded: no router reading to attach {n} samples to")
+            );
+            assert!(!note.contains("0 lost in all"));
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
 
     /// The order is built once and reused: a frame that draws the same rows must
     /// not sort them again.
@@ -5328,11 +5734,155 @@ mod tests {
         }
     }
 
-    fn scratch_history(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("rw-app-hist-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.join("speed-history.jsonl")
+    #[test]
+    fn monitoring_pauses_for_a_speed_test_and_a_manual_run_blocks_it() {
+        let mut a = fixture_app();
+        let (_dir, history) = scratch_history("monitor");
+        a.history_path = Some(history);
+        a.net.target("127.0.0.1").unwrap();
+        a.net.cycle(true);
+        // A closed loopback port: refused at once, nothing leaves the host.
+        a.net.set_port(1);
+        a.net.cycle_mode();
+        a.net.start();
+        assert_eq!(a.net.monitoring(), 1);
+        assert!(a.begin_speed_test(), "monitoring does not block the test");
+        a.speed_confirm = false;
+        let (id, _, _) = a.start_speed_test();
+        assert_eq!(a.net.paused_count(), 1);
+        assert_eq!(
+            a.net.lifecycle(),
+            crate::network::view::MeasureLifecycle::Paused
+        );
+        let t = Instant::now();
+        while a.net.jobs() > 0 && t.elapsed() < Duration::from_secs(5) {
+            a.net.drain();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        a.on_speed_done(id, Err("cancelled".into()));
+        assert_eq!(a.net.paused_count(), 0, "resumed after a failed test");
+        assert_eq!(a.net.monitoring(), 1);
+        a.net.cancel();
+        while a.net.jobs() > 0 && t.elapsed() < Duration::from_secs(10) {
+            a.net.drain();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        a.net.cycle_mode();
+        a.net.cycle_mode();
+        a.net.start();
+        assert!(!a.begin_speed_test(), "a manual run blocks the test");
+        a.net.cancel();
+    }
+
+    #[test]
+    fn a_batch_of_progress_events_keeps_producer_time() {
+        use crate::speedtest::{Phase, SpeedProgress};
+        let mut a = fixture_app();
+        let (_dir, history) = scratch_history("producer");
+        a.history_path = Some(history);
+        a.speed_run = 7_100_000;
+        let (id, _, _) = a.start_speed_test();
+        // 120, then 20, then 120 Mbit/s, ticks every 250 ms, all drained in
+        // one burst long after they were measured.
+        let mut bytes = 0u64;
+        let mut ticks = Vec::new();
+        for k in 0..=12u64 {
+            let mbps = match k {
+                5..=8 => 20.0,
+                _ => 120.0,
+            };
+            if k > 0 {
+                bytes += (mbps * 1e6 / 8.0 * 0.25) as u64;
+            }
+            let p = SpeedProgress {
+                phase: Phase::Download,
+                bytes: bytes.max(1),
+                rate_bps: 0.0,
+            };
+            crate::worker::stamp_progress(id, &p, 250 * k);
+            ticks.push(p);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        for p in ticks {
+            a.on_speed_progress(id, p);
+        }
+        let rates: Vec<(u64, f64)> = a
+            .net
+            .rates
+            .iter()
+            .map(|r| (r.0 - a.speed_wall_start, r.1))
+            .collect();
+        assert_eq!(rates.len(), 12, "every tick after the first: {rates:?}");
+        assert_eq!(rates[0].0, 250, "placed at the producer's time");
+        assert_eq!(rates[11].0, 3000);
+        assert!((rates[5].1 - 20.0).abs() < 0.1, "the drop shows: {rates:?}");
+        assert!((rates[11].1 - 120.0).abs() < 0.1, "and the return");
+        crate::worker::take_speed_samples(id);
+    }
+
+    #[test]
+    fn speed_attempts_reach_the_network_page_in_their_own_runs() {
+        use crate::network::{
+            speed::SpeedPhase, MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome,
+            ProbeRunId, ProbeTarget, TargetKind, SPEED_RUN_BASE,
+        };
+        let mut a = fixture_app();
+        let (_dir, history) = scratch_history("samples");
+        a.history_path = Some(history);
+        a.net.target("192.0.2.1").unwrap();
+        let target = ProbeTarget {
+            kind: TargetKind::User,
+            host: "192.0.2.1".into(),
+            port: None,
+        };
+        let s = |seq: u32, phase| {
+            NetworkSample::new(
+                ProbeRunId(SPEED_RUN_BASE + 1),
+                seq,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::SpeedTest,
+                MeasurePhase::SpeedTest(phase),
+                1_000_000 + u64::from(seq) * 1000,
+                0,
+                ProbeOutcome::Success,
+                Some(10.0 + f64::from(seq)),
+            )
+        };
+        a.speed_run = 7_000_000;
+        let (id, _, _) = a.start_speed_test();
+        let run = done(crate::speedtest::SpeedResult {
+            download_bps: 1.0,
+            ..Default::default()
+        });
+        crate::worker::file_speed_samples(
+            id,
+            vec![
+                s(1, SpeedPhase::IdleBaseline),
+                s(5, SpeedPhase::Download),
+                s(9, SpeedPhase::Recovery),
+            ],
+        );
+        a.on_speed_done(id, Ok(run));
+        let rows = a.net.rows();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.run.0 == SPEED_RUN_BASE + 1));
+        assert!(rows
+            .iter()
+            .any(|r| r.phase == MeasurePhase::SpeedTest(SpeedPhase::Recovery)));
+        assert_eq!(
+            a.net.stats().attempts,
+            0,
+            "loaded attempts stay out of the stats"
+        );
+    }
+
+    /// A speed history file inside a [`crate::test_env::Scratch`] directory.
+    fn scratch_history(name: &str) -> (crate::test_env::Scratch, std::path::PathBuf) {
+        let d = crate::test_env::Scratch::new(&format!("app-hist-{name}"));
+        let file = d.path().join("speed-history.jsonl");
+        (d, file)
     }
 
     #[test]
@@ -5358,7 +5908,8 @@ mod tests {
     fn a_finished_run_is_saved_once_and_scrollable_beyond_classic() {
         let mut a = fixture_app();
         a.history_writable = true;
-        a.history_path = Some(scratch_history("once"));
+        let (_dir, history) = scratch_history("once");
+        a.history_path = Some(history);
         a.speed_context = Some(crate::app::SpeedContext::default());
         for _ in 0..12 {
             let r = crate::speedtest::SpeedResult {
@@ -5381,7 +5932,8 @@ mod tests {
     fn a_failed_run_is_not_saved() {
         let mut a = fixture_app();
         a.history_writable = true;
-        a.history_path = Some(scratch_history("failed"));
+        let (_dir, history) = scratch_history("failed");
+        a.history_path = Some(history);
         a.speed_run += 1;
         a.on_speed_done(a.speed_run, Err("offline".into()));
         assert!(a.history.is_empty());

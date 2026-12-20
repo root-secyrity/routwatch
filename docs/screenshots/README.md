@@ -28,7 +28,7 @@ carries a metadata chunk.
 | [`more/04-network.png`](more/04-network.png) | Network (4), Overview page: CELL, LINK, the last recorded speed test, host connectivity | 120x34 |
 | [`more/04-network-latency.png`](more/04-network-latency.png) | Network, Latency page drawn as a Kitty RGBA image (`app.kitty_latency = true`) | 120x40 |
 | [`more/04-network-latency-pinned.png`](more/04-network-latency-pinned.png) | Network, Latency page with the cursor pinned on one sample | 120x40 |
-| [`more/04-network-latency-unicode.png`](more/04-network-latency-unicode.png) | Network, Latency page with the Unicode Solid line (the default) | 120x40 |
+| [`more/04-network-latency-unicode.png`](more/04-network-latency-unicode.png) | Network, Latency page with the Unicode line (the default; captured before the thin line) | 120x40 |
 | [`more/04-network-speed-quality.png`](more/04-network-speed-quality.png) | Network, Speed & Quality page: saved runs, throughput, latency per phase | 120x40 |
 | [`more/04-network-topology.png`](more/04-network-topology.png) | Network, Topology page: the logical path and this host's route | 120x40 |
 | [`more/04-network-correlation.png`](more/04-network-correlation.png) | Network, Correlation page: RTT over the radio lanes, one cursor, the event strip | 120x40 |

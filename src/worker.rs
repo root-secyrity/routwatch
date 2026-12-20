@@ -351,11 +351,74 @@ pub struct SpeedRun {
     pub pings: crate::history::Pings,
 }
 
+/// What the speed thread knows and `Ev` cannot carry without changing its
+/// public shape: when each progress tick was measured, and every latency
+/// attempt of the run. Both are filed by run id and read once by the UI.
+/// Bounded: the oldest entries go first.
+struct SpeedBook {
+    clocks: std::collections::VecDeque<(u64, crate::speedtest::Phase, u64, u64)>,
+    samples: std::collections::VecDeque<(u64, Vec<crate::network::NetworkSample>)>,
+}
+
+static SPEED_BOOK: std::sync::Mutex<SpeedBook> = std::sync::Mutex::new(SpeedBook {
+    clocks: std::collections::VecDeque::new(),
+    samples: std::collections::VecDeque::new(),
+});
+/// Progress ticks kept: a run emits at most one per 250 ms, so this covers
+/// the longest test the config allows several times over.
+const SPEED_CLOCKS: usize = 1024;
+const SPEED_RUNS: usize = 4;
+
+fn book() -> std::sync::MutexGuard<'static, SpeedBook> {
+    SPEED_BOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Files the producer time of one progress tick, in ms since the run began.
+pub(crate) fn stamp_progress(run: u64, p: &crate::speedtest::SpeedProgress, ms: u64) {
+    let mut b = book();
+    if b.clocks.len() >= SPEED_CLOCKS {
+        b.clocks.pop_front();
+    }
+    b.clocks.push_back((run, p.phase, p.bytes, ms));
+}
+
+/// When the speed thread measured this tick, if it said.
+pub(crate) fn produced_at(run: u64, p: &crate::speedtest::SpeedProgress) -> Option<u64> {
+    book()
+        .clocks
+        .iter()
+        .rev()
+        .find(|c| c.0 == run && c.1 == p.phase && c.2 == p.bytes)
+        .map(|c| c.3)
+}
+
+pub(crate) fn file_speed_samples(run: u64, samples: Vec<crate::network::NetworkSample>) {
+    let mut b = book();
+    if b.samples.len() >= SPEED_RUNS {
+        b.samples.pop_front();
+    }
+    b.samples.push_back((run, samples));
+}
+
+/// The latency attempts of a finished run, once; its clocks go with them.
+pub(crate) fn take_speed_samples(run: u64) -> Vec<crate::network::NetworkSample> {
+    let mut b = book();
+    b.clocks.retain(|c| c.0 != run);
+    match b.samples.iter().position(|s| s.0 == run) {
+        Some(i) => b.samples.remove(i).map(|s| s.1).unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
 /// Quiet window before the idle ping, so a poll already in flight can finish.
 const PING_WARM_SECS: u64 = 2;
 const PING_IDLE_COUNT: u32 = 4;
 /// Loaded attempts per transfer phase (download, then upload).
 const PING_LOADED_COUNT: u32 = 3;
+/// Attempts after the transfer, one per `PING_SPACING`, to see whether the
+/// latency came back to the idle baseline. The window ending says nothing
+/// about recovery; only the replies in it do.
+const PING_RECOVERY_COUNT: u32 = 4;
 /// Space between two attempts, the system `ping` default interval.
 const PING_SPACING: Duration = Duration::from_secs(1);
 /// One attempt is `ping -c 1 -W 2`, so it answers or gives up in about two
@@ -363,7 +426,8 @@ const PING_SPACING: Duration = Duration::from_secs(1);
 const PING_ATTEMPT_DEADLINE: Duration = Duration::from_secs(4);
 
 /// Ids for measured runs, so every sample of a run carries the same one.
-static SPEED_PROBE_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static SPEED_PROBE_RUNS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(crate::network::SPEED_RUN_BASE + 1);
 
 /// One `ping -c 1` attempt with its own send time and answer time, both in
 /// milliseconds since `start`.
@@ -483,7 +547,7 @@ fn wait_until(until: Instant, stop: &AtomicBool) -> bool {
     !stop.load(Relaxed)
 }
 
-/// Ping, transfer, ping. Every attempt is its own `ping -c 1` with its own
+/// Ping, transfer, ping, then ping again to see the recovery. Every attempt is its own `ping -c 1` with its own
 /// send and answer time, and it belongs to a phase only when that whole window
 /// lies inside the phase: the download runs from the request to the first
 /// upload tick, the upload from there to the end of the transfer.
@@ -492,6 +556,20 @@ pub fn run_measured(
     host: &str,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(crate::speedtest::SpeedProgress),
+) -> Result<SpeedRun, String> {
+    run_measured_into(cfg, host, cancel, progress, &mut || {}, &mut Vec::new())
+}
+
+/// `run_measured` that also hands back every latency attempt with its phase.
+/// `recovery` is called once, when the transfers are over and the recovery
+/// pings start, so the panel can name the phase it is in.
+fn run_measured_into(
+    cfg: &crate::config::Speedtest,
+    host: &str,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(crate::speedtest::SpeedProgress),
+    recovery: &mut dyn FnMut(),
+    attempts: &mut Vec<crate::network::NetworkSample>,
 ) -> Result<SpeedRun, String> {
     use crate::network::speed::{LoadedLatency, PhaseTimeline, SpeedPhase};
     use crate::network::ProbeRunId;
@@ -601,6 +679,29 @@ pub fn run_measured(
     let result = result?;
     let (loaded, transfer_end) = loaded;
     samples.extend(loaded);
+    let cancelled_transfer = cancel.load(Relaxed);
+    // Recovery: idle attempts after the transfer. A cancelled run skips it;
+    // a cancel during it keeps what it measured and marks the phase.
+    let mut recovery_end = None;
+    if !cancelled_transfer {
+        recovery();
+        let rec_start = Instant::now();
+        let first = samples.iter().map(|(s, _)| s.seq).max().unwrap_or(0) + 1;
+        for (i, seq) in (0..PING_RECOVERY_COUNT).zip(first..) {
+            if !wait_until(rec_start + PING_SPACING * i, cancel) {
+                break;
+            }
+            samples.push(ping_attempt(
+                run,
+                seq,
+                host,
+                start,
+                SpeedPhase::Recovery,
+                || cancel.load(Relaxed),
+            ));
+        }
+        recovery_end = Some(Instant::now());
+    }
 
     let end_ms = ms(transfer_end);
     let up_ms = upload_at.load(Relaxed);
@@ -617,11 +718,19 @@ pub fn run_measured(
         timeline.push(run, SpeedPhase::Download, ms(transfer_start), end_ms);
         planned.push((SpeedPhase::Download, PING_LOADED_COUNT));
     }
-    let cancelled_in = cancel.load(Relaxed).then_some(if up_ms > 0 {
-        SpeedPhase::Upload
+    if let Some(t) = recovery_end {
+        timeline.push(run, SpeedPhase::Recovery, end_ms, ms(t));
+        planned.push((SpeedPhase::Recovery, PING_RECOVERY_COUNT));
+    }
+    let cancelled_in = if cancelled_transfer {
+        Some(if up_ms > 0 {
+            SpeedPhase::Upload
+        } else {
+            SpeedPhase::Download
+        })
     } else {
-        SpeedPhase::Download
-    });
+        cancel.load(Relaxed).then_some(SpeedPhase::Recovery)
+    };
     let latency = LoadedLatency::build(run, host, timeline, &samples, &planned, cancelled_in);
 
     let in_phase = |want: &[SpeedPhase]| -> Vec<&crate::network::NetworkSample> {
@@ -638,6 +747,7 @@ pub fn run_measured(
     };
     let idle = summarise_attempts(host, &in_phase(&[SpeedPhase::IdleBaseline]));
     let loaded = summarise_attempts(host, &in_phase(&[SpeedPhase::Download, SpeedPhase::Upload]));
+    attempts.extend(samples.iter().map(|(s, _)| s.clone()));
     Ok(SpeedRun {
         result,
         elapsed: start.elapsed(),
@@ -789,6 +899,46 @@ fn speed_available(ended: &AtomicBool) -> bool {
     ended.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Runs whose transfers are over and whose recovery pings are running, by
+/// run id and the address of the run's cancel flag: the id is new for every
+/// run, and the address keeps two apps in one process (the tests) apart. The
+/// transfer sends nothing in that window; the UI reads this instead of an
+/// event so `Ev` keeps the variants external code matches exhaustively.
+static RECOVERING: std::sync::Mutex<Vec<(u64, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn recovery_mark(id: u64, cancel: &Arc<AtomicBool>, on: bool) {
+    let key = (id, Arc::as_ptr(cancel) as usize);
+    let mut set = RECOVERING.lock().unwrap_or_else(|e| e.into_inner());
+    set.retain(|&k| k != key);
+    if on {
+        set.push(key);
+    }
+}
+
+/// Clears a run's recovery mark when the speed thread leaves, by return or
+/// by unwinding.
+struct RecoveryGuard(u64, Arc<AtomicBool>);
+
+impl Drop for RecoveryGuard {
+    fn drop(&mut self) {
+        recovery_mark(self.0, &self.1, false);
+    }
+}
+
+/// True while run `id`, owner of `cancel`, measures its recovery pings.
+pub(crate) fn recovering(id: u64, cancel: &Arc<AtomicBool>) -> bool {
+    let key = (id, Arc::as_ptr(cancel) as usize);
+    RECOVERING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key)
+}
+
+#[cfg(test)]
+pub(crate) fn set_recovering(id: u64, cancel: &Arc<AtomicBool>, on: bool) {
+    recovery_mark(id, cancel, on)
+}
+
 /// Run the transfer off both the UI thread and the router thread: a test can
 /// last a minute and must not delay a poll or a redraw. `id` comes back on
 /// every event, so a late answer can be recognised and dropped.
@@ -807,9 +957,24 @@ fn spawn_speed(
         .spawn(move || {
             // read_for and the upload meter already emit at most every 250 ms;
             // throttling again here only discarded ticks.
-            let out = run_measured(&cfg, &host, &cancel, &mut |p| {
-                let _ = tx.send(Ev::SpeedProgress(id, p));
-            });
+            // A tick's time is taken here, where it is measured, so a UI
+            // that drains a burst of ticks at once still sees their spacing.
+            let t0 = Instant::now();
+            let mut attempts = Vec::new();
+            let _guard = RecoveryGuard(id, cancel.clone());
+            let out = run_measured_into(
+                &cfg,
+                &host,
+                &cancel,
+                &mut |p| {
+                    stamp_progress(id, &p, t0.elapsed().as_millis() as u64);
+                    let _ = tx.send(Ev::SpeedProgress(id, p));
+                },
+                &mut || recovery_mark(id, &cancel, true),
+                &mut attempts,
+            );
+            recovery_mark(id, &cancel, false);
+            file_speed_samples(id, attempts);
             // Set before the result goes out, so the poll loop resumes no
             // later than the UI hears the run is over.
             flag.store(true, std::sync::atomic::Ordering::Release);
@@ -2207,7 +2372,9 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
         busy.store(true, std::sync::atomic::Ordering::Release);
         assert!(speed_available(&busy));
         assert!(
-            PING_WARM_SECS + u64::from(PING_IDLE_COUNT) * PING_ATTEMPT_DEADLINE.as_secs()
+            PING_WARM_SECS
+                + u64::from(PING_IDLE_COUNT + PING_RECOVERY_COUNT)
+                    * PING_ATTEMPT_DEADLINE.as_secs()
                 <= crate::speedtest::PING_BUDGET_SECS
         );
     }
@@ -2251,9 +2418,394 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
     /// The thread, the run id, the events and the result, driven against the
     /// mock: a bare mpsc round-trip would pass even if `run` ignored the
     /// command.
+    /// Whether this machine can run the probe the speed test's idle ping
+    /// uses: `ping` from PATH with the same arguments, against loopback. A
+    /// box without ping or without an ICMP socket answers no.
+    fn icmp_available() -> bool {
+        std::process::Command::new("ping")
+            .args(ping_args(1, "127.0.0.1"))
+            .env("LC_ALL", "C")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Active endurance, local only: ICMP and TCP monitoring of 127.0.0.1 in
+    /// continuous, periodic and manual runs, pauses, cancels, speed tests
+    /// with their recovery against the mock CPE, and the App's own recording
+    /// lifecycle (`toggle_recording`, a frame per router read, then
+    /// `stop_recording`) on the schedule below, each file read back and checked.
+    /// Every schedule runs on elapsed time, so a slow second never shifts
+    /// it. Runs for `ROUTWATCH_ENDURANCE_SECS` and writes `active.csv` and
+    /// `active.meta` to `ROUTWATCH_ENDURANCE_DIR`; recordings go under the
+    /// isolated `XDG_DATA_HOME`.
+    #[test]
+    #[ignore = "a long local soak; set ROUTWATCH_ENDURANCE_SECS and ROUTWATCH_ENDURANCE_DIR"]
+    fn active_endurance() {
+        use crate::mock_cpe::{MockCpe, Profile};
+        use std::io::Write as _;
+        let (Some(secs), Some(dir)) = (
+            std::env::var("ROUTWATCH_ENDURANCE_SECS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok()),
+            std::env::var_os("ROUTWATCH_ENDURANCE_DIR"),
+        ) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let proc_status = |key: &str| -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap_or_default()
+                .lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        let fds = || std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count());
+        let children = || {
+            let me = std::process::id().to_string();
+            std::fs::read_dir("/proc")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter(|s| {
+                    s.rsplit_once(") ")
+                        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+                        == Some(me.as_str())
+                })
+                .count()
+        };
+        let cpe = MockCpe::start(Profile::H122373);
+        let snap: crate::model::Snapshot =
+            serde_json::from_str(include_str!("../fixtures/sample-snapshot.json")).unwrap();
+        let mut app = crate::app::App::new(
+            crate::theme::by_name("dark"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        app.select_tab(crate::app::Tab::Network);
+        app.set_speed_cfg(crate::config::Speedtest {
+            download_url: format!("http://{}/__down?bytes={{bytes}}", cpe.addr()),
+            upload_url: format!("http://{}/__up", cpe.addr()),
+            duration_secs: 2,
+            max_mb: 5,
+            upload_mb: 1,
+            ..crate::config::Speedtest::default()
+        });
+        app.on_snapshot(snap.clone(), 10);
+        app.net.target("127.0.0.1").unwrap();
+        app.net.cycle(true);
+        app.net.target("127.0.0.1").unwrap();
+        let (tx, rx) = channel::<Ev>();
+        let start = std::time::Instant::now();
+        let mut csv = std::fs::File::create(dir.join("active.csv")).unwrap();
+        writeln!(
+            csv,
+            "t_s,rss_kb,threads,fds,children,events,rates,samples,dropped,speed_runs,speed_done,recordings,recordings_ok,frames_rendered"
+        )
+        .unwrap();
+        let sizes = [(80u16, 24u16), (120, 34), (160, 45), (200, 55)];
+        let mut n = std::collections::BTreeMap::<&str, u64>::new();
+        let mut failures: Vec<String> = Vec::new();
+        // Stops the running recording through the App and checks the file:
+        // every frame the recorder counted is in it, and the samples and
+        // phase spans it carries are the ones the page measured.
+        let finish = |app: &mut crate::app::App,
+                      n: &mut std::collections::BTreeMap<&str, u64>,
+                      failures: &mut Vec<String>| {
+            let Some(r) = app.recorder.as_ref() else {
+                return;
+            };
+            let path = r.path.clone();
+            // The samples measured since the key press, which the file must
+            // hold exactly once each.
+            let since = r.since_ms;
+            type Id = (u64, u32, u64, u64);
+            let id = |s: &crate::network::NetworkSample| -> Id {
+                (s.run.0, s.seq, s.at_unix_ms, s.mono_ms)
+            };
+            let want: std::collections::BTreeSet<Id> = app
+                .net
+                .all_samples()
+                .filter(|s| s.at_unix_ms >= since)
+                .map(id)
+                .collect();
+            let eligible = want.len();
+            let page_spans: std::collections::BTreeSet<(u64, u64)> = app
+                .net
+                .phase_spans()
+                .map(|s| (s.run.0, s.start_ms))
+                .collect();
+            app.stop_recording();
+            let Ok(frames) = crate::record::load(&path) else {
+                failures.push(format!("{}: unreadable", path.display()));
+                return;
+            };
+            let samples: usize = frames
+                .iter()
+                .filter_map(|f| f.network.as_ref())
+                .map(|x| x.samples.len())
+                .sum();
+            let spans: usize = frames
+                .iter()
+                .filter_map(|f| f.network.as_ref())
+                .map(|x| x.spans.len())
+                .sum();
+            // Identity, not only count: every sample once, each one the page
+            // measured since the key press, dated after it, in frame order;
+            // every span once, and the replay places each span whose anchor
+            // sample the file holds.
+            let got: Vec<Id> = frames
+                .iter()
+                .filter_map(|f| f.network.as_ref())
+                .flat_map(|x| x.samples.iter().map(id))
+                .collect();
+            let got_set: std::collections::BTreeSet<Id> = got.iter().copied().collect();
+            if got_set.len() != got.len() {
+                failures.push(format!(
+                    "{}: {} duplicate samples",
+                    path.display(),
+                    got.len() - got_set.len()
+                ));
+            }
+            if got_set != want {
+                failures.push(format!(
+                    "{}: {} samples missing, {} unexpected",
+                    path.display(),
+                    want.difference(&got_set).count(),
+                    got_set.difference(&want).count()
+                ));
+            }
+            if got.iter().any(|g| g.2 < since) {
+                failures.push(format!(
+                    "{}: a sample dated before the key press",
+                    path.display()
+                ));
+            }
+            if frames.windows(2).any(|p| p[1].at < p[0].at) {
+                failures.push(format!("{}: frames out of order", path.display()));
+            }
+            let file_spans: Vec<(u64, u64)> = frames
+                .iter()
+                .filter_map(|f| f.network.as_ref())
+                .flat_map(|x| x.spans.iter().map(|s| (s.run.0, s.start_ms)))
+                .collect();
+            let file_set: std::collections::BTreeSet<(u64, u64)> =
+                file_spans.iter().copied().collect();
+            if file_set.len() != file_spans.len() || !page_spans.is_subset(&file_set) {
+                failures.push(format!(
+                    "{}: spans {} written, {} distinct, {} on the page",
+                    path.display(),
+                    file_spans.len(),
+                    file_set.len(),
+                    page_spans.len()
+                ));
+            }
+            let anchored: std::collections::BTreeSet<(u64, u64)> = file_set
+                .iter()
+                .copied()
+                .filter(|(run, _)| {
+                    frames
+                        .iter()
+                        .filter_map(|f| f.network.as_ref())
+                        .flat_map(|x| x.samples.iter())
+                        .any(|s| {
+                            s.run.0 == *run
+                                && matches!(s.phase, crate::network::MeasurePhase::SpeedTest(_))
+                        })
+                })
+                .collect();
+            let mut replay = crate::network::view::NetworkView::default();
+            for f in &frames {
+                replay.replay_frame(f.at, f.network.as_ref());
+            }
+            let restored: std::collections::BTreeSet<(u64, u64)> = replay
+                .phase_spans()
+                .map(|s| (s.run.0, s.start_ms))
+                .collect();
+            if restored != anchored {
+                failures.push(format!(
+                    "{}: replay restored {} of {} anchored spans",
+                    path.display(),
+                    restored.len(),
+                    anchored.len()
+                ));
+            }
+            *n.entry("verified_sample_ids").or_default() += got_set.len() as u64;
+            *n.entry("restored_spans").or_default() += restored.len() as u64;
+            let said = app.notice.as_ref().map(|x| x.0.clone()).unwrap_or_default();
+            let counted = said
+                .strip_prefix("recording stopped: ")
+                .and_then(|s| s.split(' ').next())
+                .and_then(|s| s.parse::<usize>().ok());
+            if counted == Some(frames.len()) && samples == eligible && !said.contains("not written")
+            {
+                *n.entry("recordings_ok").or_default() += 1;
+            } else {
+                failures.push(format!(
+                    "{said} / {} frames, {samples} of {eligible} samples",
+                    frames.len()
+                ));
+            }
+            *n.entry("recorded_samples").or_default() += samples as u64;
+            *n.entry("recorded_spans").or_default() += spans as u64;
+            let _ = std::fs::remove_file(&path);
+        };
+        let mut last = 0u64;
+        while start.elapsed().as_secs() < secs {
+            let now = start.elapsed().as_secs();
+            // Each elapsed second since the last pass, once, so a long pass
+            // never skips a scheduled step and never repeats one.
+            for t in last + 1..=now {
+                let net = &mut app.net;
+                match t % 120 {
+                    1 => {
+                        net.mode = crate::network::engine::MeasureMode::Continuous;
+                        net.start();
+                    }
+                    60 | 99 | 119 => net.cancel(),
+                    61 => {
+                        net.mode = crate::network::engine::MeasureMode::Periodic;
+                        net.start();
+                    }
+                    100 => {
+                        net.cycle(true);
+                        net.mode = crate::network::engine::MeasureMode::Manual;
+                        net.start();
+                    }
+                    _ => {}
+                }
+                if t % 420 == 200 {
+                    net.monitor_pause();
+                }
+                if t % 420 == 230 {
+                    net.monitor_resume();
+                }
+                if t % 180 == 60 && !app.speed_running {
+                    let (id, cfg, cancel) = app.start_speed_test();
+                    *n.entry("speed_runs").or_default() += 1;
+                    spawn_speed(
+                        cfg.clone(),
+                        "127.0.0.1".into(),
+                        id,
+                        tx.clone(),
+                        cancel,
+                        Arc::new(AtomicBool::new(false)),
+                    );
+                }
+                if t % 540 == 63 {
+                    app.cancel_speed_test();
+                }
+                if t % 300 == 2 {
+                    finish(&mut app, &mut n, &mut failures);
+                    app.toggle_recording();
+                    if app.recorder.is_some() {
+                        *n.entry("recordings").or_default() += 1;
+                    } else {
+                        failures.push("recording did not start".into());
+                    }
+                }
+                if t % 30 == 0 {
+                    writeln!(
+                        csv,
+                        "{t},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        proc_status("VmRSS:"),
+                        proc_status("Threads:"),
+                        fds(),
+                        children(),
+                        app.net.events.len(),
+                        app.net.rates.len(),
+                        app.net.all_samples().count(),
+                        app.net.store_counters().evicted,
+                        n.get("speed_runs").unwrap_or(&0),
+                        n.get("speed_done").unwrap_or(&0),
+                        n.get("recordings").unwrap_or(&0),
+                        n.get("recordings_ok").unwrap_or(&0),
+                        n.get("frames_rendered").unwrap_or(&0),
+                    )
+                    .unwrap();
+                    csv.flush().unwrap();
+                }
+            }
+            last = now;
+            app.net.drain();
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    Ev::SpeedProgress(id, p) => app.on_speed_progress(id, p),
+                    Ev::SpeedDone(id, res) => {
+                        *n.entry("speed_done").or_default() += 1;
+                        app.on_speed_done(id, res.map(|b| *b))
+                    }
+                    _ => {}
+                }
+            }
+            app.speed_watchdog();
+            // A router read each pass: the recording writes its frame with
+            // the samples and phase spans measured since the last one.
+            app.on_snapshot(snap.clone(), 10);
+            app.net.page = (now % 6) as usize;
+            let (w, h) = sizes[(now / 6 % 4) as usize];
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::ui::render_to_string(&app, w, h)
+            }))
+            .is_err()
+            {
+                *n.entry("panics").or_default() += 1;
+            }
+            *n.entry("frames_rendered").or_default() += 1;
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        // Shutdown: the last recording is finalised and checked like the
+        // others, runs are cancelled and their threads waited for.
+        finish(&mut app, &mut n, &mut failures);
+        app.net.cancel();
+        app.cancel_speed_test();
+        let settle = std::time::Instant::now();
+        while settle.elapsed() < Duration::from_secs(40) && (app.speed_running || children() > 0) {
+            app.net.drain();
+            while let Ok(ev) = rx.try_recv() {
+                if let Ev::SpeedDone(id, res) = ev {
+                    *n.entry("speed_done").or_default() += 1;
+                    app.on_speed_done(id, res.map(|b| *b))
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut meta = format!("elapsed_s={}\n", start.elapsed().as_secs());
+        for (k, v) in &n {
+            meta.push_str(&format!("{k}={v}\n"));
+        }
+        meta.push_str(&format!(
+            "children_at_end={}\nthreads_at_end={}\nfds_at_end={}\nspeed_running_at_end={}\nfailures={}\n",
+            children(),
+            proc_status("Threads:"),
+            fds(),
+            app.speed_running,
+            failures.len()
+        ));
+        for f in &failures {
+            meta.push_str(&format!("failure: {f}\n"));
+        }
+        std::fs::write(dir.join("active.meta"), meta).unwrap();
+        assert_eq!(n.get("panics"), None, "no render panicked");
+        assert!(failures.is_empty(), "{failures:#?}");
+        assert_eq!(
+            n.get("recordings"),
+            n.get("recordings_ok"),
+            "every recording verified"
+        );
+    }
+
     #[test]
     fn a_speed_test_sends_its_result_through_the_event_channel() {
         use crate::mock_cpe::{MockCpe, Profile};
+        let icmp = icmp_available();
         let cpe = MockCpe::start(Profile::H122373);
         let (tx, rx) = channel();
         let cfg = crate::config::Speedtest {
@@ -2283,10 +2835,22 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
                 // always there; the loaded one is dropped when the transfer
                 // ended before it could start, which this mock may do.
                 assert_eq!(run.pings.host.as_deref(), Some("127.0.0.1"));
-                assert!(
-                    run.pings.idle.is_some(),
-                    "the quiet ping runs before the transfer"
-                );
+                if icmp {
+                    assert!(
+                        run.pings.idle.is_some(),
+                        "the quiet ping runs before the transfer"
+                    );
+                } else {
+                    assert!(
+                        std::env::var_os("ROUTWATCH_EXPECT_ICMP").is_none(),
+                        "ROUTWATCH_EXPECT_ICMP is set but ping to 127.0.0.1 does not answer"
+                    );
+                    eprintln!(
+                        "idle ping not asserted: `ping {}` does not answer here \
+                         (needs ping on PATH and an ICMP socket)",
+                        ping_args(1, "127.0.0.1").join(" ")
+                    );
+                }
                 assert!(
                     ended.load(std::sync::atomic::Ordering::Acquire),
                     "the run is marked over before its result is sent"
@@ -2295,7 +2859,14 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
                 let idle = latency
                     .phase(crate::network::speed::SpeedPhase::IdleBaseline)
                     .expect("an idle phase");
-                assert_eq!(idle.stats.attempts, PING_IDLE_COUNT);
+                if icmp {
+                    assert_eq!(idle.stats.attempts, PING_IDLE_COUNT);
+                } else {
+                    // No ping is a local failure, never counted as loss.
+                    assert_eq!(idle.stats.replies, 0);
+                    assert!(idle.stats.errors >= 1, "{:?}", idle.stats);
+                    assert_eq!(idle.stats.loss_pct, None, "{:?}", idle.stats);
+                }
                 for span in &latency.timeline.spans {
                     assert!(span.start_ms <= span.end_ms);
                 }
@@ -2355,7 +2926,7 @@ rtt min/avg/max/mdev = 12.100/12.400/12.800/0.300 ms\n";
         );
         // The default budget the pause falls back to, from the constants.
         let budget = crate::speedtest::worst_case_secs(&crate::config::Speedtest::default()) + 5;
-        assert_eq!(budget, 118);
+        assert_eq!(budget, 134);
     }
 
     /// The poll pause expires on its own: nothing has to be sent back from the
