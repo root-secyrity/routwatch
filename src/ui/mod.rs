@@ -11,8 +11,10 @@ pub mod hosts_view;
 pub mod inbox_view;
 pub mod kitty;
 pub mod network;
+pub mod plot;
 pub mod tabs;
 pub mod tiles;
+pub mod topology;
 pub mod usage_view;
 pub mod widgets;
 
@@ -891,6 +893,8 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             .collect::<Vec<_>>()
             .join(" · ")
             .into()
+    } else if app.tab == crate::app::Tab::Network && app.view == crate::app::View::Full {
+        app.network_hints().into()
     } else {
         app.tab.hints().into()
     };
@@ -1861,7 +1865,7 @@ mod tests {
         a.select_tab(Tab::Network);
         a.net.page = 0;
         let empty = render_to_string(&a, 120, 40);
-        assert!(!empty.contains("RTT trend"), "{empty}");
+        assert!(!empty.contains("· last run · ms"), "{empty}");
         a.net.target("test.invalid").unwrap();
         let target = a.net.key().unwrap().target.clone();
         a.net.replay_frame(64, None);
@@ -1888,14 +1892,15 @@ mod tests {
         }
         for (w, h) in [(120, 40), (160, 45), (200, 55)] {
             let frame = render_to_string(&a, w, h);
+            // Overview B gives the spare rows to the selected target's RTT.
             assert!(
-                frame.contains("RTT trend ms   5.00 .. 11.00"),
+                frame.contains("RTT test.invalid · last run · ms"),
                 "{w}\n{frame}"
             );
-            assert!(frame.contains("Left/Right pages"), "{w}\n{frame}");
+            assert!(frame.contains("LAST 15 MIN"), "{w}\n{frame}");
         }
         let small = render_to_string(&a, 80, 24);
-        assert!(small.contains("Left/Right pages"), "{small}");
+        assert!(small.contains("LAST 15 MIN"), "{small}");
     }
 
     #[test]
@@ -1937,31 +1942,36 @@ mod tests {
             }
         }
         a.net.step(-1);
+        // Correlation B stacks as many lanes as the frame holds (RTT, SINR,
+        // Throughput, Jitter, RSRP, RSRQ): RSRP is the fifth, SINR the second.
         for (w, h) in [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)] {
             let frame = render_to_string(&a, w, h);
-            for s in [
-                "PINNED",
-                crate::signal_history::local_clock_ms(59_000).as_str(),
-                "RTT",
-                "RSRP",
-                "SINR",
-                "8.25",
-                "-94.25",
-                "1.0 s",
-                "NoReplyBurst",
-                "━",
-            ] {
+            let mut want = vec!["PINNED", "RTT", "8.25", "1.0 s", "3 attempts"];
+            if w >= 100 {
+                want.extend([
+                    "SINR",
+                    "9.5",
+                    crate::signal_history::local_clock_ms(59_000).leak() as &str,
+                ]);
+            }
+            if h >= 45 {
+                want.extend(["RSRP", "-94.25"]);
+            }
+            for s in want {
                 assert!(frame.contains(s), "{s} {w}\n{frame}")
             }
+            // A drawn lane starts with a half line (or a lone dot), which no
+            // border uses.
+            assert!(frame.contains('╶') || frame.contains('•'), "{w}\n{frame}");
             assert!(!frame.contains("Kitty RGBA"));
             let note = frame
                 .lines()
-                .find(|l| l.contains("NoReplyBurst"))
+                .find(|l| l.contains("3 attempts"))
                 .unwrap_or_default();
             assert!(
                 note.split_whitespace()
-                    .any(|w| w.len() == 12 && w.matches(':').count() == 2),
-                "event note carries a local clock: {note}"
+                    .any(|w| w.trim_start_matches('>').matches(':').count() == 2),
+                "event row carries a local clock: {note}"
             );
         }
         assert_eq!(a.net.selected().unwrap().seq, 59);
@@ -1998,14 +2008,29 @@ mod tests {
     fn net_header(a: &App) -> String {
         render_to_string(a, 120, 40)
             .lines()
-            .find(|l| l.contains("LIVE") || l.contains("PINNED"))
+            .find(|l| {
+                [
+                    "LIVE",
+                    "PINNED",
+                    "READY",
+                    "COMPLETED",
+                    "CANCELLED",
+                    "FAILED",
+                    "REPLAY",
+                ]
+                .iter()
+                .any(|w| l.contains(&format!(" {w}  ")))
+            })
             .unwrap_or("")
             .trim_end()
             .to_string()
     }
 
-    fn net_host_row(a: &App) -> String {
+    /// Host reachability lives on Diagnostics B (local and router checks).
+    fn net_host_row(a: &mut App) -> String {
+        let page = std::mem::replace(&mut a.net.page, 5);
         let frame = render_to_string(a, 120, 40);
+        a.net.page = page;
         frame
             .lines()
             .find(|l| l.contains("IPv4"))
@@ -2036,13 +2061,13 @@ mod tests {
         let head = net_header(&a);
         assert!(head.contains("other.test"), "{head}");
         assert!(!head.contains("Cancelled"), "{head}");
-        assert!(head.contains("Not measured"), "{head}");
+        assert!(head.contains("No samples"), "{head}");
         a.net.target("third.test").unwrap();
         let s = net_sample(&a, 1, a.net.now(), ProbeOutcome::Success, Some(4.0));
         a.net.ingest(s);
         let head = net_header(&a);
         assert!(
-            head.contains("Idle") && head.contains("third.test"),
+            head.contains("1 sample") && head.contains("third.test"),
             "{head}"
         );
         a.net.target("127.0.0.1").unwrap();
@@ -2090,10 +2115,10 @@ mod tests {
             let frame = render_to_string(&a, 160, 45);
             assert!(!frame.contains("62000"), "{page}\n{frame}");
             assert!(!frame.contains("Unix ms"), "{page}\n{frame}");
-            assert!(
-                frame.contains(&crate::signal_history::local_clock_ms(62_000)),
-                "{page}\n{frame}"
-            );
+            // Diagnostics lists attempts to the second, as its frames do.
+            let clock = crate::signal_history::local_clock_ms(62_000);
+            let clock = if page == 5 { &clock[..8] } else { &clock[..] };
+            assert!(frame.contains(clock), "{page}\n{frame}");
         }
     }
 
@@ -2107,12 +2132,12 @@ mod tests {
         a.net.target("127.0.0.1").unwrap();
         let s = net_sample(&a, 1, 60_000, ProbeOutcome::ConnectionRefused, None);
         a.net.ingest(s);
-        let row = net_host_row(&a);
+        let row = net_host_row(&mut a);
         assert!(row.contains("IPv4 -"), "{row}");
         a.net.target("192.0.2.10").unwrap();
         let s = net_sample(&a, 1, 50_000, ProbeOutcome::Success, Some(12.5));
         a.net.ingest(s);
-        let row = net_host_row(&a);
+        let row = net_host_row(&mut a);
         assert!(row.contains("IPv4 reply"), "{row}");
     }
 
@@ -2158,13 +2183,127 @@ mod tests {
             frame.contains("on (reported) · NR connection unknown"),
             "{frame}"
         );
-        let frame = render_to_string(&a, 80, 24);
-        assert!(frame.contains("on (reported) · NR unknown"), "{frame}");
+        // The compact STATE card keeps three lines; the radio line joins from
+        // 100 columns, where the cards sit side by side.
+        let frame = render_to_string(&a, 100, 30);
+        assert!(
+            frame.contains("ENDC on (reported) · NR") && !frame.contains("NR metrics"),
+            "{frame}"
+        );
         a.net.page = 3;
-        let frame = render_to_string(&a, 120, 40);
+        // On the layered map the radio box is short; the selection line
+        // carries the whole detail.
+        let topo = crate::ui::topology::model(&a);
+        let radio = topo
+            .nodes
+            .iter()
+            .find(|n| n.kind == crate::network::topology::NodeKind::Radio)
+            .unwrap();
+        a.net.topo.selected = Some(radio.id.clone());
+        let frame = render_to_string(&a, 200, 50);
         assert!(
             frame.contains("ENDC on (reported) · NR connection unknown"),
             "{frame}"
+        );
+    }
+
+    fn net_stream(a: &mut crate::app::App, host: &str, base: u64, rtt: impl Fn(u64) -> f64) {
+        use crate::network::*;
+        let target = ProbeTarget {
+            kind: TargetKind::User,
+            host: host.into(),
+            port: None,
+        };
+        let now = a.net.now();
+        for i in 0..30u64 {
+            a.net.ingest(NetworkSample::new(
+                ProbeRunId(base),
+                i as u32 + 1,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Tui,
+                MeasurePhase::Standalone,
+                now - 29_000 + i * 1000,
+                0,
+                ProbeOutcome::Success,
+                Some(rtt(i)),
+            ));
+        }
+    }
+
+    #[test]
+    fn latency_draws_other_streams_on_the_same_axis() {
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 1;
+        net_stream(&mut a, "192.0.2.1", 1, |_| 10.0);
+        net_stream(&mut a, "192.0.2.2", 2, |_| 20.0);
+        net_stream(&mut a, "192.0.2.3", 3, |_| 30.0);
+        a.net.target("192.0.2.1").unwrap();
+        let big = render_to_string(&a, 120, 40);
+        assert!(
+            big.contains("ICMP 192.0.2.2") && big.contains("ICMP 192.0.2.3"),
+            "{big}"
+        );
+        let small = render_to_string(&a, 80, 24);
+        assert!(small.contains("of 3 targets shown"), "{small}");
+    }
+
+    #[test]
+    fn selected_event_compares_before_and_after() {
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 4;
+        // 20 ms for 15 s, then 60 ms: the spike rule marks the change.
+        net_stream(
+            &mut a,
+            "192.0.2.1",
+            1,
+            |i| if i < 15 { 20.0 } else { 600.0 },
+        );
+        a.net.target("192.0.2.1").unwrap();
+        let marks = a.net.marks(u64::MAX).len();
+        assert!(marks > 0, "the fixture has an event");
+        a.net.event = Some(0);
+        let frame = render_to_string(&a, 160, 45);
+        assert!(
+            frame.contains("60 s before:") && frame.contains("60 s after:"),
+            "{frame}"
+        );
+        assert!(frame.contains("P50 20.00 ms"), "{frame}");
+        // An event at the first reply has fewer than 3 replies before it.
+        let first = a.net.rows()[0].at_unix_ms;
+        let (before, _) = super::network::around(&a.net, first);
+        assert_eq!(before, "insufficient (0 replies)");
+    }
+
+    #[test]
+    fn overview_b_headline_names_each_source() {
+        let mut a = fixture_app();
+        a.select_tab(Tab::Network);
+        a.net.page = 0;
+        let frame = render_to_string(&a, 120, 34);
+        let lines: Vec<&str> = frame.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("RTT P50"))
+            .expect("the strip");
+        for want in ["RTT P50", "LOSS", "DOWN", "UP", "SINR", "ROUTER"] {
+            assert!(lines[at].contains(want), "{want} in {}", lines[at]);
+        }
+        // Values under the labels, the source under each value: nothing
+        // measured reads `-`, the router figures name the router.
+        assert!(lines[at + 1].contains(" - "), "{}", lines[at + 1]);
+        assert!(lines[at + 2].contains("router"), "{}", lines[at + 2]);
+        let pos = |w: &str| frame.find(w).unwrap_or(usize::MAX);
+        assert!(
+            pos("RTT P50") < pos("LAST 15 MIN"),
+            "the figures come first"
+        );
+        assert!(
+            pos("LAST 15 MIN") < pos("STATE"),
+            "then the trend, then the state"
         );
     }
 
@@ -2215,8 +2354,9 @@ mod tests {
         older.ping_loaded_ms = Some(40.0);
         a.history = vec![newest, older.clone()];
         let frame = render_to_string(&a, 120, 40);
+        // The saved test sits in Overview B's STATE card.
         for want in [
-            "SPEED · LAST RECORDED TEST",
+            "Saved test",
             "Down 37.8",
             "Idle 115.00  DL 179.00  UL - ms",
             "P50 per phase · partial: DL · not measured: UL",
@@ -2228,7 +2368,7 @@ mod tests {
             assert!(!frame.contains(gone), "{gone} {frame}");
         }
         a.history = vec![older];
-        let frame = render_to_string(&a, 80, 24);
+        let frame = render_to_string(&a, 100, 30);
         for want in [
             "Idle 20.00  Legacy loaded 40.00 ms",
             "Run means · loaded mixes DL+UL",
@@ -2300,30 +2440,34 @@ mod tests {
         a.history.push(e);
         let frame = render_to_string(&a, 80, 24);
         for w in [
-            "Insufficient samples",
-            "P50 34.50",
-            "Partial",
-            "Cancelled",
-            "Recovery: Not measured",
+            "idle too few replies",
+            "download 34.5 ms n=3 partial",
+            "upload cancelled",
+            "recovery not measured",
         ] {
             assert!(frame.contains(w), "{w} {frame}")
         }
         let (id, _, _) = a.start_speed_test();
         for i in 1..=310 {
-            a.on_speed_progress(
+            // 5 Mbit/s: 156,250 bytes every 250 ms.
+            a.on_speed_progress_at(
                 id,
                 crate::speedtest::SpeedProgress {
                     phase: crate::speedtest::Phase::Download,
-                    bytes: i,
+                    bytes: i * 156_250,
                     rate_bps: 5e6,
                 },
+                i * 250,
             );
-            a.net.log(i, "synthetic".into())
+            a.net.log(i, format!("synthetic {i}"))
         }
         assert_eq!(a.net.rates.len(), 256);
         assert_eq!(a.net.events.len(), 128);
         let frame = render_to_string(&a, 120, 40);
-        assert!(frame.contains("Throughput") && frame.contains("5.00 Mbps"));
+        assert!(
+            frame.contains("MEASUREMENT · DOWNLOAD · live") && frame.contains("now 5.0"),
+            "{frame}"
+        );
     }
 
     #[test]
@@ -2337,41 +2481,50 @@ mod tests {
         a.history = vec![e; 15];
         for (w, h) in [(80, 24), (100, 30), (120, 40), (160, 45), (200, 55)] {
             for (page, words) in [
-                (
-                    0,
-                    vec!["CELL", "LINK", "HOST", "earfcn", "bars", "LAST RECORDED"],
-                ),
+                (0, vec!["RTT P50", "LAST 15 MIN", "STATE", "Saved test"]),
                 (
                     2,
                     vec![
-                        "DOWNLOAD",
-                        "UPLOAD",
-                        "Legacy",
-                        "42.50",
-                        "Recovery: Not recorded",
+                        "MEASUREMENT",
+                        "SAVED TESTS",
+                        "legacy loaded",
+                        "42.5 ms, download",
                     ],
                 ),
                 (
                     3,
-                    vec![
-                        "Logical Topology",
-                        "LAN",
-                        "CPE",
-                        "CELL",
-                        "OPERATOR",
-                        "WAN",
-                        "THIS HOST",
-                        "Unverified",
-                    ],
+                    // The tree below 120 columns, the layered map from there.
+                    if w >= 120 {
+                        vec![
+                            "Topology",
+                            "This host",
+                            "host tables not read",
+                            "RADIO",
+                            "OPERATOR",
+                            "[?]",
+                        ]
+                    } else {
+                        vec![
+                            "Topology",
+                            "This host",
+                            "host tables not read",
+                            "Mobile radio",
+                            "Operator",
+                            "[unverified]",
+                        ]
+                    },
                 ),
-                (5, vec!["ICMP", "TCP", "EVENT LOG", "Active", "Router"]),
+                (
+                    5,
+                    vec!["TARGETS", "LOCAL AND ROUTER", "Router API", "ACTIVITY"],
+                ),
             ] {
                 a.net.page = page;
                 let frame = render_to_string(&a, w, h);
                 for word in words {
                     assert!(frame.contains(word), "{word} {w}\n{frame}");
                 }
-                assert!(!frame.contains("Download loaded 42"));
+                assert!(!frame.contains("Download loaded 42") && !frame.contains("download 42.5"));
                 assert!(a.net.active().next().is_none());
             }
         }

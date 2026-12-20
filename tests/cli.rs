@@ -390,7 +390,11 @@ fn preview_redact_hides_the_router_address_on_every_tab() {
             }
         }
     }
-    for want in ["full network", "dense network", "dense dashboard"] {
+    // Positive control: the views whose body prints the address. The Full
+    // Network page opens on Overview B, which names the router by model, so
+    // its address is proved on the Topology page by the lib test
+    // `topology_redact_hides_the_router_address`.
+    for want in ["dense network", "dense dashboard"] {
         assert!(carriers.iter().any(|c| c == want), "{want}: {carriers:?}");
     }
 }

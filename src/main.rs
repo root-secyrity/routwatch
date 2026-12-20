@@ -2821,6 +2821,10 @@ impl UiOpts {
         }
         app.report_identity = cfg.app.report_identity;
         app.net.opt_in = cfg.app.kitty_latency;
+        app.net.glyphs = match config::load_network_glyphs(self.config_path.clone())? {
+            routwatch::config::NetworkGlyphs::Portable => routwatch::ui::plot::Glyphs::Portable,
+            routwatch::config::NetworkGlyphs::Enhanced => routwatch::ui::plot::Glyphs::Enhanced,
+        };
         app.bars.opt_in = cfg.app.kitty_bars;
         app.config_path = self.config_path.clone();
         report_graph(&mut app, notice);
@@ -3820,6 +3824,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     const GUARD_REFRESH_SECS: u64 = 300;
     app.load_guard();
     let mut guard_at = std::time::Instant::now();
+    let mut host_at: Option<std::time::Instant> = None;
     app.mark_dirty();
 
     while !app.quit {
@@ -3831,6 +3836,23 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         }
         drain(&mut app, &rx);
         if app.net.drain() {
+            app.mark_dirty()
+        }
+        // Host tables are re-read while the Network tab is open, so a route
+        // or interface change shows within the period instead of keeping the
+        // startup read. procfs reads are in-memory and capped.
+        if app.tab == Tab::Network
+            && app.net.replay.is_none()
+            && !app.net.preview
+            && (std::mem::take(&mut app.net.topo.reread)
+                || host_at
+                    .is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= HOST_REFRESH_SECS))
+        {
+            app.net.set_host(routwatch::network::host::HostFacts::read(
+                std::path::Path::new("/"),
+                routwatch::network::unix_ms_now(),
+            ));
+            host_at = Some(std::time::Instant::now());
             app.mark_dirty()
         }
         if incidents_at.elapsed().as_secs() >= 60 {
@@ -3915,6 +3937,9 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     }
 
     app.net.cancel();
+    app.net.cancel_trace();
+    // A session that ends while recording closes its file the way `*` does.
+    app.stop_recording();
     drop(layers);
     // Last write before the terminal goes back: whatever the 30 s window would
     // have kept is worth one more small file, and this is the only moment the
@@ -3943,11 +3968,12 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
 /// dropped, so a pasted replay keeps its measurements.
 fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame> {
     let mut mask = routwatch::report::Redactor::new();
+    let mut targets = routwatch::network::radio::TargetMask::default();
     frames
         .into_iter()
         .map(|f| {
             let mut out = record::RecordFrame::new(f.at, mask.snapshot(&f.snapshot));
-            out.network = f.network.as_ref().map(|a| a.redacted());
+            out.network = f.network.as_ref().map(|a| a.redacted_with(&mut targets));
             out
         })
         .collect()
@@ -3973,12 +3999,28 @@ fn draw_session(
     Ok(())
 }
 
+/// Seconds between reads of this host's route and interface tables while
+/// the Network tab is open.
+const HOST_REFRESH_SECS: u64 = 5;
+
 fn network_key(app: &mut App, code: KeyCode) -> bool {
     if app.tab != Tab::Network || app.view != View::Full || app.help || app.events_open {
         return false;
     }
+    use routwatch::network::view::NetworkPage as P;
+    if code == KeyCode::Char('*') {
+        app.toggle_recording();
+        return true;
+    }
+    if !app.net.classic
+        && app.net.page_kind() == Some(P::Topology)
+        && ui::topology::topo_key(app, code)
+    {
+        return true;
+    }
     let n = &mut app.net;
     let pages = routwatch::network::view::PAGES.len();
+    let page = n.page_kind();
     match code {
         KeyCode::Left | KeyCode::Right => {
             n.classic = false;
@@ -3986,27 +4028,99 @@ fn network_key(app: &mut App, code: KeyCode) -> bool {
         }
         KeyCode::Char('c') => n.classic = !n.classic,
         _ if n.classic => return false,
-        KeyCode::Char('x') if n.replay.is_none() && n.active().next().is_some() => n.cancel(),
-        KeyCode::Down | KeyCode::Char('j') if n.page == 2 => {
+        KeyCode::Char('x')
+            if n.replay.is_none() && (n.active().next().is_some() || n.paused_count() > 0) =>
+        {
+            n.cancel()
+        }
+        // An advertised cancel with nothing to cancel says so instead of
+        // falling through to another key's global meaning.
+        KeyCode::Char('x') if matches!(page, Some(P::Latency | P::Diagnostics)) => {
+            app.note("nothing is running to cancel")
+        }
+        KeyCode::Esc if page == Some(P::Speed) && !app.speed_running => {
+            app.note("no speed test is running")
+        }
+        KeyCode::Down | KeyCode::Char('j') if page == Some(P::Speed) => {
             n.history_index = (n.history_index + 1).min(app.history.len().saturating_sub(1))
         }
-        KeyCode::Up | KeyCode::Char('k') if n.page == 2 => {
+        KeyCode::Up | KeyCode::Char('k') if page == Some(P::Speed) => {
             n.history_index = n.history_index.saturating_sub(1)
         }
-        KeyCode::End if n.page == 2 => n.history_index = 0,
-        _ if !matches!(n.page, 1 | 4 | 5) => return false,
+        KeyCode::End if page == Some(P::Speed) => n.history_index = 0,
+        // `<` and `>` walk the intervals of the last run; past either end the
+        // inspector closes.
+        KeyCode::Char('<' | '>') if page == Some(P::Speed) => {
+            let len = n.rates.len();
+            n.speed_inspect = match (n.speed_inspect, code == KeyCode::Char('<')) {
+                _ if len == 0 => None,
+                (None, true) => Some(len - 1),
+                (None, false) => Some(0),
+                (Some(0), true) => None,
+                (Some(i), true) => Some(i - 1),
+                (Some(i), false) if i + 1 >= len => None,
+                (Some(i), false) => Some(i + 1),
+            }
+        }
+        // Overview B starts the selected latency run from its strip.
+        KeyCode::Enter if page == Some(P::Overview) && n.replay.is_none() && !app.speed_running => {
+            start_or_say(app)
+        }
+        _ if !matches!(page, Some(P::Latency | P::Correlation | P::Diagnostics)) => return false,
         KeyCode::Up | KeyCode::Char('k') => n.step(-1),
         KeyCode::Down | KeyCode::Char('j') => n.step(1),
-        KeyCode::End => n.live(),
-        KeyCode::Char('m') if n.page == 4 => n.metric = (n.metric + 1) % ui::network::METRICS.len(),
+        KeyCode::End => {
+            n.event = None;
+            n.live()
+        }
+        // `<` and `>` are the approved Correlation B keys; PgUp and PgDn stay.
+        // The index walks the whole stream and the window follows the
+        // selection, so the selected event is always inside the drawn list.
+        KeyCode::PageUp | KeyCode::PageDown | KeyCode::Char('<' | '>')
+            if page == Some(P::Correlation) =>
+        {
+            let stale = app.refresh_ms.max(2000).saturating_mul(3);
+            let back = matches!(code, KeyCode::PageUp | KeyCode::Char('<'));
+            app.net.step_event(back, stale);
+        }
+        KeyCode::Char('m' | 'M') if page == Some(P::Latency) => n.cycle_mode(),
+        KeyCode::Char('m') if page == Some(P::Correlation) => {
+            n.metric = (n.metric + 1) % ui::network::LANES.len()
+        }
+        KeyCode::Char('f') if page == Some(P::Correlation) => {
+            n.filter = n.filter.next();
+            // A selection the new filter hides is dropped, never left pointing
+            // at an event the list does not draw.
+            let stale = app.refresh_ms.max(2000).saturating_mul(3);
+            let n = &mut app.net;
+            if let Some(k) = n.event {
+                if !n.event_list(stale).iter().any(|(i, _)| *i == k) {
+                    n.event = None;
+                }
+            }
+        }
+        KeyCode::Char('a') if page == Some(P::Diagnostics) => n.attempts_view = !n.attempts_view,
         KeyCode::Char('w') => n.window(),
+        KeyCode::Char('f') if page == Some(P::Latency) => {
+            n.full_range = !n.full_range;
+            n.revision += 1
+        }
         KeyCode::Char('n') => n.cycle(false),
         KeyCode::Char('o') => n.cycle(true),
         KeyCode::Char('u') if n.replay.is_none() => app.open_input(InputKind::Target),
-        KeyCode::Enter if n.replay.is_none() && !app.speed_running => n.start(),
+        KeyCode::Enter if n.replay.is_none() && !app.speed_running => start_or_say(app),
         _ => return false,
     }
     true
+}
+
+/// Enter on a Network page: the selected run starts, or a preview says it
+/// never measures, on the status line every page shows.
+fn start_or_say(app: &mut App) {
+    if app.net.preview {
+        app.note("a preview never starts a measurement");
+    }
+    app.net.start()
 }
 
 /// Prepares a session to replay `frames`. The radio evidence judges gaps and
@@ -4045,6 +4159,7 @@ fn run_replay(
     let mut quit = false;
     let mut idx = 0usize;
     let mut mask = routwatch::report::Redactor::new();
+    let mut targets = routwatch::network::radio::TargetMask::default();
 
     while idx < frames.len() && !quit {
         let frame = &frames[idx];
@@ -4055,7 +4170,7 @@ fn run_replay(
         };
         let data = frame.network.as_ref();
         let masked = if redact {
-            data.map(|a| a.redacted())
+            data.map(|a| a.redacted_with(&mut targets))
         } else {
             None
         };
@@ -5586,6 +5701,184 @@ mod key_tests {
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::channel;
 
+    /// A Correlation app with 300 replies, a no-reply burst and a spike, in
+    /// replay at the end of the stream.
+    fn correlation_app() -> App {
+        use routwatch::network::{
+            MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
+        };
+        let mut app = bare_app();
+        app.tab = Tab::Network;
+        app.net.classic = false;
+        app.net.preview = true;
+        app.net.target("192.0.2.10").unwrap();
+        let target = app.net.key().unwrap().target.clone();
+        let t0 = 1_800_000_000_000u64;
+        for i in 1..=300u32 {
+            let (o, rtt) = match i {
+                90..=94 => (ProbeOutcome::NoReply, None),
+                150 => (ProbeOutcome::Success, Some(140.0)),
+                _ => (ProbeOutcome::Success, Some(18.0 + f64::from(i % 17) * 0.7)),
+            };
+            app.net.ingest(NetworkSample::new(
+                ProbeRunId(1),
+                i,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                t0 + u64::from(i) * 1_000,
+                0,
+                o,
+                rtt,
+            ));
+        }
+        app.net.replay = Some(t0 + 301_000);
+        app.net.page = (0..routwatch::network::view::PAGES.len())
+            .find(|&i| {
+                routwatch::network::view::NetworkPage::page_at(i)
+                    == Some(routwatch::network::view::NetworkPage::Correlation)
+            })
+            .unwrap();
+        app
+    }
+
+    /// Every event key leaves the chosen event inside the drawn
+    /// window, through the real handler, and End returns to the newest data.
+    #[test]
+    fn selecting_an_event_moves_the_window_onto_it() {
+        let (tx, _rx) = channel();
+        let mut app = correlation_app();
+        let stale = app.refresh_ms.max(2000).saturating_mul(3);
+        let total = app.net.marks(stale).len();
+        assert!(total > 1, "the stream carries several events");
+        let inside = |app: &App| {
+            let k = app.net.event.expect("an event is selected");
+            let at = app.net.marks(stale)[k].at_ms;
+            let (lo, hi) = app.net.bounds();
+            assert!(
+                (lo..=hi).contains(&at),
+                "event {k} at {at} outside {lo}..={hi}"
+            );
+            let clock = routwatch::signal_history::local_clock_ms(at);
+            let text = routwatch::ui::render_to_string(app, 160, 45);
+            assert!(text.contains(&clock), "the frame never shows {clock}");
+            k
+        };
+        handle_key(&mut app, key(KeyCode::PageDown), &tx);
+        assert_eq!(inside(&app), total - 1, "the first press picks the newest");
+        for _ in 0..total + 1 {
+            handle_key(&mut app, key(KeyCode::PageUp), &tx);
+            inside(&app);
+        }
+        assert_eq!(app.net.event, Some(0), "the oldest is a floor, not a wrap");
+        handle_key(&mut app, key(KeyCode::Char('>')), &tx);
+        assert_eq!(inside(&app), 1);
+        handle_key(&mut app, key(KeyCode::Char('<')), &tx);
+        assert_eq!(inside(&app), 0);
+        for _ in 0..total + 1 {
+            handle_key(&mut app, key(KeyCode::Char('>')), &tx);
+        }
+        assert_eq!(inside(&app), total - 1, "the newest is a ceiling");
+        handle_key(&mut app, key(KeyCode::End), &tx);
+        assert_eq!(app.net.event, None, "End leaves the selection");
+    }
+
+    /// T15: the advertised Network keys reach every workspace through the
+    /// real handler, with SHIFT where a terminal sends it, and End and the
+    /// page keys land where the help says.
+    #[test]
+    fn network_keys_reach_every_workspace() {
+        use routwatch::network::view::TopoView;
+        let (tx, _rx) = channel();
+        let mut app = correlation_app();
+        app.net.page = 0;
+        let draw = |app: &App, w, h| routwatch::ui::render_to_string(app, w, h);
+        let shift = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
+        let titles = [
+            "RTT P50",
+            "LATENCY",
+            "MEASUREMENT",
+            "Topology [MAP]",
+            "EVENTS",
+            "TARGETS",
+        ];
+        for (page, want) in titles.iter().enumerate() {
+            assert_eq!(app.net.page, page);
+            let text = draw(&app, 160, 45);
+            assert!(text.contains(want), "page {page} lacks {want}\n{text}");
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+        }
+        // Topology: z walks MAP, HOST, PATH; `>` with SHIFT moves the segment.
+        app.net.page = 3;
+        handle_key(&mut app, key(KeyCode::Char('z')), &tx);
+        assert_eq!(app.net.topo.view, TopoView::Host);
+        handle_key(&mut app, shift('Z'), &tx);
+        assert_eq!(app.net.topo.view, TopoView::Path, "case is normalised");
+        handle_key(&mut app, shift('>'), &tx);
+        assert_eq!(app.net.topo.segment, 1);
+        assert!(draw(&app, 160, 45).contains("SEGMENT 2 EVIDENCE"));
+        handle_key(&mut app, shift('<'), &tx);
+        assert_eq!(app.net.topo.segment, 0);
+        // A preview never runs tracepath; the page says so.
+        handle_key(&mut app, key(KeyCode::Char('g')), &tx);
+        assert!(app.net.topo.tracing.is_none());
+        // Diagnostics: `a` swaps activity and attempts where both do not fit.
+        app.net.page = 5;
+        assert!(!draw(&app, 80, 24).contains("ATTEMPTS · newest first"));
+        handle_key(&mut app, key(KeyCode::Char('a')), &tx);
+        assert!(draw(&app, 80, 24).contains("ATTEMPTS · newest first"));
+        // Speed & Quality: `<` opens the interval inspector only with a run.
+        app.net.page = 2;
+        handle_key(&mut app, shift('<'), &tx);
+        assert_eq!(app.net.speed_inspect, None, "no run, no inspector");
+        // Correlation: `f` cycles the filter, End leaves the selection.
+        app.net.page = 4;
+        let before = app.net.filter;
+        handle_key(&mut app, key(KeyCode::Char('f')), &tx);
+        assert_ne!(app.net.filter, before);
+        for _ in 0..8 {
+            if app.net.filter == before {
+                break;
+            }
+            handle_key(&mut app, key(KeyCode::Char('f')), &tx);
+        }
+        assert_eq!(app.net.filter, before, "the filter cycle comes back");
+        handle_key(&mut app, shift('>'), &tx);
+        assert!(app.net.event.is_some());
+        handle_key(&mut app, key(KeyCode::End), &tx);
+        assert_eq!(app.net.event, None);
+        // The sub-pages wrap both ways.
+        app.net.page = 0;
+        handle_key(&mut app, key(KeyCode::Left), &tx);
+        assert_eq!(app.net.page, 5);
+        handle_key(&mut app, key(KeyCode::Right), &tx);
+        assert_eq!(app.net.page, 0);
+    }
+
+    /// D4: the event list counts the events of the window it draws, and the
+    /// keys walk the list the page draws.
+    #[test]
+    fn event_keys_walk_the_drawn_list() {
+        let (tx, _rx) = channel();
+        let mut app = correlation_app();
+        let stale = app.refresh_ms.max(2000).saturating_mul(3);
+        for _ in 0..3 {
+            handle_key(&mut app, key(KeyCode::PageUp), &tx);
+            let k = app.net.event.unwrap();
+            let drawn = app.net.marks_in_window(stale);
+            assert!(
+                drawn.iter().any(|(i, _)| *i == k),
+                "selection {k} not drawn"
+            );
+            let text = routwatch::ui::render_to_string(&app, 160, 45);
+            let title = format!("{} in window", drawn.len());
+            assert!(text.contains(&title), "title lacks {title}");
+            assert!(!text.contains("No events in window"));
+        }
+    }
+
     /// The handler is the only place a digit is turned into a tab: if the arm
     /// stops at '9', the bar can print `0 Align` while the key does nothing.
     #[test]
@@ -5881,6 +6174,385 @@ mod key_tests {
             100,
             2000,
         )
+    }
+
+    /// The key a footer hint names, from its first token.
+    fn hinted_key(token: &str) -> Vec<KeyCode> {
+        match token {
+            "\u{2190}/\u{2192}" => vec![KeyCode::Left, KeyCode::Right],
+            "\u{2191}/\u{2193}" => vec![KeyCode::Up, KeyCode::Down],
+            "</>" => vec![KeyCode::Char('<'), KeyCode::Char('>')],
+            "Space" => vec![KeyCode::Char(' ')],
+            "Backspace" => vec![KeyCode::Backspace],
+            "Enter" => vec![KeyCode::Enter],
+            "End" => vec![KeyCode::End],
+            "Esc" => vec![KeyCode::Esc],
+            t if t.chars().count() == 3 && t.chars().nth(1) == Some('/') => {
+                t.chars().filter(|c| *c != '/').map(KeyCode::Char).collect()
+            }
+            t if t.chars().count() == 1 => vec![KeyCode::Char(t.chars().next().unwrap())],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The keys a footer names, read from the footer itself.
+    fn footer_keys(app: &routwatch::app::App) -> Vec<(String, KeyCode)> {
+        app.network_hints()
+            .split(" \u{b7} ")
+            .flat_map(|part| {
+                let token = part.split_whitespace().next().unwrap_or("").to_string();
+                hinted_key(&token)
+                    .into_iter()
+                    .map(move |k| (part.to_string(), k))
+            })
+            .collect()
+    }
+
+    /// T33: every key a Network footer names, on every page and Topology
+    /// view, pressed through `handle_key`: it changes the rendered page or
+    /// says why it cannot act here, and never reaches a global action (a
+    /// run, a speed test, a worker command or a report export).
+    #[test]
+    fn advertised_keys_do_what_they_say() {
+        use routwatch::network::view::TopoView;
+        use routwatch::network::{
+            MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
+        };
+        // Two targets with replies and a gap (an event for Correlation),
+        // three saved tests and the intervals of a run: every footer key has
+        // something to act on. Synthetic addresses only.
+        let setup = |page: usize, view: TopoView| {
+            let mut a = bare_app();
+            a.select_tab(Tab::Network);
+            a.net.classic = false;
+            a.net.preview = true;
+            for host in ["192.0.2.11", "192.0.2.10"] {
+                a.net.target(host).unwrap();
+                let target = a.net.key().unwrap().target.clone();
+                for i in (1..=20u32).chain(50..=70) {
+                    a.net.ingest(NetworkSample::new(
+                        ProbeRunId(7),
+                        i,
+                        target.clone(),
+                        None,
+                        ProbeKind::Icmp,
+                        MeasureSource::Replay,
+                        MeasurePhase::Standalone,
+                        1_800_000_000_000 + u64::from(i) * 1000,
+                        0,
+                        ProbeOutcome::Success,
+                        Some(20.0 + f64::from(i % 7)),
+                    ));
+                }
+            }
+            for k in 0..3u64 {
+                let mut e = routwatch::history::Entry::blank();
+                e.download_bps = (40 + 10 * k) as f64 * 1e6;
+                e.started_unix = 1_800_000_000 - 3600 * k;
+                e.ended_unix = e.started_unix + 30;
+                a.history.push(e);
+            }
+            for i in 0..8u64 {
+                a.net.rates.push_back((
+                    1_800_000_000_000 + i * 250,
+                    30.0 + i as f64,
+                    routwatch::speedtest::Phase::Download,
+                ));
+                a.net.rate_avg.push_back((30.0, 1));
+            }
+            a.speed_wall_start = 1_800_000_000_000;
+            a.net.page = page;
+            a.net.topo.view = view;
+            a
+        };
+        let mut silent = Vec::new();
+        let mut views = vec![(0, TopoView::Map), (1, TopoView::Map), (2, TopoView::Map)];
+        views.extend([TopoView::Map, TopoView::Host, TopoView::Path].map(|v| (3, v)));
+        views.extend([(4, TopoView::Map), (5, TopoView::Map)]);
+        for (page, view) in views {
+            let probe = setup(page, view);
+            for (part, code) in footer_keys(&probe) {
+                let (tx, rx) = channel();
+                let mut a = setup(page, view);
+                // A key that moves toward an end is pressed from the other
+                // side of it, so its move is visible.
+                let pre = match (page, view, code) {
+                    (_, _, KeyCode::End) => Some(KeyCode::Up),
+                    (2, _, KeyCode::Char('k')) => Some(KeyCode::Char('j')),
+                    (3, TopoView::Path, KeyCode::Char('<')) => Some(KeyCode::Char('>')),
+                    _ => None,
+                };
+                if let Some(p) = pre {
+                    handle_key(&mut a, key(p), &tx);
+                }
+                let before = routwatch::ui::render_to_string(&a, 160, 45);
+                let notice = a.notice.clone().map(|n| n.0);
+                handle_key(&mut a, key(code), &tx);
+                let what = format!("page {page} {view:?} {part:?} {code:?}");
+                assert!(a.net.active().next().is_none(), "{what}: a run started");
+                assert!(!a.speed_running, "{what}: a speed test ran");
+                assert!(rx.try_recv().is_err(), "{what}: a worker command");
+                assert!(
+                    a.notice.as_ref().is_none_or(|(n, _)| !n.contains("report")),
+                    "{what}: a report export"
+                );
+                let after = routwatch::ui::render_to_string(&a, 160, 45);
+                let said = a.notice.clone().map(|n| n.0) != notice;
+                // MAP and HOST keys act on the host model, which a binary test
+                // cannot build; their effects are asserted in
+                // `ui::topology::tests::map_and_host_keys_move_the_selection`.
+                // Here they must still be taken by the page, never by a
+                // global key.
+                let model = page == 3
+                    && view != TopoView::Path
+                    && !matches!(
+                        code,
+                        KeyCode::Left | KeyCode::Right | KeyCode::Char('b' | 'z')
+                    );
+                if model {
+                    let mut b = setup(page, view);
+                    assert!(
+                        super::network_key(&mut b, code),
+                        "{what}: not taken by the page"
+                    );
+                } else if before == after && !said && !a.speed_confirm && a.input.is_none() {
+                    silent.push(what);
+                }
+            }
+        }
+        assert!(silent.is_empty(), "footer keys with no effect: {silent:#?}");
+    }
+
+    #[test]
+    fn topology_hints_have_handlers() {
+        use routwatch::network::view::TopoView;
+        let mut dead: Vec<String> = Vec::new();
+        for view in [TopoView::Map, TopoView::Host, TopoView::Path] {
+            let mut probe = bare_app();
+            probe.select_tab(Tab::Network);
+            probe.net.preview = true;
+            probe.net.page = 3;
+            probe.net.topo.view = view;
+            assert_eq!(
+                probe.net.page_kind(),
+                Some(routwatch::network::view::NetworkPage::Topology)
+            );
+            let hints = probe.network_hints().to_string();
+            for part in hints.split(" \u{b7} ") {
+                let token = part.split_whitespace().next().unwrap_or("");
+                for code in hinted_key(token) {
+                    let mut app = bare_app();
+                    app.select_tab(Tab::Network);
+                    app.net.preview = true;
+                    app.net.page = 3;
+                    app.net.topo.view = view;
+                    // `g` needs a destination before `net.trace` can take it.
+                    app.net.target("127.0.0.1").unwrap();
+                    app.net.topo.tracing = Some("127.0.0.1".into());
+                    // Pressed through the real dispatch: a key the page
+                    // does not take falls through to the global actions,
+                    // so the page must own it.
+                    let (tx, _rx) = channel();
+                    if !super::network_key(&mut app, normalise_key(code)) {
+                        dead.push(format!("{view:?} {part:?} ({code:?})"));
+                    }
+                    let mut again = bare_app();
+                    again.select_tab(Tab::Network);
+                    again.net.preview = true;
+                    again.net.page = 3;
+                    again.net.topo.view = view;
+                    handle_key(&mut again, key(code), &tx);
+                    assert!(
+                        again.net.active().next().is_none() && !again.speed_confirm,
+                        "{view:?} {part:?}: started a run"
+                    );
+                }
+            }
+        }
+        assert!(
+            dead.is_empty(),
+            "Topology hints with no handler of their own: {dead:#?}"
+        );
+    }
+
+    /// No Topology key starts a latency run, a speed test, a
+    /// path trace (outside its own `g`), a report export or a worker
+    /// command, in live-like, preview and replay state.
+    #[test]
+    fn topology_keys_never_start_a_run() {
+        use routwatch::network::view::TopoView;
+        for state in ["live", "preview", "replay"] {
+            for view in [TopoView::Map, TopoView::Host, TopoView::Path] {
+                // The keys are the view's own footer; `g` and `x` start and
+                // stop the trace by design and are covered by the trace
+                // tests. Uppercase letters ride along to catch a collision
+                // with a global key after normalisation.
+                let mut probe = bare_app();
+                probe.select_tab(Tab::Network);
+                probe.net.classic = false;
+                probe.net.page = 3;
+                probe.net.topo.view = view;
+                let mut keys: Vec<KeyCode> = footer_keys(&probe)
+                    .into_iter()
+                    .map(|(_, k)| k)
+                    .filter(|k| !matches!(k, KeyCode::Char('g' | 'x')))
+                    .collect();
+                let upper: Vec<KeyCode> = keys
+                    .iter()
+                    .filter_map(|k| match k {
+                        KeyCode::Char(c) if c.is_ascii_lowercase() => {
+                            Some(KeyCode::Char(c.to_ascii_uppercase()))
+                        }
+                        _ => None,
+                    })
+                    .filter(|k| *k != KeyCode::Char('T'))
+                    .collect();
+                keys.extend(upper);
+                for code in keys {
+                    let (tx, rx) = channel();
+                    let mut app = bare_app();
+                    app.select_tab(Tab::Network);
+                    app.net.classic = false;
+                    app.net.page = 3;
+                    app.net.topo.view = view;
+                    app.net.target("192.0.2.10").unwrap();
+                    match state {
+                        "preview" => app.net.preview = true,
+                        "replay" => app.net.replay = Some(Default::default()),
+                        _ => {}
+                    }
+                    handle_key(&mut app, key(code), &tx);
+                    let what = format!("{state} {view:?} {code:?}");
+                    assert!(
+                        app.net.active().next().is_none(),
+                        "{what}: a latency run started"
+                    );
+                    assert!(
+                        !app.speed_running && !app.speed_confirm,
+                        "{what}: a speed test"
+                    );
+                    assert!(app.net.topo.tracing.is_none(), "{what}: a trace started");
+                    assert!(rx.try_recv().is_err(), "{what}: a worker command was sent");
+                    assert!(
+                        app.notice
+                            .as_ref()
+                            .is_none_or(|(n, _)| !n.contains("report")),
+                        "{what}: a report export"
+                    );
+                }
+            }
+        }
+        // The keys did what the footer says.
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        app.net.classic = false;
+        app.net.page = 3;
+        app.net.preview = true;
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(app.net.topo.detail, "Enter opens the inspector");
+        app.net.topo.view = TopoView::Host;
+        handle_key(&mut app, key(KeyCode::Char('r')), &tx);
+        assert!(
+            app.net.topo.reread,
+            "r asks for a host re-read, not a router poll"
+        );
+    }
+
+    #[test]
+    fn x_cancels_paused_monitoring() {
+        use routwatch::network::engine::MeasureMode;
+        use std::time::{Duration, Instant};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        app.net.page = 1;
+        // Loopback ICMP: nothing leaves the host.
+        app.net.target("127.0.0.1").unwrap();
+        app.net.mode = MeasureMode::Periodic;
+        app.net.start();
+        assert_eq!(app.net.monitoring(), 1);
+        app.net.monitor_pause();
+        let t = Instant::now();
+        while app.net.active().next().is_some() && t.elapsed() < Duration::from_secs(10) {
+            app.net.drain();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.net.paused_count(), 1, "parked by the pause");
+        assert!(app.net.active().next().is_none(), "nothing live");
+        handle_key(&mut app, key(KeyCode::Char('x')), &tx);
+        assert_eq!(app.net.paused_count(), 0, "x reached the paused job");
+        // The end of the speed test resumes nothing.
+        app.net.monitor_resume();
+        assert_eq!(app.net.active().count(), 0);
+        assert_eq!(app.net.monitoring(), 0);
+    }
+
+    #[test]
+    fn network_keys_route_through_handle_key() {
+        use routwatch::network::{
+            view::TopoView, MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome,
+            ProbeRunId,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = bare_app();
+        app.select_tab(Tab::Network);
+        app.net.preview = true;
+        // Topology: `b` toggles the legend (upper case arrives lowered),
+        // `z` cycles the view.
+        app.net.page = 3;
+        handle_key(&mut app, key(KeyCode::Char('b')), &tx);
+        assert!(app.net.topo.legend);
+        handle_key(&mut app, shift_key('b'), &tx);
+        assert!(!app.net.topo.legend, "B is lowered to b and closes it");
+        handle_key(&mut app, key(KeyCode::Char('z')), &tx);
+        assert_eq!(app.net.topo.view, TopoView::Host);
+        // Diagnostics: `a` shows the attempts.
+        app.net.page = 5;
+        handle_key(&mut app, key(KeyCode::Char('a')), &tx);
+        assert!(app.net.attempts_view);
+        // Correlation: PageDown selects the newest event.
+        app.net.target("192.0.2.10").unwrap();
+        let target = app.net.key().unwrap().target.clone();
+        for seq in 1..=4u32 {
+            app.net.ingest(NetworkSample::new(
+                ProbeRunId(1),
+                seq,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                1_000_000 + 1000 * u64::from(seq),
+                0,
+                ProbeOutcome::NoReply,
+                None,
+            ));
+        }
+        app.net.page = 4;
+        handle_key(&mut app, key(KeyCode::PageDown), &tx);
+        assert!(app.net.event.is_some(), "a no-reply burst is an event");
+        // The same keys elsewhere leave Network alone.
+        let before = (
+            app.net.topo.legend,
+            app.net.attempts_view,
+            app.net.topo.view,
+        );
+        app.net.page = 1;
+        handle_key(&mut app, key(KeyCode::Char('b')), &tx);
+        handle_key(&mut app, key(KeyCode::Char('z')), &tx);
+        handle_key(&mut app, key(KeyCode::Char('a')), &tx);
+        assert_eq!(
+            (
+                app.net.topo.legend,
+                app.net.attempts_view,
+                app.net.topo.view
+            ),
+            before
+        );
+        app.select_tab(Tab::Dashboard);
+        handle_key(&mut app, key(KeyCode::Char('b')), &tx);
+        assert!(!app.net.topo.legend);
     }
 
     /// Every key a hand can reach without Ctrl: letters both cases, the
@@ -6841,7 +7513,7 @@ mod key_tests {
             .as_ref()
             .expect("the appendix survives redaction");
         assert_eq!(a.samples.len(), 1);
-        assert_eq!(a.samples[0].target.host, "(hidden)");
+        assert_eq!(a.samples[0].target.host, "(target 1)");
         assert_eq!(a.samples[0].addr.as_deref(), Some("(hidden)"));
         assert_eq!(a.samples[0].rtt_ms, Some(12.0), "the measurement stays");
         assert!(out[1].network.is_none());

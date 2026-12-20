@@ -3,6 +3,7 @@
 //! One file, one frame per line: `{"at": 1761000000, "snapshot": {...}}`.
 //! The format is deliberately boring - `jq`, `grep` and a text editor all read it.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,19 @@ pub struct RecordFrame {
     /// the key cannot tell a failed read from an answered one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
+}
+
+/// A line that only carries network samples for the frame whose `at` it
+/// names in `appendix_only`: the samples a stop had no frame for, or the
+/// part of an appendix past [`crate::network::radio::APPENDIX_SAMPLES`].
+/// It has no snapshot, so a build that does not know it skips the line as
+/// unparsable instead of replaying a snapshot twice, and [`load`] folds it
+/// into its frame. `RecordFrame` keeps its fields, so code that builds one
+/// keeps compiling.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppendixLine {
+    appendix_only: u64,
+    network: crate::network::radio::NetworkAppendix,
 }
 
 impl RecordFrame {
@@ -107,14 +121,29 @@ pub fn append(path: &Path, frame: &RecordFrame) -> std::io::Result<()> {
     // A recording can hold a client list; keep it to the owner. A file that
     // already existed (another tool, an older build) keeps its 0644 bits unless
     // it is tightened on every append, not only on creation.
+    let lines = frame_lines(frame).map_err(std::io::Error::other)?;
+    append_lines(path, &lines)
+}
+
+/// Append prepared JSON lines, 0600 on unix.
+fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
-    let line = serde_json::to_string(frame).map_err(std::io::Error::other)?;
-    writeln!(file, "{line}")
+    // One write per call, so a line is never split by a second writer.
+    let mut buf = String::new();
+    for line in lines {
+        buf.push_str(line);
+        buf.push('\n');
+    }
+    file.write_all(buf.as_bytes())
+}
+
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    append_lines(path, std::slice::from_ref(&line.to_string()))
 }
 
 /// Read every frame, skipping lines that fail to parse (a truncated tail from a
@@ -142,7 +171,82 @@ pub fn load(path: &Path) -> std::io::Result<Vec<RecordFrame>> {
         if let Ok(mut frame) = serde_json::from_str::<RecordFrame>(line) {
             frame.snapshot.unread = frame.unread.clone();
             out.push(frame);
+        } else if let Ok(extra) = serde_json::from_str::<AppendixLine>(line) {
+            fold_appendix_frames(&mut out, extra);
         }
+    }
+    Ok(out)
+}
+
+/// Merge an appendix line into the frame it names, the last frame read.
+/// A line whose frame is not the last one read (a damaged or reordered
+/// file) is dropped rather than attached to the wrong snapshot. The merged
+/// appendix may hold more than one line's worth of samples; it is never
+/// written back as one line ([`frame_lines`] splits it again).
+fn fold_appendix_frames(frames: &mut [RecordFrame], extra: AppendixLine) {
+    let Some(frame) = frames
+        .last_mut()
+        .filter(|f| f.at == extra.appendix_only)
+        .filter(|_| extra.network.v == crate::network::radio::APPENDIX_VERSION)
+    else {
+        return;
+    };
+    match frame.network.as_mut() {
+        Some(a) => {
+            a.samples.extend(extra.network.samples);
+            a.spans.extend(extra.network.spans);
+            a.truncated |= extra.network.truncated;
+        }
+        None => frame.network = Some(extra.network),
+    }
+}
+
+/// `frame` as JSON lines: the frame itself with at most one appendix of
+/// samples and spans, then one [`AppendixLine`] per further appendix, so a
+/// frame [`load`] merged is written back without losing what a single line
+/// cannot carry.
+fn frame_lines(frame: &RecordFrame) -> Result<Vec<String>, serde_json::Error> {
+    use crate::network::radio::{NetworkAppendix, APPENDIX_SAMPLES, APPENDIX_SPANS};
+    let Some(a) = frame
+        .network
+        .as_ref()
+        .filter(|a| a.samples.len() > APPENDIX_SAMPLES || a.spans.len() > APPENDIX_SPANS)
+    else {
+        return Ok(vec![serde_json::to_string(frame)?]);
+    };
+    let chunk = |k: usize| {
+        let mut part = NetworkAppendix::new(
+            a.samples
+                .iter()
+                .skip(k * APPENDIX_SAMPLES)
+                .take(APPENDIX_SAMPLES)
+                .cloned()
+                .collect(),
+            a.spans
+                .iter()
+                .skip(k * APPENDIX_SPANS)
+                .take(APPENDIX_SPANS)
+                .cloned()
+                .collect(),
+        );
+        part.v = a.v;
+        part
+    };
+    let parts = a
+        .samples
+        .len()
+        .div_ceil(APPENDIX_SAMPLES)
+        .max(a.spans.len().div_ceil(APPENDIX_SPANS));
+    let mut head = frame.clone();
+    let mut first = chunk(0);
+    first.truncated = a.truncated;
+    head.network = Some(first);
+    let mut out = vec![serde_json::to_string(&head)?];
+    for k in 1..parts {
+        out.push(serde_json::to_string(&AppendixLine {
+            appendix_only: frame.at,
+            network: chunk(k),
+        })?);
     }
     Ok(out)
 }
@@ -166,8 +270,9 @@ pub fn prune(path: &Path, keep: u64, now: u64) -> std::io::Result<usize> {
             let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
         for frame in &kept {
-            let line = serde_json::to_string(frame).map_err(std::io::Error::other)?;
-            writeln!(file, "{line}")?;
+            for line in frame_lines(frame).map_err(std::io::Error::other)? {
+                writeln!(file, "{line}")?;
+            }
         }
         file.sync_all()?;
     }
@@ -203,9 +308,912 @@ pub fn cadence_ms(frames: &[RecordFrame]) -> Option<u64> {
     )
 }
 
+/// Stop an interactive recording at this size.
+pub const RECORDER_CAP: u64 = 64 * 1024 * 1024;
+
+/// An interactive recording started with `*` on the Network tab. Each frame
+/// carries the router snapshot masked as `--redact` masks it, and an
+/// appendix with the network samples and phase spans not written before,
+/// targets masked by one [`crate::network::radio::TargetMask`] for the whole
+/// file, so a replay sees each sample once and two targets stay two
+/// streams. Only samples measured at or after `since_ms` are eligible; a
+/// sample is marked written only after its frame reached the file. Nothing
+/// starts it but the key.
+pub struct Recorder {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub frames: u64,
+    /// Eligible samples the page evicted before they could be written.
+    pub truncated: u64,
+    /// Unix milliseconds of the `*` press, on the clock that stamps samples.
+    pub since_ms: u64,
+    written: HashSet<SampleKey>,
+    spans: HashSet<(u64, u64)>,
+    /// Eligible samples a frame had no room for, kept for the next one.
+    pending: HashSet<SampleKey>,
+    /// A sample was lost since the last appendix: the next says so.
+    lost: bool,
+    /// `at` of the last frame that reached the file: appendix lines written
+    /// after it belong to it.
+    last_at: Option<u64>,
+    mask: crate::report::Redactor,
+    targets: crate::network::radio::TargetMask,
+}
+
+impl std::fmt::Debug for Recorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recorder")
+            .field("path", &self.path)
+            .field("bytes", &self.bytes)
+            .field("frames", &self.frames)
+            .field("truncated", &self.truncated)
+            .field("since_ms", &self.since_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+type SampleKey = (u64, u64, u32);
+
+fn sample_key(s: &crate::network::NetworkSample) -> SampleKey {
+    (s.at_unix_ms, s.run.0, s.seq)
+}
+
+impl Recorder {
+    /// A new file `tui-<at>.rwr` in `dir`, created now so a path that
+    /// cannot be written fails at the key press, not later.
+    pub fn start(dir: &Path, at: u64) -> std::io::Result<Recorder> {
+        let path = dir.join(format!("tui-{at}.rwr"));
+        if path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} exists", path.display()),
+            ));
+        }
+        if !dir.exists() {
+            fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
+        }
+        let f = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(Recorder {
+            path,
+            bytes: 0,
+            frames: 0,
+            truncated: 0,
+            since_ms: crate::network::unix_ms_now(),
+            written: HashSet::new(),
+            spans: HashSet::new(),
+            pending: HashSet::new(),
+            lost: false,
+            last_at: None,
+            mask: crate::report::Redactor::new(),
+            targets: Default::default(),
+        })
+    }
+
+    /// Append one frame. `samples` and `spans` are everything the Network
+    /// page holds now; at most one appendix worth of the oldest eligible
+    /// samples not yet written goes out, the rest waits for the next frame.
+    /// An error or the size cap ends the recording (`Err` carries the
+    /// reason) and marks nothing written.
+    pub fn frame<'a>(
+        &mut self,
+        at: u64,
+        snapshot: Snapshot,
+        samples: impl Iterator<Item = &'a crate::network::NetworkSample>,
+        spans: impl Iterator<Item = &'a crate::network::speed::PhaseSpan>,
+    ) -> Result<(), String> {
+        use crate::network::radio::{NetworkAppendix, APPENDIX_SAMPLES, APPENDIX_SPANS};
+        let mut fresh = Vec::new();
+        let mut present = HashSet::new();
+        for s in samples.filter(|s| s.at_unix_ms >= self.since_ms) {
+            let k = sample_key(s);
+            present.insert(k);
+            if !self.written.contains(&k) {
+                fresh.push(s);
+            }
+        }
+        let lost = self.pending.iter().filter(|k| !present.contains(k)).count() as u64;
+        fresh.sort_by_key(|s| sample_key(s));
+        let take = fresh.len().min(APPENDIX_SAMPLES);
+        let batch: Vec<_> = fresh[..take].iter().map(|s| (*s).clone()).collect();
+        let mut new_spans = Vec::new();
+        for sp in spans {
+            let k = (sp.run.0, sp.start_ms);
+            if !self.spans.contains(&k) && new_spans.len() < APPENDIX_SPANS {
+                new_spans.push(sp.clone());
+            }
+        }
+        let mut frame = RecordFrame::new(at, self.mask.snapshot(&snapshot));
+        if !batch.is_empty() || !new_spans.is_empty() || lost > 0 || self.lost {
+            let mut a = NetworkAppendix::new(batch, new_spans).redacted_with(&mut self.targets);
+            a.truncated = lost > 0 || self.lost;
+            frame.network = Some(a);
+        }
+        let line = serde_json::to_string(&frame)
+            .map_err(|e| e.to_string())?
+            .len() as u64
+            + 1;
+        if self.bytes + line > RECORDER_CAP {
+            self.mark_truncated();
+            return Err(format!(
+                "recording stopped at the {} MiB cap",
+                RECORDER_CAP / 1024 / 1024
+            ));
+        }
+        if let Err(e) = append(&self.path, &frame) {
+            self.mark_truncated();
+            return Err(format!("recording stopped: {e}"));
+        }
+        self.bytes += line;
+        self.frames += 1;
+        self.last_at = Some(at);
+        self.truncated += lost;
+        self.lost = false;
+        for s in &fresh[..take] {
+            self.written.insert(sample_key(s));
+        }
+        if let Some(a) = &frame.network {
+            self.spans
+                .extend(a.spans.iter().map(|sp| (sp.run.0, sp.start_ms)));
+        }
+        // What the page evicted cannot come back, so the sets stay bounded
+        // by what it holds.
+        self.written.retain(|k| present.contains(k));
+        self.pending = fresh[take..].iter().map(|s| sample_key(s)).collect();
+        Ok(())
+    }
+
+    /// Eligible samples the page holds that no frame has written yet: what
+    /// a stop leaves out. No frame is written for them, since a repeated
+    /// frame would add a step to the frame cadence and feed the radio ring
+    /// a second copy of the last snapshot.
+    pub fn flush_pending<'a>(
+        &self,
+        samples: impl Iterator<Item = &'a crate::network::NetworkSample>,
+    ) -> u64 {
+        samples
+            .filter(|s| s.at_unix_ms >= self.since_ms && !self.written.contains(&sample_key(s)))
+            .count() as u64
+    }
+
+    /// Remove the recorder's own file when nothing ever reached it (no
+    /// router reading to anchor a frame, or the first frame failed), so an
+    /// empty recording is never left looking like a finished one. Returns
+    /// true when the file is gone.
+    pub fn discard_empty(&self) -> bool {
+        self.bytes == 0
+            && fs::metadata(&self.path).is_ok_and(|m| m.len() == 0)
+            && fs::remove_file(&self.path).is_ok()
+    }
+
+    /// Write every eligible sample and span no frame has written yet, as
+    /// appendix lines of the last frame, and return how many samples are
+    /// still unwritten (0 unless the cap or the disk refused a line, or no
+    /// frame was written at all). A line repeats no snapshot and adds no
+    /// frame, so the replay's frame cadence and its radio history are the
+    /// ones the frames recorded. A remainder is counted in `truncated` and,
+    /// when a line still fits, marked in the file.
+    pub fn drain_pending<'a, I, J>(&mut self, samples: I, spans: J) -> u64
+    where
+        I: Iterator<Item = &'a crate::network::NetworkSample> + Clone,
+        J: Iterator<Item = &'a crate::network::speed::PhaseSpan> + Clone,
+    {
+        use crate::network::radio::{NetworkAppendix, APPENDIX_SAMPLES, APPENDIX_SPANS};
+        let Some(at) = self.last_at else {
+            return self.flush_pending(samples);
+        };
+        loop {
+            let mut fresh: Vec<&crate::network::NetworkSample> = samples
+                .clone()
+                .filter(|s| s.at_unix_ms >= self.since_ms && !self.written.contains(&sample_key(s)))
+                .collect();
+            let new_spans: Vec<crate::network::speed::PhaseSpan> = spans
+                .clone()
+                .filter(|sp| !self.spans.contains(&(sp.run.0, sp.start_ms)))
+                .take(APPENDIX_SPANS)
+                .cloned()
+                .collect();
+            if fresh.is_empty() && new_spans.is_empty() {
+                return 0;
+            }
+            fresh.sort_by_key(|s| sample_key(s));
+            let take = fresh.len().min(APPENDIX_SAMPLES);
+            let batch = fresh[..take].iter().map(|s| (*s).clone()).collect();
+            let keys: Vec<(u64, u64)> =
+                new_spans.iter().map(|sp| (sp.run.0, sp.start_ms)).collect();
+            let network = NetworkAppendix::new(batch, new_spans).redacted_with(&mut self.targets);
+            let written = serde_json::to_string(&AppendixLine {
+                appendix_only: at,
+                network,
+            })
+            .ok()
+            .filter(|l| self.bytes + (l.len() as u64) < RECORDER_CAP)
+            .and_then(|l| append_line(&self.path, &l).ok().map(|_| l.len() as u64 + 1));
+            let Some(len) = written else {
+                let left = fresh.len() as u64;
+                self.truncated += left;
+                self.mark_truncated();
+                return left;
+            };
+            self.bytes += len;
+            for s in &fresh[..take] {
+                self.written.insert(sample_key(s));
+            }
+            self.spans.extend(keys);
+        }
+    }
+
+    /// Say in the file that samples of the last frame never reached it: an
+    /// empty appendix line with `truncated`, written only when it fits under
+    /// the cap and the disk takes it. A recording that cannot say so keeps
+    /// the count in `truncated` for the stop note.
+    fn mark_truncated(&mut self) {
+        self.lost = true;
+        let Some(at) = self.last_at else { return };
+        let mut network = crate::network::radio::NetworkAppendix::new(Vec::new(), Vec::new());
+        network.truncated = true;
+        let Ok(line) = serde_json::to_string(&AppendixLine {
+            appendix_only: at,
+            network,
+        }) else {
+            return;
+        };
+        let len = line.len() as u64 + 1;
+        if self.bytes + len <= RECORDER_CAP && append_line(&self.path, &line).is_ok() {
+            self.bytes += len;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn canaries() -> Snapshot {
+        use crate::model::{Client, KnownHost, WiredHost};
+        let mut s = Snapshot::default();
+        s.device.imei = Some("SYNTH_IMEI".into());
+        s.device.serial = Some("SYNTH_SERIAL".into());
+        s.device.mac = Some("02:00:5e:00:53:01".into());
+        s.device.wan_ip = Some("198.51.100.77".into());
+        s.device.wan_ipv6 = Some("2001:db8::77".into());
+        s.router = "192.0.2.254".into();
+        s.plmn.name = "SYNTH_PLMN".into();
+        s.signal.cell_id = Some("SYNTH_CELL".into());
+        s.clients = vec![Client {
+            name: Some("SYNTH_NAME".into()),
+            mac: Some("02:00:5e:00:53:02".into()),
+            ip: Some("192.0.2.77".into()),
+            ssid: Some("SYNTH_SSID".into()),
+            ..Default::default()
+        }];
+        s.wired_hosts = Some(vec![WiredHost {
+            name: Some("SYNTH_WIRED".into()),
+            mac: Some("02:00:5e:00:53:03".into()),
+            ..Default::default()
+        }]);
+        s.known_hosts = Some(vec![KnownHost {
+            name: Some("SYNTH_KNOWN".into()),
+            mac: Some("02:00:5e:00:53:04".into()),
+            ..Default::default()
+        }]);
+        s
+    }
+
+    fn target_sample(
+        kind: crate::network::TargetKind,
+        host: &str,
+        port: Option<u16>,
+        seq: u32,
+        rtt: f64,
+    ) -> crate::network::NetworkSample {
+        let mut s = net_sample(seq, host);
+        s.target.kind = kind;
+        s.target.port = port;
+        if port.is_some() {
+            s.kind = crate::network::ProbeKind::Tcp;
+        }
+        s.rtt_ms = Some(rtt);
+        s.addr = Some("203.0.113.9".into());
+        s.detail = "SYNTH_DETAIL".into();
+        s
+    }
+
+    #[test]
+    fn recorder_hides_every_identity_canary() {
+        use crate::network::TargetKind::*;
+        let dir = tmpdir("canary");
+        let mut r = Recorder::start(&dir, 11).unwrap();
+        r.since_ms = 0;
+        let first = vec![
+            target_sample(User, "192.0.2.1", None, 1, 10.0),
+            target_sample(Router, "192.0.2.254", None, 2, 3.0),
+            target_sample(HostGateway, "10.9.8.1", None, 3, 1.0),
+        ];
+        let mut both = first.clone();
+        both.push(target_sample(
+            TcpEndpoint,
+            "198.51.100.40",
+            Some(443),
+            4,
+            30.0,
+        ));
+        r.frame(1, canaries(), first.iter(), std::iter::empty())
+            .unwrap();
+        r.frame(2, canaries(), both.iter(), std::iter::empty())
+            .unwrap();
+        let text = fs::read_to_string(&r.path).unwrap();
+        let leaks: Vec<&str> = [
+            "SYNTH_IMEI",
+            "SYNTH_SERIAL",
+            "02:00:5e:00:53:01",
+            "198.51.100.77",
+            "2001:db8::77",
+            "192.0.2.254",
+            "SYNTH_PLMN",
+            "SYNTH_CELL",
+            "SYNTH_NAME",
+            "02:00:5e:00:53:02",
+            "192.0.2.77",
+            "SYNTH_SSID",
+            "SYNTH_WIRED",
+            "02:00:5e:00:53:03",
+            "SYNTH_KNOWN",
+            "02:00:5e:00:53:04",
+            "192.0.2.1\"",
+            "10.9.8.1",
+            "198.51.100.40",
+            "203.0.113.9",
+            "SYNTH_DETAIL",
+        ]
+        .into_iter()
+        .filter(|c| text.contains(c))
+        .collect();
+        assert!(leaks.is_empty(), "the recording shows {leaks:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&r.path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "a regression guard: the file stays private");
+        }
+        let mut v = crate::network::view::NetworkView::default();
+        for f in load(&r.path).unwrap() {
+            v.replay_frame(f.at, f.network.as_ref());
+        }
+        assert_eq!(v.all_samples().count(), 4, "every sample survives the mask");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_targets_stay_two_streams_after_redaction() {
+        use crate::network::TargetKind::*;
+        let dir = tmpdir("two");
+        let mut r = Recorder::start(&dir, 12).unwrap();
+        r.since_ms = 0;
+        // Different frames carry different targets: the numbering must hold.
+        let a = vec![target_sample(User, "192.0.2.1", None, 1, 10.0)];
+        let mut ab = a.clone();
+        ab.push(target_sample(User, "192.0.2.2", None, 2, 20.0));
+        ab.push(target_sample(User, "192.0.2.1", None, 3, 10.0));
+        ab.push(target_sample(TcpEndpoint, "192.0.2.3", Some(80), 4, 5.0));
+        ab.push(target_sample(TcpEndpoint, "192.0.2.3", Some(443), 5, 6.0));
+        r.frame(1, Snapshot::default(), a.iter(), std::iter::empty())
+            .unwrap();
+        r.frame(2, Snapshot::default(), ab.iter(), std::iter::empty())
+            .unwrap();
+        let frames = load(&r.path).unwrap();
+        let text = fs::read_to_string(&r.path).unwrap();
+        assert!(!text.contains("192.0.2.1\"") && !text.contains("192.0.2.2"));
+        let check = |frames: &[RecordFrame]| {
+            let mut v = crate::network::view::NetworkView::default();
+            for f in frames {
+                v.replay_frame(f.at, f.network.as_ref());
+            }
+            let mut p50: Vec<(String, Option<u16>, f64)> = Vec::new();
+            for k in v
+                .latest()
+                .map(crate::network::stats::WindowKey::of)
+                .collect::<Vec<_>>()
+            {
+                let rows: Vec<f64> = v
+                    .all_samples()
+                    .filter(|s| crate::network::stats::WindowKey::of(s) == k)
+                    .filter_map(|s| s.rtt_ms)
+                    .collect();
+                p50.push((
+                    k.target.host.clone(),
+                    k.target.port,
+                    rows.iter().sum::<f64>() / rows.len() as f64,
+                ));
+            }
+            p50.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            p50
+        };
+        let want = vec![
+            ("(target 1)".to_string(), None, 10.0),
+            ("(target 2)".to_string(), None, 20.0),
+            ("(target 3)".to_string(), Some(80), 5.0),
+            ("(target 4)".to_string(), Some(443), 6.0),
+        ];
+        assert_eq!(check(&frames), want, "recorder file");
+        // A second redaction over the stream keeps the numbers.
+        let mut mask = crate::network::radio::TargetMask::default();
+        let again: Vec<RecordFrame> = frames
+            .iter()
+            .map(|f| {
+                let mut g = RecordFrame::new(f.at, f.snapshot.clone());
+                g.network = f.network.as_ref().map(|a| a.redacted_with(&mut mask));
+                g
+            })
+            .collect();
+        assert_eq!(check(&again), want, "redacted twice");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recorder_writes_every_eligible_sample() {
+        let count = |path: &Path| {
+            let mut v = crate::network::view::NetworkView::default();
+            for f in load(path).unwrap() {
+                v.replay_frame(f.at, f.network.as_ref());
+            }
+            v.all_samples().count()
+        };
+        for n in [256u32, 257, 300] {
+            let dir = tmpdir(&format!("eligible-{n}"));
+            let mut r = Recorder::start(&dir, u64::from(n)).unwrap();
+            r.since_ms = 0;
+            let many: Vec<_> = (1..=n).map(|i| net_sample(i, "x")).collect();
+            for at in 1..=3 {
+                r.frame(at, Snapshot::default(), many.iter(), std::iter::empty())
+                    .unwrap();
+            }
+            assert_eq!(count(&r.path), n as usize, "{n} samples");
+            assert_eq!(r.flush_pending(many.iter()), 0);
+            assert_eq!(r.truncated, 0);
+            fs::remove_dir_all(&dir).ok();
+        }
+        // A failed append marks nothing written; the retry writes each once.
+        let dir = tmpdir("eligible-retry");
+        let mut r = Recorder::start(&dir, 1).unwrap();
+        r.since_ms = 0;
+        let some: Vec<_> = (1..=10).map(|i| net_sample(i, "x")).collect();
+        let saved = r.bytes;
+        r.bytes = RECORDER_CAP;
+        assert!(r
+            .frame(1, Snapshot::default(), some.iter(), std::iter::empty())
+            .is_err());
+        r.bytes = saved;
+        r.frame(2, Snapshot::default(), some.iter(), std::iter::empty())
+            .unwrap();
+        r.frame(3, Snapshot::default(), some.iter(), std::iter::empty())
+            .unwrap();
+        assert_eq!(count(&r.path), 10);
+        let lines: usize = load(&r.path)
+            .unwrap()
+            .iter()
+            .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+            .sum();
+        assert_eq!(lines, 10, "no sample written twice");
+        // A pending sample the page evicts is counted and flagged.
+        let many: Vec<_> = (1..=300).map(|i| net_sample(i, "y")).collect();
+        let mut r = Recorder::start(&dir, 2).unwrap();
+        r.since_ms = 0;
+        r.frame(1, Snapshot::default(), many.iter(), std::iter::empty())
+            .unwrap();
+        let held: Vec<_> = many[..290].to_vec();
+        r.frame(2, Snapshot::default(), held.iter(), std::iter::empty())
+            .unwrap();
+        assert_eq!(r.truncated, 10, "the 10 newest pending ones were evicted");
+        assert!(
+            load(&r.path).unwrap()[1]
+                .network
+                .as_ref()
+                .unwrap()
+                .truncated
+        );
+        // Samples held before the press are never written.
+        let mut r = Recorder::start(&dir, 3).unwrap();
+        r.since_ms = 1_000_000 + 1000 * 100;
+        let before: Vec<_> = (1..=99).map(|i| net_sample(i, "z")).collect();
+        r.frame(1, Snapshot::default(), before.iter(), std::iter::empty())
+            .unwrap();
+        assert!(load(&r.path).unwrap()[0].network.is_none());
+        assert_eq!(r.flush_pending(before.iter()), 0);
+        let after: Vec<_> = (100..=102).map(|i| net_sample(i, "z")).collect();
+        assert_eq!(
+            r.flush_pending(after.iter()),
+            3,
+            "pending at stop is counted"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn net_sample(seq: u32, host: &str) -> crate::network::NetworkSample {
+        use crate::network::*;
+        NetworkSample::new(
+            ProbeRunId(1),
+            seq,
+            ProbeTarget {
+                kind: TargetKind::User,
+                host: host.into(),
+                port: None,
+            },
+            None,
+            ProbeKind::Icmp,
+            MeasureSource::Tui,
+            MeasurePhase::Standalone,
+            1_000_000 + u64::from(seq) * 1000,
+            0,
+            ProbeOutcome::Success,
+            Some(f64::from(seq)),
+        )
+    }
+
+    /// Writes the synthetic recording the endurance run replays: 2000 frames
+    /// a second apart over the synthetic sample snapshot, three ICMP targets,
+    /// every third frame without samples. Run by hand with
+    /// `ROUTWATCH_ENDURANCE_DIR` set; it never touches the network.
+    #[test]
+    #[ignore = "writes the endurance recording; run by hand"]
+    fn endurance_recording() {
+        let Some(dir) = std::env::var_os("ROUTWATCH_ENDURANCE_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let snap: Snapshot = serde_json::from_str(include_str!("../fixtures/sample-snapshot.json"))
+            .expect("the synthetic snapshot parses");
+        let t0 = 1_800_000_000u64;
+        let mut r = Recorder::start(&dir, t0).unwrap();
+        r.since_ms = 0;
+        let hosts = ["192.0.2.10", "198.51.100.7", "203.0.113.9"];
+        let mut all = Vec::new();
+        for i in 0..2000u64 {
+            if i % 3 != 2 {
+                for (k, h) in hosts.iter().enumerate() {
+                    let mut s = net_sample((i * 3 + k as u64) as u32, h);
+                    s.at_unix_ms = (t0 + i) * 1000 + k as u64 * 100;
+                    s.rtt_ms = Some(18.0 + ((i * 7 + k as u64 * 13) % 40) as f64 * 0.5);
+                    all.push(s);
+                }
+            }
+            r.frame(t0 + i, snap.clone(), all.iter(), std::iter::empty())
+                .unwrap();
+            if all.len() > 3000 {
+                all.drain(..1000);
+            }
+        }
+        let frames = load(&r.path).unwrap();
+        assert_eq!(frames.len(), 2000);
+        println!("{}", r.path.display());
+    }
+
+    #[test]
+    fn recorder_writes_each_sample_once_redacted_and_replays_it() {
+        let dir = tmpdir("recorder");
+        let mut r = Recorder::start(&dir, 7).unwrap();
+        r.since_ms = 0;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&r.path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(Recorder::start(&dir, 7).is_err(), "never overwrites a file");
+        let first: Vec<_> = (1..=3).map(|i| net_sample(i, "198.51.100.7")).collect();
+        r.frame(1, Snapshot::default(), first.iter(), std::iter::empty())
+            .unwrap();
+        let mut more = first.clone();
+        more.extend((4..=5).map(|i| net_sample(i, "198.51.100.7")));
+        r.frame(2, Snapshot::default(), more.iter(), std::iter::empty())
+            .unwrap();
+        r.frame(3, Snapshot::default(), more.iter(), std::iter::empty())
+            .unwrap();
+        let frames = load(&r.path).unwrap();
+        assert_eq!(frames.len(), 3);
+        let counts: Vec<usize> = frames
+            .iter()
+            .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+            .collect();
+        assert_eq!(counts, vec![3, 2, 0], "a delta per frame");
+        let text = fs::read_to_string(&r.path).unwrap();
+        assert!(!text.contains("198.51.100.7"), "a typed target is hidden");
+        let mut v = crate::network::view::NetworkView::default();
+        for f in &frames {
+            v.replay_frame(f.at, f.network.as_ref());
+        }
+        assert_eq!(v.all_samples().count(), 5, "replayed once each");
+        assert_eq!(v.lifecycle().label(), "REPLAY");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_span_whose_samples_went_out_earlier_still_replays() {
+        use crate::network::speed::{PhaseCoverage, PhaseSpan, SpeedPhase};
+        use crate::network::{MeasurePhase, ProbeRunId, ProbeState, SPEED_RUN_BASE};
+        let dir = tmpdir("recorder-span");
+        let mut r = Recorder::start(&dir, 9).unwrap();
+        r.since_ms = 0;
+        let run = ProbeRunId(SPEED_RUN_BASE + 3);
+        let mut s = net_sample(1, "192.0.2.1");
+        s.run = run;
+        s.phase = MeasurePhase::SpeedTest(SpeedPhase::Download);
+        r.frame(1, Snapshot::default(), [&s].into_iter(), std::iter::empty())
+            .unwrap();
+        let span = PhaseSpan {
+            phase: SpeedPhase::Download,
+            run,
+            start_ms: 0,
+            end_ms: 4000,
+            outcome: ProbeState::Completed,
+            coverage: PhaseCoverage::Complete,
+            cancelled: false,
+            samples: 1,
+        };
+        r.frame(
+            2,
+            Snapshot::default(),
+            [&s].into_iter(),
+            [&span].into_iter(),
+        )
+        .unwrap();
+        let frames = load(&r.path).unwrap();
+        let second = frames[1].network.as_ref().unwrap();
+        assert!(second.samples.is_empty() && second.spans.len() == 1);
+        let mut v = crate::network::view::NetworkView::default();
+        for f in &frames {
+            v.replay_frame(f.at, f.network.as_ref());
+        }
+        assert_eq!(v.phase_spans().count(), 1, "the mark survives the delta");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_span_whose_anchor_comes_in_a_later_frame_still_replays() {
+        use crate::network::speed::{PhaseCoverage, PhaseSpan, SpeedPhase};
+        use crate::network::{MeasurePhase, ProbeRunId, ProbeState, SPEED_RUN_BASE};
+        let run = ProbeRunId(SPEED_RUN_BASE + 4);
+        let span = PhaseSpan {
+            phase: SpeedPhase::Download,
+            run,
+            start_ms: 0,
+            end_ms: 4000,
+            outcome: ProbeState::Completed,
+            coverage: PhaseCoverage::Complete,
+            cancelled: false,
+            samples: 1,
+        };
+        // One sample past `APPENDIX_SAMPLES`, the span's only anchor, goes
+        // out with the next frame after the span itself.
+        for n in [256u32, 257, 300] {
+            let dir = tmpdir(&format!("span-anchor-{n}"));
+            let mut r = Recorder::start(&dir, u64::from(n)).unwrap();
+            r.since_ms = 0;
+            let mut many: Vec<_> = (1..n).map(|i| net_sample(i, "x")).collect();
+            let mut s = net_sample(n, "192.0.2.1");
+            s.run = run;
+            s.phase = MeasurePhase::SpeedTest(SpeedPhase::Download);
+            many.push(s);
+            for at in 1..=3 {
+                r.frame(at, Snapshot::default(), many.iter(), [&span].into_iter())
+                    .unwrap();
+            }
+            let frames = load(&r.path).unwrap();
+            let mut v = crate::network::view::NetworkView::default();
+            for f in &frames {
+                v.replay_frame(f.at, f.network.as_ref());
+            }
+            assert_eq!(v.all_samples().count(), n as usize, "{n} samples");
+            assert_eq!(v.phase_spans().count(), 1, "{n}: the span replays once");
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn recorder_stops_at_its_size_cap() {
+        let dir = tmpdir("recorder-size");
+        let mut r = Recorder::start(&dir, 10).unwrap();
+        r.since_ms = 0;
+        r.bytes = RECORDER_CAP - 10;
+        let err = r
+            .frame(
+                1,
+                Snapshot::default(),
+                std::iter::empty(),
+                std::iter::empty(),
+            )
+            .unwrap_err();
+        assert!(err.contains("64 MiB"), "{err}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recorder_marks_a_full_appendix_and_stops_on_a_write_error() {
+        let dir = tmpdir("recorder-cap");
+        let mut r = Recorder::start(&dir, 8).unwrap();
+        r.since_ms = 0;
+        let many: Vec<_> = (1..=300).map(|i| net_sample(i, "x")).collect();
+        r.frame(1, Snapshot::default(), many.iter(), std::iter::empty())
+            .unwrap();
+        let frames = load(&r.path).unwrap();
+        let a = frames[0].network.as_ref().unwrap();
+        assert!(!a.truncated, "a full frame defers, it does not drop");
+        assert_eq!(a.samples.len(), crate::network::radio::APPENDIX_SAMPLES);
+        assert_eq!(r.truncated, 0);
+        // The file disappears under it and its directory turns read-only.
+        fs::remove_file(&r.path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+            let err = r
+                .frame(2, Snapshot::default(), many.iter(), std::iter::empty())
+                .unwrap_err();
+            assert!(err.starts_with("recording stopped"), "{err}");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `n` ICMP replies to one target plus a third as many TCP attempts to a
+    /// second target on another run.
+    fn two_streams(n: u32) -> Vec<crate::network::NetworkSample> {
+        let mut v: Vec<_> = (1..=n).map(|i| net_sample(i, "198.51.100.9")).collect();
+        v.extend((1..=n / 3).map(|i| {
+            let mut s = net_sample(i, "web.test");
+            s.run = crate::network::ProbeRunId(2);
+            s.kind = crate::network::ProbeKind::Tcp;
+            s.target.port = Some(443);
+            s
+        }));
+        v
+    }
+
+    #[test]
+    fn a_stop_writes_every_pending_sample() {
+        for n in [0u32, 1, 255, 256, 257, 300, 1000] {
+            let dir = tmpdir(&format!("drain-{n}"));
+            let mut r = Recorder::start(&dir, u64::from(n) + 100).unwrap();
+            r.since_ms = 0;
+            let many = two_streams(n);
+            r.frame(1, Snapshot::default(), many.iter(), std::iter::empty())
+                .unwrap();
+            assert_eq!(r.drain_pending(many.iter(), std::iter::empty()), 0, "{n}");
+            assert_eq!(r.flush_pending(many.iter()), 0, "{n}");
+            assert_eq!(r.truncated, 0, "{n}");
+            let frames = load(&r.path).unwrap();
+            assert_eq!(frames.len(), 1, "a stop adds no frame ({n})");
+            let a = frames[0].network.as_ref();
+            assert!(!a.is_some_and(|a| a.truncated), "{n}");
+            let mut v = crate::network::view::NetworkView::default();
+            for f in &frames {
+                v.replay_frame(f.at, f.network.as_ref());
+            }
+            assert_eq!(v.all_samples().count(), many.len(), "{n} replayed");
+            // A second stop finds nothing left and writes nothing.
+            let bytes = fs::metadata(&r.path).unwrap().len();
+            assert_eq!(r.drain_pending(many.iter(), std::iter::empty()), 0);
+            assert_eq!(fs::metadata(&r.path).unwrap().len(), bytes);
+            assert!(!fs::read_to_string(&r.path)
+                .unwrap()
+                .contains("198.51.100.9"));
+            fs::remove_dir_all(&dir).ok();
+        }
+        // Samples measured since the last frame are written by the stop too,
+        // and nothing from before the press.
+        let dir = tmpdir("drain-since");
+        let mut r = Recorder::start(&dir, 99).unwrap();
+        let first = two_streams(10);
+        r.since_ms = first[5].at_unix_ms;
+        r.frame(1, Snapshot::default(), first.iter(), std::iter::empty())
+            .unwrap();
+        let mut later = first.clone();
+        later.extend((11..=20).map(|i| net_sample(i, "198.51.100.9")));
+        assert_eq!(r.drain_pending(later.iter(), std::iter::empty()), 0);
+        let total: usize = load(&r.path)
+            .unwrap()
+            .iter()
+            .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+            .sum();
+        let eligible = later.iter().filter(|s| s.at_unix_ms >= r.since_ms).count();
+        assert_eq!(total, eligible);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn appendix_frames_fold_into_their_frame() {
+        let dir = tmpdir("fold");
+        let mut r = Recorder::start(&dir, 5).unwrap();
+        r.since_ms = 0;
+        let many = two_streams(300);
+        let mut snap = Snapshot::default();
+        snap.signal.sinr_db = Some(7.0);
+        r.frame(1, snap.clone(), many.iter(), std::iter::empty())
+            .unwrap();
+        r.frame(3, snap.clone(), many.iter(), std::iter::empty())
+            .unwrap();
+        let paced = cadence_ms(&load(&r.path).unwrap());
+        let mut more = many.clone();
+        more.extend((301..=700).map(|i| net_sample(i, "198.51.100.9")));
+        assert_eq!(r.drain_pending(more.iter(), std::iter::empty()), 0);
+        let text = fs::read_to_string(&r.path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() > 2, "the stop wrote appendix lines");
+        // An older reader sees no extra frame: the line has no snapshot.
+        assert!(serde_json::from_str::<RecordFrame>(lines[lines.len() - 1]).is_err());
+        let frames = load(&r.path).unwrap();
+        assert_eq!(frames.len(), 2, "folded into the last frame");
+        assert_eq!(cadence_ms(&frames), paced, "the pace is the frames' own");
+        let held: usize = frames
+            .iter()
+            .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+            .sum();
+        assert_eq!(held, more.len());
+        // Pruning rewrites the merged frame as a frame plus appendix lines.
+        prune(&r.path, 1_000, 3).unwrap();
+        let again = load(&r.path).unwrap();
+        assert_eq!(again.len(), 2);
+        let held2: usize = again
+            .iter()
+            .map(|f| f.network.as_ref().map_or(0, |a| a.samples.len()))
+            .sum();
+        assert_eq!(held2, more.len(), "prune loses nothing");
+        // A line naming another frame is dropped, never attached elsewhere.
+        append_line(
+            &r.path,
+            r#"{"appendix_only":42,"network":{"v":1,"samples":[],"spans":[],"truncated":true}}"#,
+        )
+        .unwrap();
+        let frames = load(&r.path).unwrap();
+        assert!(!frames[1].network.as_ref().unwrap().truncated);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stop_that_cannot_write_counts_what_it_lost() {
+        let dir = tmpdir("drain-fail");
+        let mut r = Recorder::start(&dir, 6).unwrap();
+        r.since_ms = 0;
+        let many = two_streams(300);
+        r.frame(1, Snapshot::default(), many.iter(), std::iter::empty())
+            .unwrap();
+        let pending = r.flush_pending(many.iter());
+        assert!(pending > 0);
+        // At the cap: nothing more fits, the count says so.
+        let saved = r.bytes;
+        r.bytes = RECORDER_CAP;
+        assert_eq!(r.drain_pending(many.iter(), std::iter::empty()), pending);
+        assert_eq!(r.truncated, pending);
+        r.bytes = saved;
+        // A refused write (a read-only file) leaves them counted.
+        let mut r2 = Recorder::start(&dir, 7).unwrap();
+        r2.since_ms = 0;
+        r2.frame(1, Snapshot::default(), many.iter(), std::iter::empty())
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&r2.path, fs::Permissions::from_mode(0o400)).unwrap();
+            let left = r2.drain_pending(many.iter(), std::iter::empty());
+            assert_eq!(left, pending, "a refused write leaves them counted");
+            assert_eq!(r2.truncated, pending);
+            fs::set_permissions(&r2.path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("routwatch-test-{name}-{}", now_unix()));

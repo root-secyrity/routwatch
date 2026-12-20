@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::speed::PhaseSpan;
-use super::{NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId, ProbeTarget, TargetKind};
+use super::{NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId, ProbeTarget};
 
 /// The closed range one metric may take, both ends included.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -564,6 +564,25 @@ pub enum CorrKind {
     PhaseChange,
 }
 
+impl CorrKind {
+    /// The name shown to a reader.
+    pub fn label(self) -> &'static str {
+        match self {
+            CorrKind::CellChange => "Cell change",
+            CorrKind::BandChange => "Band change",
+            CorrKind::NetTypeChange => "Network type change",
+            CorrKind::EndcChange => "EN-DC change",
+            CorrKind::NoReplyBurst => "No-reply burst",
+            CorrKind::LatencySpike => "Latency spike",
+            CorrKind::MeasurementGap => "Measurement gap",
+            CorrKind::StaleRadio => "Stale radio",
+            CorrKind::ProbeFailure => "Probe failure",
+            CorrKind::ProbeCancelled => "Probe cancelled",
+            CorrKind::PhaseChange => "Speed test phase",
+        }
+    }
+}
+
 /// Whether an event was read directly or derived from a threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,7 +810,15 @@ pub fn correlation_events(
             base.saturating_add(span.start_ms),
             CorrKind::PhaseChange,
             Evidence::Observed,
-            format!("{:?}", span.phase).to_lowercase(),
+            match span.phase {
+                super::speed::SpeedPhase::Preparation => "preparation",
+                super::speed::SpeedPhase::IdleBaseline => "idle baseline",
+                super::speed::SpeedPhase::Download => "download",
+                super::speed::SpeedPhase::Upload => "upload",
+                super::speed::SpeedPhase::Recovery => "recovery",
+                super::speed::SpeedPhase::Completed => "completed",
+            }
+            .to_string(),
             vec![],
         ));
     }
@@ -807,7 +834,8 @@ pub const APPENDIX_SAMPLES: usize = 256;
 pub const APPENDIX_SPANS: usize = 64;
 
 /// What a recorded frame adds about network measurements. Optional on the
-/// frame; the recorder does not write one yet.
+/// frame: the interactive recorder (`*`) writes one, `routwatch record`
+/// does not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetworkAppendix {
     pub v: u32,
@@ -836,16 +864,20 @@ impl NetworkAppendix {
         }
     }
 
-    /// A target the user typed, every resolved address and every free-text
-    /// detail are hidden; the router and the host gateway names stay, as the
-    /// redacted snapshot keeps the router address.
+    /// Every target host, every resolved address and every free-text detail
+    /// are hidden, numbered within this appendix. A stream of appendixes
+    /// shares one [`TargetMask`] through [`NetworkAppendix::redacted_with`].
     pub fn redacted(&self) -> NetworkAppendix {
+        self.redacted_with(&mut TargetMask::default())
+    }
+
+    /// [`NetworkAppendix::redacted`] with numbering shared by a whole stream,
+    /// so one target keeps its stand-in from frame to frame and two targets
+    /// never share one.
+    pub fn redacted_with(&self, mask: &mut TargetMask) -> NetworkAppendix {
         let mut out = self.clone();
         for s in &mut out.samples {
-            if matches!(s.target.kind, TargetKind::User | TargetKind::TcpEndpoint) {
-                s.target.host = "(hidden)".into();
-                s.target.port = None;
-            }
+            s.target = mask.target(&s.target);
             if !s.detail.is_empty() {
                 s.detail = "(hidden)".into();
             }
@@ -863,6 +895,42 @@ impl NetworkAppendix {
             None => "not recorded",
         }
     }
+}
+
+/// Stand-ins for probe targets in a redacted stream. A target is its kind,
+/// host and port, as `WindowKey` sees it, so two targets stay two streams
+/// after redaction. The port stays visible: it names a service, not a
+/// person. A host that is already a stand-in passes through, so redacting
+/// twice keeps the numbers. The map lives in this value only.
+#[derive(Debug, Default)]
+pub struct TargetMask {
+    seen: Vec<ProbeTarget>,
+}
+
+impl TargetMask {
+    pub fn target(&mut self, t: &ProbeTarget) -> ProbeTarget {
+        if is_stand_in(&t.host) {
+            return t.clone();
+        }
+        let n = match self.seen.iter().position(|s| s == t) {
+            Some(i) => i + 1,
+            None => {
+                self.seen.push(t.clone());
+                self.seen.len()
+            }
+        };
+        ProbeTarget {
+            kind: t.kind,
+            host: format!("(target {n})"),
+            port: t.port,
+        }
+    }
+}
+
+fn is_stand_in(host: &str) -> bool {
+    host.strip_prefix("(target ")
+        .and_then(|r| r.strip_suffix(')'))
+        .is_some_and(|n| n.parse::<u32>().is_ok())
 }
 
 /// Reads an appendix, treating a parse failure or a version mismatch as
@@ -974,7 +1042,7 @@ impl ChartFrame {
 #[cfg(test)]
 mod tests {
     use super::super::speed::{PhaseTimeline, SpeedPhase};
-    use super::super::{MeasurePhase, MeasureSource};
+    use super::super::{MeasurePhase, MeasureSource, TargetKind};
     use super::*;
 
     fn timed(at_ms: u64, sinr: Option<f32>, rsrp: Option<f32>) -> RadioSample {
@@ -1275,12 +1343,13 @@ mod tests {
         s.target.kind = TargetKind::TcpEndpoint;
         s.target.port = Some(443);
         let tcp = NetworkAppendix::new(vec![s.clone()], Vec::new()).redacted();
-        assert!(tcp.samples[0].target.port.is_none());
+        assert_eq!(tcp.samples[0].target.port, Some(443), "a port is a service");
+        assert_eq!(tcp.samples[0].target.host, "(target 1)");
         s.target.kind = TargetKind::Router;
         s.target.host = "192.168.8.1".into();
         s.detail = "cannot run ping: denied for 192.168.8.1".into();
         let r = NetworkAppendix::new(vec![s], Vec::new()).redacted();
-        assert_eq!(r.samples[0].target.host, "192.168.8.1");
+        assert_eq!(r.samples[0].target.host, "(target 1)", "the router too");
         assert_eq!(r.samples[0].detail, "(hidden)");
         assert_eq!(r.samples[0].addr.as_deref(), Some("(hidden)"));
     }
@@ -1448,7 +1517,7 @@ mod tests {
         assert!(a.truncated);
         assert_eq!(a.samples[0].seq, 10, "the newest are kept");
         let r = a.redacted();
-        assert!(r.samples.iter().all(|x| x.target.host == "(hidden)"));
+        assert!(r.samples.iter().all(|x| x.target.host == "(target 1)"));
         assert!(r
             .samples
             .iter()

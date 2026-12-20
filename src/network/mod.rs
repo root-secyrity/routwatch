@@ -9,10 +9,14 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod engine;
+pub mod host;
 pub mod probe;
 pub mod radio;
 pub mod speed;
 pub mod stats;
+pub mod store;
+pub mod topology;
 pub mod view;
 
 /// The id of one measurement run. A result carries the id of the run that
@@ -355,6 +359,10 @@ impl RunLedger {
 }
 
 /// Unix milliseconds now; 0 when the clock is before 1970.
+/// Run ids of speed-test attempts on the Network page start here, so a speed
+/// run never shares an id (and a line) with a manual probe run.
+pub const SPEED_RUN_BASE: u64 = 1 << 40;
+
 pub fn unix_ms_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

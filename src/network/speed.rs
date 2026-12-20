@@ -19,8 +19,8 @@ pub enum SpeedPhase {
     IdleBaseline,
     Download,
     Upload,
-    /// After the transfer. No probe runs here yet, so it is always reported
-    /// as not measured.
+    /// After the transfer: a few attempts that show whether the latency came
+    /// back to the baseline. The end of the window proves nothing by itself.
     Recovery,
     Completed,
 }
@@ -215,10 +215,330 @@ impl LoadedLatency {
     }
 }
 
+/// What the live speed panel shows, from cumulative byte counts.
+///
+/// The transfer reports the bytes of the current phase and the average rate
+/// since the phase began; an average hides a drop from 120 to 20 Mbps for
+/// most of a test. The interval rate here is the byte delta over the
+/// monotonic time between two ticks. A tick closer than `MIN_STEP_MS` to the
+/// last one is folded into the next interval, a phase change starts over,
+/// and bytes that went backwards start a new baseline without a rate, so
+/// no interval is invented.
+/// One interval of the running speed test as the Speed & Quality charts
+/// draw it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RatePoint {
+    /// Wall-clock milliseconds of the tick, at the producer's time.
+    pub at: u64,
+    /// The interval rate, Mbit/s.
+    pub mbps: f64,
+    pub phase: crate::speedtest::Phase,
+    /// The meter's time-weighted average of the phase at this tick (bytes
+    /// over elapsed time), carried so no chart recomputes it from rates.
+    pub avg: f64,
+    /// The meter segment: a phase change or a counter or clock that went
+    /// back starts a new one, and a chart never joins two segments.
+    pub segment: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpeedMeter {
+    pub phase: Option<crate::speedtest::Phase>,
+    /// Bytes of the current phase.
+    pub bytes: u64,
+    /// Milliseconds since the phase's first tick.
+    pub elapsed_ms: u64,
+    /// The last interval rate, Mbit/s.
+    pub current: Option<f64>,
+    /// Bytes over elapsed time since the phase's first tick, Mbit/s.
+    pub average: Option<f64>,
+    /// The highest interval rate of the phase, Mbit/s.
+    pub peak: Option<f64>,
+    /// The phase this run finished before the current one, with its
+    /// average and peak, so the download still has its figures while the
+    /// upload runs.
+    pub last_phase: Option<(crate::speedtest::Phase, Option<f64>, Option<f64>)>,
+    /// How the run ended (`Completed`, `Partial`, `Cancelled`, `Failed`),
+    /// `None` while it runs or before any run.
+    pub ended: Option<&'static str>,
+    /// Counts the baselines this meter started: a phase change or a counter
+    /// or clock regression begins a new segment.
+    pub segment: u32,
+    first: Option<(u64, u64)>,
+    last: Option<(u64, u64)>,
+}
+
+impl SpeedMeter {
+    pub const MIN_STEP_MS: u64 = 100;
+
+    /// Take a tick: `bytes` of `phase` at `mono_ms`. Returns the new interval
+    /// rate when one could be measured.
+    pub fn tick(
+        &mut self,
+        phase: crate::speedtest::Phase,
+        bytes: u64,
+        mono_ms: u64,
+    ) -> Option<f64> {
+        if self.phase != Some(phase) {
+            let finished = self
+                .phase
+                .map(|p| (p, self.average, self.peak))
+                .or(self.last_phase);
+            *self = SpeedMeter {
+                phase: Some(phase),
+                last_phase: finished,
+                segment: self.segment + 1,
+                ..Default::default()
+            };
+        }
+        let Some((t0, b0)) = self.first else {
+            self.first = Some((mono_ms, bytes));
+            self.last = Some((mono_ms, bytes));
+            self.bytes = bytes;
+            return None;
+        };
+        let (lt, lb) = self.last.unwrap_or((t0, b0));
+        if bytes == 0 && lb == 0 {
+            // Still before the first byte: the baseline moves with the clock
+            // so the wait is not counted as a measured zero rate.
+            if mono_ms >= lt {
+                self.first = Some((mono_ms, 0));
+                self.last = Some((mono_ms, 0));
+                return None;
+            }
+        }
+        if bytes < lb || mono_ms < lt {
+            // A counter or a clock that went back: a new baseline, no rate.
+            // The window the figures were measured over is gone, so the
+            // average, the peak and the elapsed time go with it: keeping them
+            // would print a figure from bytes the new baseline no longer holds.
+            self.first = Some((mono_ms, bytes));
+            self.last = Some((mono_ms, bytes));
+            self.bytes = bytes;
+            self.elapsed_ms = 0;
+            self.current = None;
+            self.average = None;
+            self.peak = None;
+            self.segment += 1;
+            return None;
+        }
+        self.bytes = bytes;
+        self.elapsed_ms = mono_ms - self.first.map_or(mono_ms, |f| f.0);
+        let dt = mono_ms - lt;
+        if dt < Self::MIN_STEP_MS {
+            return None;
+        }
+        let rate = (bytes - lb) as f64 * 8.0 / dt as f64 / 1000.0;
+        self.last = Some((mono_ms, bytes));
+        let (ft, fb) = self.first.unwrap_or((t0, b0));
+        if mono_ms > ft {
+            self.average = Some((bytes - fb) as f64 * 8.0 / (mono_ms - ft) as f64 / 1000.0);
+        }
+        self.current = Some(rate);
+        self.peak = Some(self.peak.map_or(rate, |p| p.max(rate)));
+        Some(rate)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{MeasurePhase, MeasureSource, ProbeOutcome, ProbeTarget, TargetKind};
     use super::*;
+
+    #[test]
+    fn the_meter_shows_a_drop_the_average_hides() {
+        use crate::speedtest::Phase;
+        let mut m = SpeedMeter::default();
+        let (mut t, mut b) = (0u64, 0u64);
+        let mut cumulative = 0.0;
+        assert_eq!(
+            m.tick(Phase::Download, 0, 0),
+            None,
+            "the first tick has no interval"
+        );
+        // 5 s at 120 Mbit/s, then 5 s at 20 Mbit/s, ticks every 250 ms.
+        for k in 1..=40u64 {
+            let mbps = if k <= 20 { 120.0 } else { 20.0 };
+            t += 250;
+            b += (mbps * 1e6 / 8.0 * 0.25) as u64;
+            m.tick(Phase::Download, b, t);
+            cumulative = crate::speedtest::rate_bps(b, std::time::Duration::from_millis(t)) / 1e6;
+        }
+        assert!((m.current.unwrap() - 20.0).abs() < 0.01, "{:?}", m.current);
+        assert!((m.peak.unwrap() - 120.0).abs() < 0.01);
+        assert!((m.average.unwrap() - 70.0).abs() < 0.01);
+        assert!(
+            cumulative > 60.0,
+            "the cumulative gauge still read {cumulative}"
+        );
+        assert_eq!(m.elapsed_ms, 10_000);
+    }
+
+    #[test]
+    fn the_meter_keeps_the_finished_phase() {
+        use crate::speedtest::Phase;
+        let mut m = SpeedMeter::default();
+        m.tick(Phase::Download, 0, 0);
+        m.tick(Phase::Download, 5_000_000, 1000);
+        m.tick(Phase::Download, 10_000_000, 2000);
+        assert_eq!(m.last_phase, None, "nothing finished yet");
+        // The first upload tick has no interval of its own yet.
+        assert_eq!(m.tick(Phase::Upload, 0, 2100), None);
+        assert_eq!(m.phase, Some(Phase::Upload));
+        assert_eq!(m.current, None, "the download rate is not an upload rate");
+        let (p, avg, peak) = m.last_phase.expect("the download is kept");
+        assert_eq!(p, Phase::Download);
+        assert!((avg.unwrap() - 40.0).abs() < 1e-9, "{avg:?}");
+        assert!((peak.unwrap() - 40.0).abs() < 1e-9, "{peak:?}");
+        m.tick(Phase::Upload, 2_500_000, 3100);
+        assert!((m.current.unwrap() - 20.0).abs() < 1e-9);
+        assert_eq!(m.last_phase.map(|l| l.0), Some(Phase::Download));
+    }
+
+    #[test]
+    fn irregular_ticks_resets_and_phases_never_invent_a_rate() {
+        use crate::speedtest::Phase;
+        let mut m = SpeedMeter::default();
+        m.tick(Phase::Download, 0, 1000);
+        assert_eq!(
+            m.tick(Phase::Download, 50_000, 1040),
+            None,
+            "too close: folded"
+        );
+        let r = m.tick(Phase::Download, 125_000, 2000).unwrap();
+        assert!(
+            (r - 1.0).abs() < 1e-9,
+            "125 kB over 1 s is 1 Mbit/s, got {r}"
+        );
+        // A missing tick: the next interval is simply longer.
+        let r = m.tick(Phase::Download, 625_000, 6000).unwrap();
+        assert!((r - 1.0).abs() < 1e-9);
+        assert_eq!(m.tick(Phase::Download, 10, 6500), None, "bytes went back");
+        assert_eq!(m.current, None);
+        assert_eq!(
+            m.tick(Phase::Upload, 999, 7000),
+            None,
+            "a new phase starts over"
+        );
+        assert_eq!((m.peak, m.average, m.bytes), (None, None, 999));
+        // Zero bytes over an interval is a measured zero, not a gap.
+        assert_eq!(m.tick(Phase::Upload, 999, 8000), Some(0.0));
+    }
+
+    #[test]
+    fn a_regression_starts_a_clean_segment() {
+        use crate::speedtest::Phase;
+        let mut m = SpeedMeter::default();
+        m.tick(Phase::Download, 0, 0);
+        m.tick(Phase::Download, 1_500_000, 100);
+        m.tick(Phase::Download, 3_750_000, 1000);
+        assert_eq!(m.current, Some(20.0));
+        assert!((m.average.unwrap() - 30.0).abs() < 0.01);
+        assert!((m.peak.unwrap() - 120.0).abs() < 0.01);
+        // The byte counter goes back: a new baseline, no rate.
+        let before = m.segment;
+        assert_eq!(m.tick(Phase::Download, 10, 1100), None);
+        assert_eq!(m.segment, before + 1, "the regression opens a new segment");
+        assert_eq!(m.current, None, "no interval survives the regression");
+        assert_eq!(
+            (m.average, m.peak, m.elapsed_ms),
+            (None, None, 0),
+            "the new baseline keeps nothing: average {:?}, peak {:?}, elapsed {}",
+            m.average,
+            m.peak,
+            m.elapsed_ms
+        );
+    }
+
+    /// Zero-byte ticks reach the meter through the App: a
+    /// zero before the first byte moves the baseline without a rate, a
+    /// counter that falls to zero opens a new segment, and the chart never
+    /// joins the two segments.
+    #[test]
+    fn a_zero_counter_reset_through_the_app_path() {
+        use crate::speedtest::Phase;
+        let mut a = crate::app::App::new(
+            crate::theme::by_name("dark"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        let (id, _, _) = a.start_speed_test();
+        let p = |phase, bytes| crate::speedtest::SpeedProgress {
+            phase,
+            bytes,
+            rate_bps: 0.0,
+        };
+        // Two zeros before the first byte: no rate, no zero measured.
+        a.on_speed_progress_at(id, p(Phase::Download, 0), 0);
+        a.on_speed_progress_at(id, p(Phase::Download, 0), 400);
+        assert!(a.net.rates.is_empty(), "a wait is not a zero rate");
+        a.on_speed_progress_at(id, p(Phase::Download, 1_000_000), 1400);
+        assert_eq!(
+            a.speed_meter.current,
+            Some(8.0),
+            "measured from the last zero"
+        );
+        let seg = a.speed_meter.segment;
+        // The counter falls to zero, then climbs.
+        a.on_speed_progress_at(id, p(Phase::Download, 0), 1500);
+        assert_eq!(a.speed_meter.current, None, "the reset clears the interval");
+        assert_eq!(a.speed_meter.segment, seg + 1, "the reset opens a segment");
+        a.on_speed_progress_at(id, p(Phase::Download, 2_000_000), 1900);
+        assert_eq!(a.speed_meter.current, Some(40.0));
+        let segs: Vec<u32> = a.net.rate_avg.iter().map(|r| r.1).collect();
+        assert_eq!(segs, vec![seg, seg + 1], "two segments, never one line");
+        // A smaller positive counter is a reset too.
+        a.on_speed_progress_at(id, p(Phase::Download, 500_000), 2300);
+        assert_eq!(a.speed_meter.segment, seg + 2);
+        // A phase that opens with zero bytes starts its own baseline.
+        a.on_speed_progress_at(id, p(Phase::Upload, 0), 2400);
+        a.on_speed_progress_at(id, p(Phase::Upload, 250_000), 2900);
+        assert_eq!(a.speed_meter.current, Some(4.0));
+        assert_eq!(a.speed_meter.last_phase.map(|l| l.0), Some(Phase::Download));
+        // A restart after cancel starts clean.
+        a.cancel_speed_test();
+        a.on_speed_done(id, Err("cancelled".into()));
+        let (id2, _, _) = a.start_speed_test();
+        a.on_speed_progress_at(id2, p(Phase::Download, 0), 0);
+        assert!(a.net.rates.is_empty() && a.speed_meter.current.is_none());
+    }
+
+    #[test]
+    fn a_clock_regression_through_the_app_path() {
+        use crate::speedtest::Phase;
+        let mut a = crate::app::App::new(
+            crate::theme::by_name("dark"),
+            crate::theme::GraphStyle::Braille,
+            crate::app::View::Full,
+            100,
+            2000,
+        );
+        let (id, _, _) = a.start_speed_test();
+        let p = |bytes| crate::speedtest::SpeedProgress {
+            phase: Phase::Download,
+            bytes,
+            rate_bps: 0.0,
+        };
+        // A stamped tick after an unstamped one: `produced_at` returns the
+        // producer clock, the fallback returns the later drain clock.
+        a.on_speed_progress_at(id, p(1), 0);
+        a.on_speed_progress_at(id, p(1_500_000), 100);
+        a.on_speed_progress_at(id, p(3_750_000), 1000);
+        assert!((a.speed_meter.average.unwrap() - 30.0).abs() < 0.01);
+        a.on_speed_progress_at(id, p(3_750_001), 900);
+        let m = &a.speed_meter;
+        assert_eq!(m.current, None);
+        assert_eq!(
+            (m.average, m.peak, m.elapsed_ms),
+            (None, None, 0),
+            "average {:?}, peak {:?}, elapsed {}",
+            m.average,
+            m.peak,
+            m.elapsed_ms
+        );
+    }
 
     fn at(send: u64, end: u64, o: ProbeOutcome, rtt: Option<f64>) -> (NetworkSample, u64) {
         (
@@ -262,6 +582,86 @@ mod tests {
         let mut bad = PhaseTimeline::default();
         bad.push(ProbeRunId(1), SpeedPhase::Download, 50, 10);
         assert_eq!(bad.spans[0].end_ms, 50, "an end never precedes the start");
+    }
+
+    #[test]
+    fn recovery_is_measured_when_planned_and_never_assumed() {
+        use ProbeOutcome::*;
+        let mut t = timeline();
+        t.push(ProbeRunId(9), SpeedPhase::Recovery, 14_000, 18_000);
+        let full = [
+            at(14_100, 14_130, Success, Some(30.0)),
+            at(15_100, 15_120, Success, Some(18.0)),
+            at(16_100, 16_115, Success, Some(13.0)),
+            at(17_100, 17_112, Success, Some(12.0)),
+        ];
+        let planned = [(SpeedPhase::IdleBaseline, 4), (SpeedPhase::Recovery, 4)];
+        let l = LoadedLatency::build(ProbeRunId(9), "192.0.2.1", t.clone(), &full, &planned, None);
+        let rec = l.phase(SpeedPhase::Recovery).unwrap();
+        assert_eq!(rec.coverage, PhaseCoverage::Complete);
+        assert_eq!(rec.stats.replies, 4);
+        assert_eq!(l.timeline.span(SpeedPhase::Recovery).unwrap().samples, 4);
+        // One reply in the window: the phase says so instead of a figure.
+        let one = [
+            at(14_100, 14_130, Success, Some(30.0)),
+            at(15_100, 17_100, NoReply, None),
+        ];
+        let l = LoadedLatency::build(ProbeRunId(9), "192.0.2.1", t.clone(), &one, &planned, None);
+        assert_eq!(
+            l.phase(SpeedPhase::Recovery).unwrap().coverage,
+            PhaseCoverage::Insufficient
+        );
+        // A cancel inside the window marks Recovery, not the transfer.
+        let l = LoadedLatency::build(
+            ProbeRunId(9),
+            "192.0.2.1",
+            t,
+            &full[..2],
+            &planned,
+            Some(SpeedPhase::Recovery),
+        );
+        assert_eq!(
+            l.phase(SpeedPhase::Recovery).unwrap().coverage,
+            PhaseCoverage::Cancelled
+        );
+    }
+
+    #[test]
+    fn the_meter_follows_a_drop_and_the_return() {
+        use crate::speedtest::Phase;
+        let mut m = SpeedMeter::default();
+        m.tick(Phase::Download, 0, 0);
+        let (mut t, mut b) = (0u64, 0u64);
+        let mut seen = Vec::new();
+        // 120, then 20, then 120 Mbit/s, 4 s each, ticks every 250 ms.
+        for k in 1..=48u64 {
+            let mbps = match k {
+                1..=16 => 120.0,
+                17..=32 => 20.0,
+                _ => 120.0,
+            };
+            t += 250;
+            b += (mbps * 1e6 / 8.0 * 0.25) as u64;
+            seen.push(m.tick(Phase::Download, b, t).unwrap());
+        }
+        assert!(
+            (seen[20] - 20.0).abs() < 0.01,
+            "the drop shows: {}",
+            seen[20]
+        );
+        assert!((seen[47] - 120.0).abs() < 0.01, "and the return");
+        // The phase average over the whole run, (120 + 20 + 120) / 3.
+        let avg = m.average.unwrap();
+        assert!((avg - 260.0 / 3.0).abs() < 0.01, "{avg}");
+        assert!(
+            seen[20] < avg - 50.0,
+            "the interval rate is not the average"
+        );
+        assert!((m.peak.unwrap() - 120.0).abs() < 0.01);
+        // The saved result is computed elsewhere from total bytes and time;
+        // the meter's bytes and elapsed agree with it.
+        let saved = crate::speedtest::rate_bps(b, std::time::Duration::from_millis(t)) / 1e6;
+        assert!((saved - avg).abs() < 0.01);
     }
 
     #[test]

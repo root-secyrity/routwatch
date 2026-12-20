@@ -88,7 +88,24 @@ pub struct LatencyStats {
     pub loss_pct: Option<f64>,
 }
 
+/// Replies needed before P95 is shown: with fewer, the nearest rank is one
+/// of the top two values and says nothing a maximum does not.
+pub const P95_MIN_REPLIES: u32 = 20;
+/// Replies needed before P99 is shown: under 100 the nearest-rank P99 is the
+/// maximum itself.
+pub const P99_MIN_REPLIES: u32 = 100;
+
 impl LatencyStats {
+    /// `p95_ms` when the window holds enough replies to mean something.
+    pub fn p95_shown(&self) -> Option<f64> {
+        self.p95_ms.filter(|_| self.replies >= P95_MIN_REPLIES)
+    }
+
+    /// `p99_ms` when the window holds enough replies to mean something.
+    pub fn p99_shown(&self) -> Option<f64> {
+        self.p99_ms.filter(|_| self.replies >= P99_MIN_REPLIES)
+    }
+
     pub fn of(kind: ProbeKind, samples: &[NetworkSample]) -> LatencyStats {
         let mut s = LatencyStats {
             attempts: samples.len() as u32,
@@ -403,5 +420,28 @@ mod tests {
         let p = super::super::probe::parse_ping_attempts(text, 3);
         let outcomes: Vec<_> = p.iter().map(|a| a.outcome).collect();
         assert_eq!(outcomes, vec![Success, NoReply, Success]);
+    }
+
+    #[test]
+    fn percentile_display_thresholds() {
+        let window = |n: u32| {
+            let rows: Vec<_> = (1..=n)
+                .map(|i| {
+                    s(
+                        1,
+                        i,
+                        ProbeKind::Icmp,
+                        ProbeOutcome::Success,
+                        Some(f64::from(i)),
+                    )
+                })
+                .collect();
+            LatencyStats::of(ProbeKind::Icmp, &rows)
+        };
+        assert!(window(19).p95_ms.is_some(), "the computed value is kept");
+        assert_eq!(window(19).p95_shown(), None);
+        assert_eq!(window(20).p95_shown(), Some(19.0));
+        assert_eq!(window(99).p99_shown(), None);
+        assert_eq!(window(100).p99_shown(), Some(99.0));
     }
 }

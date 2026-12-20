@@ -116,6 +116,14 @@ impl Speedtest {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkGlyphs {
+    #[default]
+    Portable,
+    Enhanced,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct App {
     pub refresh_ms: u64,
@@ -187,6 +195,59 @@ pub fn config_path(explicit: Option<PathBuf>) -> Result<PathBuf, ApiError> {
     Ok(base.join("routwatch").join("config.toml"))
 }
 
+/// `[app] network_glyphs`, the line glyphs of the Network plots. It lives
+/// beside `App` rather than in it, so `App` keeps a stable shape for code
+/// that builds or matches it field by field.
+#[derive(Deserialize, Default)]
+struct GlyphsFile {
+    #[serde(default)]
+    app: GlyphsApp,
+}
+
+#[derive(Deserialize, Default)]
+struct GlyphsApp {
+    /// `enhanced` adds the Legacy Computing half diagonals, which a font
+    /// may lack.
+    #[serde(default)]
+    network_glyphs: Option<NetworkGlyphs>,
+}
+
+fn glyphs_in(text: &str) -> Result<Option<NetworkGlyphs>, toml::de::Error> {
+    toml::from_str::<GlyphsFile>(text).map(|f| f.app.network_glyphs)
+}
+
+/// The Network glyphs a config file asks for; `portable` when the file or
+/// the key is absent. A value other than `portable` or `enhanced` is an
+/// error, as a wrong value of any other key is.
+pub fn load_network_glyphs(explicit: Option<PathBuf>) -> Result<NetworkGlyphs, ApiError> {
+    let path = config_path(explicit)?;
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(NetworkGlyphs::default());
+    };
+    glyphs_in(&text)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| ApiError::Config(format!("{}: {e}", path.display())))
+}
+
+/// Puts `network_glyphs = "<v>"` into the `[app]` table of a serialized
+/// config.
+fn with_glyphs(body: &str, glyphs: NetworkGlyphs) -> String {
+    let line = format!(
+        "network_glyphs = \"{}\"\n",
+        match glyphs {
+            NetworkGlyphs::Portable => "portable",
+            NetworkGlyphs::Enhanced => "enhanced",
+        }
+    );
+    match body.find("[app]\n") {
+        Some(i) => {
+            let at = i + "[app]\n".len();
+            format!("{}{line}{}", &body[..at], &body[at..])
+        }
+        None => format!("{body}\n[app]\n{line}"),
+    }
+}
+
 pub fn generate(explicit: Option<PathBuf>) -> Result<PathBuf, ApiError> {
     let path = config_path(explicit)?;
     if let Some(dir) = path.parent() {
@@ -200,6 +261,7 @@ pub fn generate(explicit: Option<PathBuf>) -> Result<PathBuf, ApiError> {
     }
     let body = toml::to_string_pretty(&Config::default())
         .map_err(|e| ApiError::Config(format!("serialize: {e}")))?;
+    let body = with_glyphs(&body, NetworkGlyphs::default());
     let header = "# routwatch config - see `routwatch --help`\n\
                   # Password is optional here: prefer ROUTWATCH_PASSWORD or secret-tool.\n";
     // Created 0600 from the first byte, never 0644 and then chmod: the file can
@@ -214,6 +276,15 @@ pub fn save(explicit: Option<PathBuf>, cfg: &Config) -> Result<PathBuf, ApiError
     let path = config_path(explicit)?;
     let body =
         toml::to_string_pretty(cfg).map_err(|e| ApiError::Config(format!("serialize: {e}")))?;
+    // `Config` does not carry the glyph key, so a rewrite keeps the one the
+    // file already has.
+    let kept = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| glyphs_in(&t).ok().flatten());
+    let body = match kept {
+        Some(g) => with_glyphs(&body, g),
+        None => body,
+    };
     let header = "# routwatch config - see `routwatch --help`\n\
                   # Password is optional here: prefer ROUTWATCH_PASSWORD or secret-tool.\n";
     crate::output::write_private(&path, format!("{header}{body}").as_bytes(), true)
@@ -508,6 +579,58 @@ budget_gb = 100
     }
 
     #[test]
+    fn network_glyphs_default_to_portable_and_reject_other_values() {
+        let dir = std::env::temp_dir().join(format!("routwatch-glyphs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let read = |extra: &str| {
+            std::fs::write(&path, format!("{MINIMAL}{extra}")).unwrap();
+            load_network_glyphs(Some(path.clone()))
+        };
+        assert_eq!(read("").unwrap(), NetworkGlyphs::Portable);
+        assert_eq!(
+            read("network_glyphs = \"enhanced\"\n").unwrap(),
+            NetworkGlyphs::Enhanced
+        );
+        assert!(read("network_glyphs = 2\n").is_err());
+        assert!(read("network_glyphs = \"slanted\"\n").is_err());
+        // The key does not break the rest of the file.
+        assert!(
+            toml::from_str::<Config>(&format!("{MINIMAL}network_glyphs = \"enhanced\"\n")).is_ok()
+        );
+        assert_eq!(
+            load_network_glyphs(Some(dir.join("absent.toml"))).unwrap(),
+            NetworkGlyphs::Portable
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saved_config_keeps_network_glyphs() {
+        let dir =
+            std::env::temp_dir().join(format!("routwatch-glyphs-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        crate::output::write_private(
+            &path,
+            format!("{MINIMAL}network_glyphs = \"enhanced\"\n").as_bytes(),
+            true,
+        )
+        .unwrap();
+        let mut cfg = load(Some(path.clone())).unwrap();
+        cfg.app.theme = "dracula".into();
+        save(Some(path.clone()), &cfg).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("network_glyphs = \"enhanced\""), "{text}");
+        assert_eq!(load(Some(path.clone())).unwrap().app.theme, "dracula");
+        assert_eq!(
+            load_network_glyphs(Some(path.clone())).unwrap(),
+            NetworkGlyphs::Enhanced
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn save_then_load_round_trips_and_stays_0600() {
         let dir = std::env::temp_dir().join(format!("routwatch-cfg-{}", std::process::id()));
         let path = dir.join("config.toml");
@@ -531,6 +654,10 @@ budget_gb = 100
         assert_eq!(loaded.app.graph_style, "braille");
         assert_eq!(loaded.app.refresh_ms, 1500);
         assert_eq!(loaded.app.budget_gb, 250);
+        assert_eq!(
+            load_network_glyphs(Some(path.clone())).unwrap(),
+            NetworkGlyphs::Portable
+        );
 
         // a world-readable file is refused, not silently accepted
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

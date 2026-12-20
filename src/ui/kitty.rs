@@ -79,43 +79,6 @@ impl Pic {
             self.buf[i + 3] = alpha
         }
     }
-    fn line(
-        &mut self,
-        (x, y): (i32, i32),
-        (xx, yy): (i32, i32),
-        c: [u8; 3],
-        bottom: i32,
-        area: bool,
-    ) {
-        let dx = xx - x;
-        let dy = yy - y;
-        let n = dx.abs().max(dy.abs()).max(1);
-        let mut prev = -1;
-        for j in 0..=n {
-            let t = j as f32 / n as f32;
-            let a = x as f32 + t * dx as f32;
-            let b = y as f32 + t * dy as f32;
-            let u = a.round() as i32;
-            let v = b.round() as i32;
-            if area && u != prev {
-                prev = u;
-                for k in v..=bottom {
-                    self.dot(
-                        u,
-                        k,
-                        c,
-                        (12 + 32 * (bottom - k) / ((bottom - v).max(1))) as u8,
-                    )
-                }
-            }
-            for i in u - 1..=u + 1 {
-                for k in v - 1..=v + 1 {
-                    let dist = ((a - i as f32).powi(2) + (b - k as f32).powi(2)).sqrt();
-                    self.dot(i, k, c, ((1.55 - dist) * 255.) as u8)
-                }
-            }
-        }
-    }
     fn send(&self, id: u32, x: usize, y: usize, cols: usize, rows: usize) -> Vec<u8> {
         let s = STANDARD.encode(&self.buf);
         let mut out = format!("\x1b[{};{}H", y + 1, x + 1).into_bytes();
@@ -141,40 +104,41 @@ fn delete(out: &mut impl Write, id: u32) -> io::Result<()> {
     write!(out, "\x1b_Ga=d,d=I,i={id},q=2;\x1b\\")
 }
 
-fn raster(n: &NetworkView, w: usize, h: usize) -> Pic {
-    let mut pic = Pic::new(w, h);
-    let max = n.stats().max_ms.unwrap_or(1.).max(1.);
-    use super::chart::UnifiedChart;
-    for i in 1..4 {
-        let col = UnifiedChart::project(i, 4, w) as i32;
-        let row = UnifiedChart::project(i, 4, h) as i32;
-        for y in 0..h {
-            pic.dot(col, y as i32, [120, 150, 180], 46);
-        }
-        for x in 0..w {
-            pic.dot(x as i32, row, [120, 150, 180], 46)
-        }
+/// The Latency image: the shared RGBA polyline on the scale the text page
+/// prints, so the image and the labels under it agree. No-reply marks stay on
+/// the text row under the plot.
+fn raster(n: &NetworkView, w: usize, h: usize, cells: Rect) -> Pic {
+    let (lo, hi) = n.bounds();
+    let (floor, top, _) = super::network::latency_range(n);
+    let spec = super::plot::Plot {
+        w: cells.width.into(),
+        h: cells.height.into(),
+        lo: floor,
+        hi: top,
+        t0: lo,
+        t1: hi,
+        cursor: None,
+        ticks: Vec::new(),
+        times: Vec::new(),
+        glyphs: Default::default(),
+    };
+    // 1.5 px at the cell size, thinner in the same ratio when the budget
+    // shrinks the image.
+    let scale = w as f64
+        / (usize::from(cells.width) * usize::from(n.pixels.get().map_or(8, |c| c.0))).max(1) as f64;
+    let px = super::plot::pixels(
+        &spec,
+        &super::network::series(n),
+        w,
+        h,
+        (1.5 * scale).max(1.0),
+        [97, 198, 223],
+    );
+    Pic {
+        w: px.w,
+        h: px.h,
+        buf: px.buf,
     }
-    for s in n.visible() {
-        if s.rtt_ms.is_none() {
-            let x = super::network::axis(n, s.at_unix_ms, w as u16);
-            for y in (0..h).step_by(5) {
-                pic.dot(x.into(), y as i32, [220, 90, 60], 180)
-            }
-        }
-    }
-    for seg in super::network::series(n) {
-        let mut last = None;
-        for (at, v) in seg {
-            let p = (
-                i32::from(super::network::axis(n, at, w as u16)),
-                UnifiedChart::ordinate(v, [0., max], h) as i32,
-            );
-            pic.line(last.unwrap_or(p), p, [97, 198, 223], (h - 1) as i32, true);
-            last = Some(p);
-        }
-    }
-    pic
 }
 
 /// Largest base image, in pixels, sent per data change. A bigger plot is
@@ -343,10 +307,14 @@ impl Band {
     }
 }
 
+/// What a Latency image was drawn for: the plot cells, the cell size, the
+/// data revision and the range floor and top.
+type ImageKey = (Rect, u16, u16, u64, (u64, u64));
+
 pub struct Layers {
     enabled: bool,
     id: u32,
-    base: Option<(Rect, u16, u16, u64)>,
+    base: Option<ImageKey>,
     cursor: Option<u16>,
     bars: Vec<Band>,
     pending: Vec<Band>,
@@ -395,7 +363,7 @@ impl Layers {
                     && app.tab == Tab::Network
                     && app.view == View::Full
                     && !n.classic
-                    && n.page == 1
+                    && n.page_kind() == Some(crate::network::view::NetworkPage::Latency)
                 {
                     n.pixels.set(Some(cell))
                 } else if app.bars.opt_in && cell.0 >= 4 && cell.1 >= 6 {
@@ -424,12 +392,17 @@ impl Layers {
         if w == 0 || h == 0 || w > 65535 || w * h > 4_000_000 {
             return Err(io::Error::other("invalid plot geometry"));
         }
-        let key = (r, cw, ch, n.revision);
+        // The range floor and top are in the key: a rescale or `f` changes
+        // the pixels without a new sample.
+        let key = (r, cw, ch, n.revision, {
+            let (floor, top, _) = super::network::latency_range(n);
+            (floor.to_bits(), top.to_bits())
+        });
         if self.base != Some(key) {
             self.clear(out)?;
             self.base = Some(key);
             let (bw, bh) = budget(w, h);
-            out.write_all(&raster(n, bw, bh).send(self.id, r.x.into(), r.y.into(), cols, rows))?;
+            out.write_all(&raster(n, bw, bh, r).send(self.id, r.x.into(), r.y.into(), cols, rows))?;
         }
         let x = n
             .selected()
@@ -828,6 +801,51 @@ mod tests {
     }
 
     #[test]
+    fn net_image_marks_a_spike_and_leaves_gaps_transparent() {
+        let mut n = NetworkView::default();
+        n.target("demo.test").unwrap();
+        let rtt = |i: u32| match i {
+            30 => Some(125.5),
+            10..=14 => None,
+            _ => Some(22.0 + f64::from(i % 15)),
+        };
+        for i in 1..=60u32 {
+            n.ingest(NetworkSample::new(
+                ProbeRunId(7),
+                i,
+                n.key().unwrap().target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                100_000 + 1000 * u64::from(i),
+                0,
+                if rtt(i).is_some() {
+                    ProbeOutcome::Success
+                } else {
+                    ProbeOutcome::NoReply
+                },
+                rtt(i),
+            ));
+        }
+        n.pixels.set(Some((9, 20)));
+        let top = crate::ui::network::latency_range(&n).1;
+        assert!(top < 125.5, "robust top {top}");
+        let r = Rect::new(10, 5, 60, 10);
+        let pic = raster(&n, 540, 200, r);
+        let px = pic.buf.as_chunks::<4>().0;
+        assert!(px.iter().any(|p| p[..3] == [255, 189, 114] && p[3] > 0));
+        // No ink between the last reply before the no-reply run (seq 9) and
+        // the first after it (seq 15), beyond the stroke's round ends.
+        let x = |seq: f64| (seq * 59.0 / 60.0 + 0.5) * 9.0;
+        for col in (x(9.0) as usize + 3)..(x(15.0) as usize - 3) {
+            for row in 0..200 {
+                assert_eq!(px[row * 540 + col][3], 0, "ink at {col},{row}");
+            }
+        }
+    }
+
+    #[test]
     fn net_ui_layers_are_silent_scoped_and_idle() {
         let mut n = NetworkView::default();
         n.target("demo.test").unwrap();
@@ -852,7 +870,7 @@ mod tests {
         let mut b = vec![];
         l.send(&n, &mut b).unwrap();
         let full = b.len();
-        assert!(raster(&n, 900, 420)
+        assert!(raster(&n, 900, 420, Rect::new(10, 5, 100, 21))
             .buf
             .as_chunks::<4>()
             .0
@@ -876,6 +894,70 @@ mod tests {
         l.send(&n, &mut b).unwrap();
         assert_eq!(String::from_utf8_lossy(&b).matches("d=I").count(), 2);
         println!("full={full} cursor={cursor} cleanup={}", b.len());
+    }
+
+    /// The image is drawn on the text chart's adaptive range, so
+    /// a reply sits in the pixel band of the text row that labels it, and a
+    /// change of the floor alone sends a new image.
+    #[test]
+    fn kitty_and_text_share_the_rtt_range() {
+        let mut n = NetworkView::default();
+        n.target("192.0.2.10").unwrap();
+        let v = |i: u64| 129.5 + (i % 20) as f64 * 1.2;
+        for i in 0..60u64 {
+            n.ingest(NetworkSample::new(
+                ProbeRunId(7),
+                i as u32,
+                n.key().unwrap().target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                100_000 + 1000 * i,
+                0,
+                ProbeOutcome::Success,
+                Some(v(i)),
+            ));
+        }
+        n.pixels.set(Some((9, 20)));
+        let (floor, top, _) = crate::ui::network::latency_range(&n);
+        assert!(floor > 0.0, "an adaptive floor: {floor}..{top}");
+        let r = Rect::new(10, 5, 60, 10);
+        let pic = raster(&n, 540, 200, r);
+        let px = pic.buf.as_chunks::<4>().0;
+        let (t0, t1) = n.bounds();
+        let spec = crate::ui::plot::Plot {
+            w: 60,
+            h: 10,
+            lo: floor,
+            hi: top,
+            t0,
+            t1,
+            ..Default::default()
+        };
+        // The highest and the lowest ink sit in the text rows of the fastest
+        // and the slowest reply (stroke width aside).
+        let ink: Vec<usize> = (0..200)
+            .filter(|&y| (0..540).any(|x| px[y * 540 + x][3] > 128))
+            .collect();
+        let (hi_row, lo_row) = (spec.row(v(19)), spec.row(v(0)));
+        let (first, last) = (ink[0], ink[ink.len() - 1]);
+        assert!(
+            (hi_row * 20..(hi_row + 1) * 20 + 2).contains(&first),
+            "top ink {first} vs text row {hi_row}"
+        );
+        assert!(
+            (lo_row * 20 - 2..(lo_row + 1) * 20).contains(&last),
+            "bottom ink {last} vs text row {lo_row}"
+        );
+        // The floor is in the cache key: the same top on another floor is
+        // another image.
+        n.plot.set(Some(r));
+        let mut l = Layers::new(false);
+        let mut b = vec![];
+        l.send(&n, &mut b).unwrap();
+        let key = l.base.unwrap().4;
+        assert_eq!(key, (floor.to_bits(), top.to_bits()));
     }
 
     #[test]
