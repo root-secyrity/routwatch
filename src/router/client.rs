@@ -18,8 +18,9 @@ use ureq::{Agent, Error as UreqError};
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
 /// The whole budget Drop may spend closing a session: one connect and one
-/// request. The firmware frees a session by itself after 90 to 150 s idle
-/// (measured 2026-11-22), so a missed logout costs delay, never correctness.
+/// request. The firmware frees a session by itself (H122-373, software
+/// 11.0.2.21, 2026-11-22: 259 s after the last read in one run, 90 to 150 s in
+/// another), so a missed logout costs delay, never correctness.
 const BEST_EFFORT_LOGOUT_MS: u64 = 2_000;
 
 pub struct HuaweiClient {
@@ -460,10 +461,12 @@ impl Drop for HuaweiClient {
     /// Closes the firmware session on the exit paths no caller wrote by hand.
     ///
     /// The firmware keeps one session per login and refuses the next login with
-    /// `108003` while it is open: on H122-373, WEBUI 11.0.2.21, measured
-    /// 2026-11-22, the tenth consecutive `status --json` run was refused. Every
-    /// `?` and every early return used to skip the handwritten `logout()`, so a
-    /// one-shot command leaked a session per run. Drop cannot report, print or
+    /// `108003` once ten are open: on H122-373, software 11.0.2.21, measured
+    /// 2026-11-22, ten consecutive `status --json` runs from an idle start
+    /// answered and the eleventh was refused (with a probe already holding one
+    /// session, the tenth). Every
+    /// `?` and every early return skips a handwritten `logout()`, so without
+    /// this a one-shot command would leak a session per run. Drop cannot report, print or
     /// wait long, so it sends one request with a short deadline and ignores the
     /// answer; docs/limits.md states that a dead network makes it a silent no-op.
     fn drop(&mut self) {

@@ -2377,6 +2377,41 @@ fn a_json_replay_honours_redact() {
     assert!(text.contains(routwatch::scrub::HIDDEN), "{text}");
 }
 
+/// The lists a read could not answer survive `replay --json --redact`: redaction
+/// rebuilds each frame, and a rebuilt frame that lost `unread` would tell a
+/// pasted replay that every list answered. A regression guard on code that
+/// already keeps them.
+#[test]
+fn a_redacted_json_replay_keeps_the_unread_lists() {
+    let home = temp_data_home("replay-unread");
+    let file = home.join("unread.rwr");
+    let mut snap = routwatch::model::Snapshot::default();
+    snap.device.serial = Some("SYNTHSERIAL0002".into());
+    snap.unread = vec!["clients".into(), "sms".into()];
+    let frame = routwatch::record::RecordFrame::new(1, snap);
+    let line = serde_json::to_string(&frame).expect("frame json");
+    assert!(
+        line.contains(r#""unread":["clients","sms"]"#),
+        "the recording itself carries the list: {line}"
+    );
+    std::fs::write(&file, format!("{line}\n")).expect("write recording");
+
+    let path = file.to_str().expect("path");
+    let out = run(
+        &["replay", "--json", "--redact", path],
+        &[("XDG_CONFIG_HOME", NO_CONFIG)],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(!text.contains("SYNTHSERIAL0002"), "still redacted: {text}");
+    let frames: Vec<serde_json::Value> = serde_json::from_str(&text).expect("the frames as JSON");
+    assert_eq!(
+        frames[0]["unread"],
+        serde_json::json!(["clients", "sms"]),
+        "{text}"
+    );
+}
+
 /// A recording a v0.12 build wrote still loads whole: every frame, both serving
 /// bands, and the one network appendix in a format this build cannot read is
 /// dropped while its frame stays. The radio tabs over the same file are held by

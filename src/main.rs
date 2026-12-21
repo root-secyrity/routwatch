@@ -428,10 +428,10 @@ enum Cmd {
     },
     /// Sample the router into a recording file (.rwr, one frame per line)
     Record {
-        /// Destination file (default: $XDG_DATA_HOME/routwatch/recordings/<date>.rwr)
+        /// Destination file (default: $XDG_DATA_HOME/routwatch/recordings/<unix-time>.rwr, the Unix seconds at start)
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
-        /// Drop frames older than this on every write (30d, 12h, 90m, 45s)
+        /// Drop frames older than this once, when a --count run ends (30d, 12h, 90m, 45s); a run stopped with Ctrl-C keeps every frame
         #[arg(long, default_value = "30d")]
         keep: String,
         /// Seconds between samples
@@ -2821,15 +2821,23 @@ impl UiOpts {
         }
         app.report_identity = cfg.app.report_identity;
         app.net.opt_in = cfg.app.kitty_latency;
-        app.net.glyphs = match config::load_network_glyphs(self.config_path.clone())? {
-            routwatch::config::NetworkGlyphs::Portable => routwatch::ui::plot::Glyphs::Portable,
-            routwatch::config::NetworkGlyphs::Enhanced => routwatch::ui::plot::Glyphs::Enhanced,
-        };
+        app.net.glyphs = net_glyphs(self.config_path.clone())?;
         app.bars.opt_in = cfg.app.kitty_bars;
         app.config_path = self.config_path.clone();
         report_graph(&mut app, notice);
         Ok(app)
     }
+}
+
+/// The Network line glyphs `[app] network_glyphs` asks for. Every screen that
+/// builds an `App` (the live TUI, `preview` and `replay`) reads it here, so one
+/// config draws the same lines everywhere and an unknown value is refused by
+/// all of them.
+fn net_glyphs(config_path: Option<PathBuf>) -> Result<routwatch::ui::plot::Glyphs, ApiError> {
+    Ok(match config::load_network_glyphs(config_path)? {
+        routwatch::config::NetworkGlyphs::Portable => routwatch::ui::plot::Glyphs::Portable,
+        routwatch::config::NetworkGlyphs::Enhanced => routwatch::ui::plot::Glyphs::Enhanced,
+    })
 }
 
 /// The one place a `--graph` value and the `graph_style` setting become a
@@ -2912,6 +2920,7 @@ fn build_app(cli: &Cli, cfg: &config::Config) -> Result<App, ApiError> {
     // One clamp, read by both the confirmation modal and the run itself.
     app.set_speed_cfg(cfg.app.speedtest.clone());
     app.net.opt_in = cfg.app.kitty_latency;
+    app.net.glyphs = net_glyphs(cli.config.clone())?;
     app.bars.opt_in = cfg.app.kitty_bars;
     app.config_path = cli.config.clone();
     report_graph(&mut app, notice);
@@ -8177,10 +8186,63 @@ mod cli_tests {
         }
     }
 
+    /// A config path that never exists, so a test that builds an `App` reads
+    /// the defaults and never the config file of the machine running it.
+    const NO_CONFIG: &str = "/nonexistent-routwatch-bin-test/config.toml";
+
+    /// `network_glyphs` reaches the App the live TUI and `preview` draw, as it
+    /// reaches the one `replay` draws: the file's value, `portable` without the
+    /// key, and an error for a value the key does not know.
+    #[test]
+    fn the_live_tui_and_preview_read_network_glyphs() {
+        use routwatch::ui::plot::Glyphs;
+        let dir = std::env::temp_dir().join(format!("rw-bin-glyphs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("config.toml");
+        let cfg = routwatch::config::Config::default();
+        let build = |body: &str| {
+            std::fs::write(&path, body).expect("write config");
+            let cli = Cli::parse_from(["routwatch", "--config", path.to_str().expect("utf-8")]);
+            let live = build_app(&cli, &cfg).map(|app| app.net.glyphs);
+            let replay = super::UiOpts {
+                theme: None,
+                view: None,
+                graph: None,
+                tab: None,
+                config_path: Some(path.clone()),
+            }
+            .build(&cfg)
+            .map(|app| app.net.glyphs);
+            (live, replay)
+        };
+        let (live, replay) = build("[app]\nnetwork_glyphs = \"enhanced\"\n");
+        assert_eq!(
+            live.ok(),
+            Some(Glyphs::Enhanced),
+            "the live TUI and preview"
+        );
+        assert_eq!(replay.ok(), Some(Glyphs::Enhanced), "replay");
+        let (live, replay) = build("[app]\n");
+        assert_eq!(live.ok(), Some(Glyphs::Portable));
+        assert_eq!(replay.ok(), Some(Glyphs::Portable));
+        let (live, replay) = build("[app]\nnetwork_glyphs = \"slanted\"\n");
+        assert!(
+            matches!(live, Err(super::ApiError::Config(_))),
+            "{:?}",
+            live.err()
+        );
+        assert!(
+            matches!(replay, Err(super::ApiError::Config(_))),
+            "{:?}",
+            replay.err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_legacy_cli_value_is_accepted_and_normalised_without_touching_stdout() {
         let cfg = routwatch::config::Config::default();
-        let cli = Cli::parse_from(["routwatch", "--graph", "dots"]);
+        let cli = Cli::parse_from(["routwatch", "--config", NO_CONFIG, "--graph", "dots"]);
         let app = build_app(&cli, &cfg).expect("a retired value is not a usage error");
         assert_eq!(
             app.graph,
@@ -8207,14 +8269,21 @@ mod cli_tests {
     #[test]
     fn the_tui_write_gate_follows_the_flag_and_stays_off_without_it() {
         let cfg = routwatch::config::Config::default();
-        let off = Cli::parse_from(["routwatch", "--tab", "sms"]);
+        let off = Cli::parse_from(["routwatch", "--config", NO_CONFIG, "--tab", "sms"]);
         let app = build_app(&off, &cfg).expect("the default frame builds");
         assert!(
             !app.allow_write,
             "writes must stay off when the flag is absent"
         );
 
-        let on = Cli::parse_from(["routwatch", "--allow-write", "--tab", "sms"]);
+        let on = Cli::parse_from([
+            "routwatch",
+            "--config",
+            NO_CONFIG,
+            "--allow-write",
+            "--tab",
+            "sms",
+        ]);
         let app = build_app(&on, &cfg).expect("the gated frame builds");
         assert!(
             app.allow_write,
@@ -8262,7 +8331,7 @@ mod cli_tests {
         );
 
         let cfg = routwatch::config::Config::default();
-        let cli = Cli::parse_from(["routwatch", "--view", "bogus"]);
+        let cli = Cli::parse_from(["routwatch", "--config", NO_CONFIG, "--view", "bogus"]);
         match build_app(&cli, &cfg) {
             Err(super::ApiError::Usage(msg)) => {
                 for view in View::ALL {

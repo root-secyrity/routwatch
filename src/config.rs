@@ -330,9 +330,10 @@ pub fn load(explicit: Option<PathBuf>) -> Result<Config, ApiError> {
 /// Load the config, or the built-in defaults when the file simply does not
 /// exist.
 ///
-/// Only the commands that never touch the router use this (`preview`,
-/// `replay`): a layout review on a fresh machine - or on a CI runner - must not
-/// require `--generate-config` first. A file that exists but is unreadable,
+/// Only the commands that never log in use this (`preview`, `replay` and the
+/// other offline commands `run` lists): a layout review on a fresh machine - or
+/// on a CI runner - must not require `--generate-config` first. A file that
+/// exists but is unreadable,
 /// world-readable or malformed is still an error, so the 0600 guarantee is not
 /// weakened.
 pub fn load_or_default(explicit: Option<PathBuf>) -> Result<Config, ApiError> {
