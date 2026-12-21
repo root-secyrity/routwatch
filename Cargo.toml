@@ -10,8 +10,29 @@ repository = "https://github.com/root-secyrity/routwatch"
 documentation = "https://github.com/root-secyrity/routwatch/blob/main/docs/README.md"
 keywords = ["huawei", "lte", "5g", "router", "tui"]
 categories = ["command-line-utilities"]
-# These trees serve the GitHub page or local tooling only; crates.io loads the README images from the repository.
-exclude = ["/tests/", "/docs/diagrams/", "/docs/screenshots/", "/.github/", "/.prowl/", "/packaging/", "/scripts/", "/examples/"]
+# The published crate is an allowlist: the source, every file a test reads at
+# compile or run time (src/contracts.rs embeds tests/cli.rs, tests/pty_hangup.rs and
+# docs/contracts.md; the tests read fixtures/ and tests/fixtures/snapshot_fixed.json),
+# and README.md, LICENSE and NOTICE. An include list ships matching files even when
+# they are untracked or gitignored, so tests/ is named file by file: real device
+# captures sit beside the synthetic fixture locally. The rest of docs/ and the
+# project notes stay in the repository (README links resolve there) and out of the
+# size budget the CI step "Crate contents" enforces. tests/live_probe.rs reads DOCK/
+# captures that never ship. CI runs the tests of the unpacked .crate.
+include = [
+    "/src/**",
+    "/tests/*.rs",
+    "!/tests/live_probe.rs",
+    "/tests/common/**",
+    "/tests/fixtures/snapshot_fixed.json",
+    "/fixtures/**",
+    "/docs/contracts.md",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+]
 
 [dependencies]
 ureq = { version = "3.4", default-features = false }

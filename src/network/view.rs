@@ -198,6 +198,10 @@ pub struct NetworkView {
     /// The speed test ended and some paused jobs still wind down.
     resuming: bool,
     phases: Vec<(u64, super::speed::PhaseSpan)>,
+    /// The probe permits this page's runs draw on: the process-wide pool the
+    /// worker's router ping shares in a build, one pool per page under test so
+    /// tests running in parallel never take each other's permits.
+    probes: ProbeSupervisor,
     /// Replayed spans whose anchor sample has not arrived yet: a recorder
     /// writes at most one appendix of samples per frame, so the anchor of a
     /// span can follow it by a frame or more. Bounded by [`PENDING_SPANS`].
@@ -381,6 +385,10 @@ impl Default for NetworkView {
             paused: Vec::new(),
             resuming: false,
             phases: vec![],
+            #[cfg(not(test))]
+            probes: slots(),
+            #[cfg(test)]
+            probes: ProbeSupervisor::new(PROBE_SLOTS),
             pending: vec![],
             marks: Default::default(),
             rates: Default::default(),
@@ -907,7 +915,7 @@ impl NetworkView {
         self.store.latest()
     }
     pub fn used(&self) -> usize {
-        slots().in_use()
+        self.probes.in_use()
     }
     /// Running periodic and continuous jobs.
     pub fn monitoring(&self) -> usize {
@@ -931,7 +939,7 @@ impl NetworkView {
         if self.engine.running(&key).is_some() {
             return;
         }
-        match self.engine.start_mode(key.clone(), &slots(), self.mode) {
+        match self.engine.start_mode(key.clone(), &self.probes, self.mode) {
             Ok(id) => {
                 self.ends.remove(&key);
                 self.note(Some(key), format!("Running #{}", id.0))
@@ -982,7 +990,7 @@ impl NetworkView {
                 );
                 continue;
             }
-            match self.engine.start_budget(k.clone(), &slots(), m, budget) {
+            match self.engine.start_budget(k.clone(), &self.probes, m, budget) {
                 Ok(id) => self.log(
                     self.now(),
                     format!(

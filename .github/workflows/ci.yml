@@ -182,11 +182,12 @@ jobs:
           echo "routwatch release binary: $((size / 1024 / 1024)) MiB"
           test "$size" -lt 10485760  # packaging promise: under 10 MiB
 
-      # crates.io serves exactly what `cargo package` lists, and the exclude
-      # list in Cargo.toml only removes what it names: a new tracked tree ships
-      # unless someone notices. Every path must match this allowlist, and the
-      # .crate stays under 1 MiB. A CI checkout carries no untracked files, so
-      # the run before `cargo publish` on the owner's machine still guards those.
+      # crates.io serves exactly what `cargo package` lists, and the include
+      # list in Cargo.toml only ships what it names. Every path must also match
+      # this allowlist, and the .crate stays under 1 MiB. A CI checkout carries
+      # no untracked files, so the run before `cargo publish` on the owner's
+      # machine still guards those.
+
       - name: Crate contents
         run: |
           set -euo pipefail
@@ -196,7 +197,7 @@ jobs:
           cd "$RUNNER_TEMP/crate"
           list="$RUNNER_TEMP/crate-files.txt"
           cargo package --list --locked > "$list"
-          if grep -vE '^(src/|tests/|fixtures/|docs/[^/]+\.md$|(Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json|\.gitignore|README\.md|CHANGELOG\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|LICENSE|NOTICE|Makefile)$)' "$list"; then
+          if grep -vE '^(src/|tests/|fixtures/|(docs/contracts\.md|Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json|README\.md|LICENSE|NOTICE)$)' "$list"; then
             echo "these paths would ship to crates.io: add them to the allowlist or to exclude in Cargo.toml"
             exit 1
           fi
@@ -204,6 +205,45 @@ jobs:
           size=$(stat -c%s target/package/routwatch-*.crate)
           echo "crate: $(wc -l < "$list") files, $size bytes"
           test "$size" -lt 1048576
+
+      # The .crate must build and pass its own tests with nothing from the
+      # checkout, so a file the include list in Cargo.toml leaves out (see the
+      # comment there) fails here and never only in the repo.
+      # The copy is unpacked outside the workspace so a missing file cannot be
+      # found through a relative path.
+      - name: Packaged crate builds its tests
+        if: steps.changes.outputs.level == 'FULL'
+        run: |
+          set -euo pipefail
+          x="$RUNNER_TEMP/unpacked"
+          mkdir -p "$x"
+          tar -xzf "$RUNNER_TEMP"/crate/target/package/routwatch-*.crate -C "$x"
+          cd "$x"/routwatch-*/
+          CARGO_TARGET_DIR="$RUNNER_TEMP/unpacked-target" cargo test --locked
+
+  # rust-version in Cargo.toml is a promise to packagers: build and test on
+  # exactly that toolchain, read from the manifest so the number lives once.
+  # Not a required check; a red run here blocks a release, not every PR.
+  msrv:
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.level == 'FULL' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain from rust-version
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          test -n "$v"
+          rustup toolchain install "$v" --profile minimal
+          echo "MSRV=$v" >> "$GITHUB_ENV"
+
+      - name: Build and test on the MSRV
+        run: |
+          cargo +"$MSRV" --version
+          cargo +"$MSRV" build --locked --all-targets
+          cargo +"$MSRV" test --locked
 
   # The same source must build on the distributions people actually run, each
   # with its own libc and a rustup toolchain (distro rustc is older than 1.88).

@@ -78,5 +78,5 @@ jobs:
         run: |
           cd dist
           ls -l
-          gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME" 2>/dev/null || true
+          gh release create "$GITHUB_REF_NAME" --generate-notes --title "Routwatch $GITHUB_REF_NAME" 2>/dev/null || true
           gh release upload "$GITHUB_REF_NAME" ./* --clobber
