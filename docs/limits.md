@@ -28,8 +28,9 @@ why each one is stated instead of hidden.
 - **An Arabic client name may reorder inside its column**: cells are laid out in
   logical order and the terminal handles direction, the same limit as the SMS
   list. The Clients tab detail shows the full name.
-- **`s` sorts on the Dashboard**: on every other tab `s` opens the settings
-  panel, and this is the one key that differs by tab by design.
+- **`s` sorts on the Dashboard and on Clients**: on Bands it saves the ticked merge, on
+  every other tab it opens the settings panel, and `,` opens settings everywhere; the
+  key table is [keys.md](keys.md).
 - **SMS**: reading the inbox works on H122-373 when the request carries
   `Ascending` (it did not before). A firmware that still answers `100005` is
   reporting a format error; the tab says the request was rejected, not that SMS
@@ -225,8 +226,9 @@ why each one is stated instead of hidden.
   time axis wherever both are drawn.
 - **Small terminals**: the frame degrades in a fixed order instead of clipping. The
   tab bar disappears entirely below 12 rows (measured: 100x11 has none), and
-  becomes `1/9 Dash · Tab next` below 76 columns; below 60
-  columns the status line keeps one fact plus the keys, below 40 only the keys; the
+  becomes the position and `Tab next` (`1/N Dash · Tab next`, N the number of tabs)
+  below 85 columns; below 60 columns the status line keeps one fact plus the keys,
+  below 34 only the keys; the
   dashboard is one column under 130 columns, two from 130 and three from 200,
   and sheds its optional panels first; below 24x6 the frame names the minimum it
   needs instead of drawing.
@@ -654,10 +656,13 @@ why each one is stated instead of hidden.
   `logout` clears the flag so nothing is sent twice. A `?`, an early return and an
   error path therefore all close the session. Drop is best effort: it sends one
   request with a 2 s deadline and ignores the answer, so on a dead network it is a
-  silent no-op, which is the only failure mode it has. Measured on H122-373, WEBUI
-  11.0.2.21, 2026-11-22: the firmware holds ten sessions at once, from an idle start
-  the eleventh consecutive `status --json` answered `108003`, the sessions freed
-  themselves 259 s after the last read, and twenty consecutive runs after the fix
+  silent no-op, which is the only failure mode it has. Measured on H122-373, software
+  11.0.2.21, 2026-11-22: the firmware holds ten sessions at once and refuses the next
+  login with `108003`. From an idle start the eleventh consecutive `status --json` was
+  refused; in a run where a probe already held one session, the tenth. The release
+  time differed between the two runs: the sessions freed themselves 259 s after the
+  last read in the first, and after 90 to 150 s in the second, so no single idle
+  timeout is claimed. Twenty consecutive runs after the fix
   all succeeded. Drop is skipped by `std::process::exit` and by `panic = "abort"`:
   no exit site sits inside a live client's scope and no profile sets `abort`, and a
   test fails if either changes.
@@ -818,7 +823,7 @@ why each one is stated instead of hidden.
   row. A shorter terminal then drops the
   monitor whole, then the matrix, and a squeezed matrix keeps its class, band and allowed rows.
 
-![routwatch align](screenshots/more/10-align.png)
+![routwatch align](screenshots/standard/10-align.png)
 
 - **The Align tab's arrow moves only past the measured noise**: a rise of more than
   3.6 dB against the previous 15 s window reads `IMPROVING`, a fall of more than 3.6 dB
@@ -996,21 +1001,25 @@ stated edges.
   hostname and ignores the answer; the system resolver call may still finish in the
   background. Only one resolver call runs at a time, and a second one is reported
   as not measured instead of queued.
-- **The recovery phase is not measured**: a speed test samples latency while idle,
-  during download and during upload. The recovery phase is listed with coverage
-  `not measured`, never with a figure.
+- **The recovery phase is a few idle attempts, not a verdict**: after the transfer a
+  speed test sends its own recovery attempts, and their coverage says how many replied;
+  the end of that window is never read as "recovered". A run cancelled during the
+  transfer skips recovery, and the phase is then listed as `not measured`, never with a
+  figure.
 - **An older speed run keeps one loaded mean**: runs saved before the phases
   existed hold a single loaded ping that mixes download and upload. It is shown as
   `Legacy loaded` and never split between the two.
-- **The SPEED card is a record**: the Overview card shows the newest saved run and
-  its age, not live throughput and not a mean over runs. The Speed & Quality page
-  holds the older runs.
+- **Overview names the source of every speed figure**: DOWN and UP say `live` only
+  for the transfer that is running, `run`, `result` or `partial` for the current run,
+  and `saved` for the newest saved test outside a run; the STATE card names the saved
+  test. No figure is a mean over runs. The Speed & Quality page holds the older runs.
 - **`routwatch record` does not capture network samples**: a frame has room for
   them, but the headless recorder writes router snapshots only, so its recordings
   replay the network pages as `Not recorded`. A replay never starts a probe.
-- **Topology is logical, not a traceroute**: the five nodes show what the router
-  reports about each hop, and the host route is read from `/proc/net/route` and
-  marked unverified.
+- **Topology is logical, not a traceroute**: every node and link carries its evidence
+  (this host's tables, the router's API, a probe, or an inference), and hops exist only
+  after an explicit `tracepath` run on PATH; the links between hops are never observed.
+  [network.md](network.md) describes MAP, HOST and PATH.
 - **Correlation is timing, not cause**: lanes and events share one time axis; a
   spike next to a cell change says they were close in time, nothing more.
 - **Kitty RGBA is opt-in and local only**: it needs `kitty_latency = true` and a

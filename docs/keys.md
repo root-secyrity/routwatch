@@ -23,14 +23,14 @@ handler no longer answers to, so a key added without a row here fails nothing.
 | `[` / `]` | everywhere | refresh period ∓0.5 s, applied at once |
 | `p` | everywhere except SMS | ping a host from this machine, not through the router |
 | `P` | everywhere | pause / resume polling (capital P, from any section) |
-| `q` / `Ctrl+C` | everywhere | quit; during a write both are refused with "a write is in progress; wait for it to settle" |
+| `q` / `Ctrl+C` | everywhere | quit; during a write both are refused, and `Ctrl+C` says "a write is in progress; wait for it to settle" |
 
 ## Overlays
 
 | Key | Where | Action |
 |---|---|---|
 | `S` or `,` | everywhere; on Bands only `,` | settings: theme, view, refresh, budget and report identity (the graph style is shown there and set in the config); `w` saves, `Esc` closes |
-| `-` / `+` | settings | traffic budget in 10 GB steps |
+| `-` / `+` | settings | traffic budget in 10 GiB steps |
 | `t` `v` `[` `]` | settings | theme · view · refresh period, the same keys as outside; `Esc` or `S` closes |
 | `i` | settings | report identity: `redacted` (the default) or `full`, what the next `e` report carries |
 | `?` | everywhere | this help, grouped by section; a long description wraps onto the next line, and `j` `k` or `PageUp` / `PageDown` scroll it when the list is taller than the screen |
@@ -39,7 +39,7 @@ handler no longer answers to, so a key added without a row here fails nothing.
 | `Esc` | everywhere | close whatever is open: help, settings, event feed, band confirm, open message |
 
 While the radio details are open they own every key but `q`, so nothing typed there reaches
-the router. While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
+the router (`Tab` and the digits still change section, which closes the overlay). While the event feed is open it owns `j` `k` `space` `Enter` `Esc`, and while the help is
 open it owns `j` `k` `PageUp` `PageDown`, so those keys stop moving the list
 underneath until you close it. `?` opens the help on the keys of the section in view,
 in the same order as the tab bar (Signal adds no section keys: `v`, `d` and `e` in its hint
@@ -109,15 +109,15 @@ write is in [limits.md](limits.md).
 
 ## Network
 
-The Network section (`4`) opens on its sub-pages. What each page shows and how a
-probe runs is in [network.md](network.md).
+The Network section (`4`) opens on its sub-pages, and its keys answer in the full view. What
+each page shows and how a probe runs is in [network.md](network.md).
 
 | Key | Where | Action |
 |---|---|---|
 | `Left` `Right` | Network | previous / next sub-page: Overview, Latency, Speed & Quality, Topology, Correlation, Diagnostics (leaves Classic) |
 | `c` | Network | toggle Classic, the single-page layout |
 | `Enter` | Overview, Latency, Correlation, Diagnostics | start a probe run on the selected target (not during a speed test, not in a replay; a preview says it never measures) |
-| `x` | Network | cancel the running probe runs; with nothing running the page says so |
+| `x` | Network | cancel the running probe runs; with nothing running, Latency and Diagnostics say so |
 | `z` | Network Topology | switch MAP, HOST and PATH |
 | `Up` `Down` / `k` `j` | Network Topology | select a node (MAP) or an interface (HOST) |
 | `<` `>` | Network Topology MAP | select the nearest node in the previous / next layer |
@@ -145,7 +145,6 @@ probe runs is in [network.md](network.md).
 | `<` `>` | Speed & Quality | walk the intervals of the last run; past either end the inspector closes |
 | `Esc` | Speed & Quality | cancel the running speed test |
 | `Up` `Down` / `k` `j` · `End` | Speed & Quality | select an older saved run · back to the newest |
-| `T` | Network | speed test through this host (asks first, as before) |
 
 The Kitty RGBA latency chart is a setting, not a key: `kitty_latency = true` under
 `[app]`. Without it, or outside a local Kitty window, the same chart draws as a

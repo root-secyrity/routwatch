@@ -307,7 +307,7 @@ separate records, and none of them changes the device:
 routwatch capabilities --json            # the matrix, as recorded
 routwatch capabilities --probe           # read it once, on one session
 routwatch config snapshot                # fingerprints, never values
-routwatch config diff                    # two reads, five change classes
+routwatch config diff                    # two reads: added, removed, changed, visibility-changed
 routwatch bands advise --window 86400    # served bands, and what is missing
 routwatch bands advise --scans scan.json # set advice, only from a measured scan
 ```
@@ -330,7 +330,7 @@ routwatch cells changes --json            # logged cell changes, no network
 routwatch compare --around <ID>           # one cell before and after that change
 routwatch antenna worth --json            # from the saved logs, no network
 routwatch history --signal --limit 50     # saved signal rows, no network
-routwatch record --count 30               # 30 frames into recordings/<date>.rwr
+routwatch record --count 30               # 30 frames into recordings/<unix-time>.rwr
                                           # router frames only: no Network samples
 routwatch replay <file.rwr> --speed 8     # keys: docs/keys.md#replay
 routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
