@@ -1,285 +1,354 @@
+<h1 align="center">routwatch</h1>
+
+<p align="center"><strong>A Huawei LTE/5G CPE manager for the terminal.</strong><br>
+Signal, bands, traffic, clients, SMS, DNS and device state from the router's own API,<br>
+plus latency, speed and path measurements taken from the computer you run it on.</p>
+
 <p align="center">
-  <h1 align="center">routwatch</h1>
-  <p align="center"><strong>Huawei LTE/5G CPE manager in the terminal.</strong></p>
-  <p align="center">
-    <a href="https://crates.io/crates/routwatch"><img src="https://img.shields.io/crates/v/routwatch" alt="crates.io"></a>
-    <img src="https://img.shields.io/badge/platform-Linux-blue" alt="Platform">
-    <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
-    <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust">
-  </p>
+  <a href="https://github.com/root-secyrity/routwatch/actions/workflows/ci.yml"><img src="https://github.com/root-secyrity/routwatch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/root-secyrity/routwatch/releases/latest"><img src="https://img.shields.io/github/v/release/root-secyrity/routwatch" alt="Latest release"></a>
+  <a href="https://crates.io/crates/routwatch"><img src="https://img.shields.io/crates/v/routwatch" alt="crates.io"></a>
+  <img src="https://img.shields.io/badge/MSRV-1.88-orange" alt="MSRV 1.88">
+  <img src="https://img.shields.io/badge/platform-Linux-blue" alt="Platform: Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
 </p>
 
-routwatch is the fourth member of the `syswatch` / `netwatch` / `diskwatch`
-family: same config file shape, same themes, same keys. It talks to a Huawei
-CPE (tested on the H122-373, WEBUI 11.0.2.21) over its own HTTP API and gives
-you signal, traffic, clients, bands, DNS and device state in one screen - plus
-a headless mode for Waybar and scripts. Its Network tab measures this host's own
-path (ICMP and TCP latency, speed runs with loaded latency) and lines those
-measurements up against the router's radio readings.
+<p align="center"><strong>English</strong> · <a href="README.ar.md">العربية</a></p>
 
-![routwatch dashboard](docs/screenshots/01-dashboard.png)
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="routwatch: dashboard, Network latency, topology, correlation, a live speed test with separate download and upload charts, then Signal, Align and Bands" width="100%">
+</p>
 
-Every screenshot is synthetic and taken in a real Kitty window: the radio tabs
-replay the synthetic recording `fixtures/legacy-recording-v0.12.jsonl`, the other
-tabs show the frame `routwatch preview --ansi` renders from
-`fixtures/sample-snapshot*.json`, and the Network frames come from a synthetic
-recording, so device names, MACs, WAN address, targets and identifiers are
-placeholders. The frames are indexed in
+<details>
+<summary><strong>Contents</strong></summary>
+
+- [Why routwatch](#why-routwatch)
+- [The ten tabs](#the-ten-tabs)
+- [Screenshots](#screenshots)
+- [Network Evolution](#network-evolution)
+- [Radio Intelligence](#radio-intelligence)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Without the TUI](#without-the-tui)
+- [Keys](#keys)
+- [Rendering: Unicode, Kitty and ASCII](#rendering-unicode-kitty-and-ascii)
+- [Privacy and write safety](#privacy-and-write-safety)
+- [Compatibility and known limits](#compatibility-and-known-limits)
+- [Architecture maps](#architecture-maps)
+- [Documentation](#documentation)
+- [Roadmap](#roadmap)
+- [Contributing, credits and license](#contributing-credits-and-license)
+
+</details>
+
+## Why routwatch
+
+- **One screen for the whole CPE.** Radio, carrier and band, throughput, clients, SMS,
+  DNS and device health, read from the router's HTTP API and refreshed by tier.
+- **Measurements from your side of the link.** ICMP and TCP latency, speed runs with
+  latency per phase, host routes and a logical path, all taken from this computer and
+  lined up in time with the router's radio readings.
+- **Honest numbers.** A value the router did not send, a timeout or an unrecorded
+  sample stays missing and is drawn as a gap or named in words, never as zero.
+- **Guarded writes.** Reads are free. Every write (bands, DNS, Wi-Fi, SMS, restart)
+  needs `--allow-write`, asks for confirmation and is verified by reading the router back.
+- **Small and portable.** One static binary, no daemon, no account and no telemetry.
+  Unicode by default, Kitty graphics when you ask for them, an ASCII graph style when you
+  need it.
+
+It belongs to the `syswatch` / `netwatch` / `diskwatch` family: the same config shape,
+the same themes and the same keys.
+
+## The ten tabs
+
+| Key | Tab | What it shows |
+|---|---|---|
+| `1` | Dashboard | the head line, metric rows with min, p50, p95 and max over their sample count, devices, events, counters, throughput and the signal map with its history |
+| `2` | Bands | the serving carrier, the band matrix, the observed band history, the current and proposed configuration and the write safety |
+| `3` | Traffic | router month, router total, session and local ledger as named figures, the budget and its source, daily usage, gaps and the cycle's coverage |
+| `4` | Network | six pages measured from this host: Overview, Latency, Speed & Quality, Topology, Correlation, Diagnostics |
+| `5` | Clients | Wi-Fi and cable devices in one list with an inspector, search, filters, presence per read and the known hosts that are not connected |
+| `6` | SMS | the inbox, senders, storage and a reader that grows with the window |
+| `7` | Device | identity, connectivity, the capability of every endpoint, the freshness of each read and the read times of this session |
+| `8` | DNS | the servers the router advertises, presets and the guarded write row |
+| `9` | Signal | four reading cards over one synchronized history, RF context, data integrity and radio events |
+| `0` | Align | an antenna alignment verdict beside its evidence, the SINR history, stability, the serving cell and the cells seen |
+
+Panels lay themselves out from what they hold and the size of the terminal: a larger
+window shows more rows and a longer history instead of wider empty boxes.
+
+## Screenshots
+
+Every frame below is the real application drawn by Kitty at 160 columns by 45 rows,
+running against a synthetic router in an isolated network lab. No real router, device
+or address appears in any of them. How they were made:
 [`docs/screenshots/README.md`](docs/screenshots/README.md).
+
+| Dashboard | Network: Latency |
+|---|---|
+| ![Dashboard: metric rows, devices, counters, throughput and the signal map](docs/screenshots/standard/01-dashboard.png) | ![Network Latency: one target on its own scale, other targets as strips, the inspector and the reply distribution](docs/screenshots/standard/04-network-latency.png) |
+| **Network: Speed & Quality** | **Network: Topology MAP** |
+| ![Speed & Quality: separate download and upload charts, latency per phase and the saved tests](docs/screenshots/standard/04-network-speed-quality.png) | ![Topology MAP: host, interfaces, gateways, router, access and operator with an evidence tag on every link](docs/screenshots/standard/04-network-topology-map.png) |
+| **Network: Correlation** | **Signal** |
+| ![Correlation: a cell change selected, with RTT, SINR, jitter and RSRP lanes over the 60 s around it on one cursor](docs/screenshots/standard/04-network-correlation.png) | ![Signal: four reading cards over one synchronized history](docs/screenshots/standard/09-signal.png) |
+| **Align** | **Traffic** |
+| ![Align: the verdict and its evidence, the SINR history and the cells seen](docs/screenshots/standard/10-align.png) | ![Traffic: router month, ledger, budget and daily usage](docs/screenshots/standard/03-traffic.png) |
+
+<details>
+<summary><strong>More screenshots</strong>: every tab and Network page, the 200x55 layout, Kitty and ASCII renderers, overlays and a small terminal</summary>
+
+| Bands | Clients |
+|---|---|
+| ![Bands](docs/screenshots/standard/02-bands.png) | ![Clients](docs/screenshots/standard/05-clients.png) |
+| **SMS** | **Device** |
+| ![SMS with a message open](docs/screenshots/standard/06-sms.png) | ![Device](docs/screenshots/standard/07-device.png) |
+| **DNS** | **Network: Overview** |
+| ![DNS](docs/screenshots/standard/08-dns.png) | ![Network Overview](docs/screenshots/standard/04-network-overview.png) |
+| **Network: Latency, pinned sample** | **Network: Diagnostics** |
+| ![Latency with the cursor pinned on one sample](docs/screenshots/standard/04-network-latency-pinned.png) | ![Diagnostics](docs/screenshots/standard/04-network-diagnostics.png) |
+| **Network: Topology HOST** | **Network: Topology PATH** |
+| ![Topology HOST](docs/screenshots/standard/04-network-topology-host.png) | ![Topology PATH](docs/screenshots/standard/04-network-topology-path.png) |
+| **Kitty RGBA latency** (`kitty_latency = true`) | **ASCII graph style** (`--graph ascii`) |
+| ![Latency drawn as a Kitty RGBA image](docs/screenshots/renderers/kitty-latency.png) | ![Latency in the ASCII graph style](docs/screenshots/renderers/ascii-latency.png) |
+| **Detailed layout, 200x55** | **Compact terminal, 100x30** |
+| ![Dashboard at 200x55](docs/screenshots/detailed/01-dashboard.png) | ![Dashboard at 100x30](docs/screenshots/compact/dashboard.png) |
+| **Help overlay** (`?`) | **Write review, writes off** |
+| ![Help overlay](docs/screenshots/states/help.png) | ![Bands write review without --allow-write](docs/screenshots/states/bands-write-review.png) |
+
+The full index, with every file and the size it was captured at, is in
+[`docs/screenshots/README.md`](docs/screenshots/README.md).
+
+</details>
+
+## Network Evolution
+
+The Network tab measures **this host's own path through the CPE**. Probes run in their
+own engine, apart from the router poll: they open no router session, start only when you
+press `Enter`, and `x` cancels them.
+
+| Page | What it answers |
+|---|---|
+| Overview | RTT, jitter, loss and the newest download and upload with their source, fifteen-minute trends, the radio and router state, the latest events |
+| Latency | each target on its own scale over one time window, missed replies as marks under the line, statistics (P50, P95, P99, jitter, loss), a pinned-sample inspector and the reply distribution |
+| Speed & Quality | a live speed test as separate **download** and **upload** charts, each on its own scale, latency per phase (idle, download, upload, recovery) and the saved tests |
+| Topology | **MAP**: host, interfaces, gateways, router, access and operator with evidence tags; **HOST**: interfaces, routes, neighbours and rates from `/proc` and `/sys`; **PATH**: the logical path to the target and an optional `tracepath` |
+| Correlation | events first, then RTT, SINR, throughput, jitter, RSRP and RSRQ around the selected event on one cursor, with the 60 s before and after |
+| Diagnostics | targets, probe slots, interfaces and router API state, attempts by outcome, percentiles and the activity log |
+
+- **Modes**: manual (60 attempts), periodic (one attempt every 300 s) or continuous (one a
+  second until `x`); monitoring pauses for a speed test and never counts the pause as loss.
+- **Evidence, not guesses**: every topology link says whether it was observed, reported by
+  the router, measured, inferred or unverified, and Correlation shows what happened at the
+  same time, never what caused it.
+- **Recording**: `*` records the Network tab to a redacted `.rwr` file that `routwatch
+  replay` plays back without probing.
+
+Details: [`docs/network.md`](docs/network.md) · keys: [`docs/keys.md`](docs/keys.md#network).
 
 ## Radio Intelligence
 
-Align, Signal and Bands read one radio history and one cell identity, so the three
-tabs agree on what the router reported and when.
+Bands, Signal and Align read **one radio history and one cell identity**, so the three tabs
+agree on what the router reported and when.
 
-| Align | Signal |
-|---|---|
-| ![Align tab: the verdict beside its evidence, the SINR history and the cells seen](docs/screenshots/more/10-align.png) | ![Signal tab: four reading cards over one synchronized five-minute history](docs/screenshots/more/09-signal.png) |
-| **Bands** | |
-| ![Bands tab: serving carrier, band matrix, configuration and write safety](docs/screenshots/02-bands.png) | |
+- A cell is keyed by carrier and PCI everywhere, and each read carries its own frame time.
+- Statistics per window (30 s up to one hour, once the history covers it): current,
+  minimum, maximum, P10, median and P90, with the reads counted against the reads the
+  refresh promises.
+- One event list records each cell, carrier or band change, missed-read gap, out-of-range
+  read and confirmed Align direction, once.
+- Align says `NOT COMPARABLE YET` until each window holds enough evidence; `d` opens a
+  read-only radio details overlay.
 
-- **One radio engine.** A cell is keyed by carrier and PCI everywhere (the band
-  stands in for a missing carrier), and each read carries its frame time.
-- **Statistics with their evidence.** Per figure and per window (30 s up to one hour,
-  once the history covers it): current, minimum, maximum, P10, median and P90, with the
-  reads counted against the reads the refresh promises. They are computed once per
-  read, never per frame.
-- **Radio events.** One list records each cell, carrier or band change, missed-read gap,
-  out-of-range read and confirmed Align direction, once.
-- **A verdict that waits.** Align reads `NOT COMPARABLE YET` until each 15 s window holds
-  two finite reads at least 1 s apart; a gap longer than 5 s breaks the hold time.
-- **Replay.** A recording plays through all three tabs, counts its reads against the
-  pace it was taken at, and lists the cells it played without touching the live cell
-  catalog.
-- **Write safety.** Every TUI write needs `--allow-write`, `u` on Bands reviews before it
-  writes back, and `d` opens a read-only details overlay that owns every key but `q`.
-
-Missing data stays missing: a value no UE can report enters no computation, and a
-silence is drawn as a gap of its own length. Limits are in [`docs/limits.md`](docs/limits.md).
-
-## Network workspace
-
-The Network tab opens a workspace of six pages, moved with `Left` and `Right`.
-`c` returns to the Classic Network view at any time.
-
-| Page | What it shows |
-|---|---|
-| Overview | the CELL and LINK panels, the last recorded speed test, host connectivity and the radio age |
-| Latency | one target's ICMP or TCP samples as a time series, with min, max, mean, P50, P95, P99, jitter and loss |
-| Speed & Quality | the saved speed runs, their throughput, and idle, download and upload latency per phase |
-| Topology | a five-node logical path (LAN, CPE, cell, operator, WAN) beside this host's own route |
-| Correlation | RTT stacked over RSRP, SINR, RSRQ, RSSI, jitter or no-reply, on one time axis with one cursor |
-| Diagnostics | the probes in flight, a multi-target run, cancellation and a local-time event log |
-
-| Latency, Kitty RGBA | Latency, pinned sample |
-|---|---|
-| ![Network Latency page drawn as a Kitty RGBA line chart](docs/screenshots/more/04-network-latency.png) | ![Network Latency page with the cursor pinned on one sample](docs/screenshots/more/04-network-latency-pinned.png) |
-| **Correlation** | **Speed & Quality** |
-| ![Network Correlation page with synchronised RTT and radio lanes](docs/screenshots/more/04-network-correlation.png) | ![Network Speed & Quality page with phase latency](docs/screenshots/more/04-network-speed-quality.png) |
-
-- **Measured from this host.** Probes run in their own engine, apart from the router
-  poll: they open no router session, start only when you press `Enter`, and `x`
-  cancels them. Each run has an id, a deadline and a bounded slot, so a late reply
-  is dropped instead of drawn.
-- **Missing stays missing.** A timeout, a refused port or an unrecorded value is
-  drawn as a gap or named in words, never as zero, and a chart never bridges a gap.
-- **Rendering.** Every page draws with ratatui text cells, and the charts use a
-  thin Unicode line that keeps the terminal's own background
-  (`app.network_glyphs = "enhanced"` adds slanted corners for fonts that have them).
-  In Kitty, the Latency chart can be drawn as an anti-aliased RGBA line by setting
-  `app.kitty_latency = true`, and `app.kitty_bars = true` draws transparent gaps
-  between chart columns; both are off by default and nothing else needs them.
-- **No new dependencies.** The workspace is built on the crates routwatch already
-  used.
-
-How each page is measured, what the engine bounds and what a recording keeps:
-[`docs/network.md`](docs/network.md). The keys: [`docs/keys.md`](docs/keys.md#network).
-
-## Operations tabs
-
-Dashboard, Traffic, Clients, SMS and Device lay their panels out from what they
-hold and the size of the terminal, so a larger window shows more rows and longer
-history instead of wider empty boxes.
-
-| Tab | What it shows |
-|---|---|
-| Dashboard | one head line, metric rows with min, p50, p95, max and their sample count over the measured time of the reads, devices, events, counters, throughput and the signal map with its history |
-| Traffic | the router month, router total, session and local ledger as four named figures, the budget with its source, daily usage, gaps and the cycle's coverage |
-| Clients | Wi-Fi and cable devices in one list with an inspector, `/` search, an `f` filter, presence per client read and the router's known, not connected hosts |
-| SMS | the inbox list, senders, storage and a reader that grows with the window |
-| Device | identity, connectivity, capabilities, freshness of each read and the read times of this session |
-
-- **The budget names its source.** When the router month counter exists it is the
-  figure compared with `budget_gb`, past a baseline taken mid-cycle too; the
-  percentage is printed uncapped and the amount over the limit is printed with it.
-- **Binary units.** Byte figures in the TUI and the `routwatch budget` text read
-  `KiB`, `MiB`, `GiB` and `TiB` (powers of 1024); the `status` text, the JSON keys
-  and the Waybar module keep their text.
-- **Nothing invented.** No CPU, memory or temperature figure, no per-client traffic,
-  and a value a recording does not keep reads `not recorded` in a replay.
-
-Where each figure comes from and the layout trades: [`docs/limits.md`](docs/limits.md).
-The keys: [`docs/keys.md`](docs/keys.md).
+Details: [`docs/radio.md`](docs/radio.md) · [`docs/bands.md`](docs/bands.md).
 
 ## Install
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.13.0/routwatch-0.13.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.13.0-1-x86_64.pkg.tar.zst` |
-| Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.14.0/routwatch-0.14.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.14.0-1-x86_64.pkg.tar.zst` |
+| Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl): links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
 | Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
 | Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
-| Any distro, from crates.io | `cargo install routwatch --locked` - builds into `~/.cargo/bin`, needs Rust 1.88+ |
+| Any distro, from crates.io | `cargo install routwatch --locked` (needs Rust 1.88+) |
 | Any distro, from source | `git clone https://github.com/root-secyrity/routwatch.git && cd routwatch && sudo make install` |
-| Windows 10/11, via WSL2 | no separate build: install the static binary inside WSL ([details](docs/platforms.md#windows)) |
+| Windows 10/11, via WSL2 | install the static binary inside WSL ([details](docs/platforms.md#windows)) |
 
-The Arch package is unsigned, so download the file before handing it to `pacman`
-(passing a URL makes it look for a `.sig` that does not exist).
-[`docs/install.md`](docs/install.md) has the rest: the musl build script, the
-completions, the MSRV 1.88 floor and the glibc notes.
+The Arch package is unsigned, so download the file before handing it to `pacman`.
+Attestations, checksums, completions and the build notes: [`docs/install.md`](docs/install.md).
 
-## Run it
+## Quick start
 
 ```sh
-routwatch --generate-config    # ~/.config/routwatch/config.toml at 0600
+routwatch --generate-config            # writes ~/.config/routwatch/config.toml at mode 0600
 $EDITOR ~/.config/routwatch/config.toml
-routwatch
+routwatch                              # read-only TUI
+routwatch --allow-write                # the same TUI with the write keys enabled
 ```
 
-Then `?` for the keys and `,` for the settings overlay. Reads are free; writes
-need `a` then `y` (see [Safety](#safety)).
-
-It polls the router, because this firmware has no push channel, so the screen
-can never be fresher than one read. How the reads are grouped, what is written
-to the event log, how a key is drawn, how a session is closed and what each
-measured tail was are all stated with their numbers in
-[`docs/limits.md`](docs/limits.md).
-
-## Does it work with my router?
-
-| Router | WebUI / firmware | What was verified |
-|---|---|---|
-| Huawei H122-373 | 11.0.2.21 | every section, the bands and DNS write path with its read-back, the headless commands, the report export |
-| any other Huawei CPE | - | **untested** |
-
-An untested model is not a refusal: the read path probes every endpoint and names
-the ones the firmware refuses, so a panel says what is missing instead of
-guessing, and the write path prints both sides before it sends anything. If you run
-it on another model, open a
-[model report](https://github.com/root-secyrity/routwatch/issues/new?template=model_report.yml)
-with `routwatch doctor --json`; it becomes a mock profile and a test, so your
-router ends up covered by CI. Distributions and optional helpers are listed in
-[`docs/platforms.md`](docs/platforms.md).
-
-## Visual maps
-
-Two maps of the codebase, in English and Arabic: one for the architecture, one
-for a fetch cycle and the two verified writes it can carry (a band mask, an SMS
-delete). Both are generated with Archify from the source at
-commit `f237e380fbfee04e3c99b0118bd1f43a193c8a72`, and every claim drawn inside the HTML carries the source line it
-came from. They predate the shared radio module of 0.13.0, so the radio history,
-statistics and events are not drawn in them.
-
-| Arabic | English |
-|---|---|
-| [![routwatch architecture map](docs/diagrams/routwatch-architecture.png)](docs/diagrams/routwatch-architecture.html) | [![routwatch architecture map](docs/diagrams/routwatch-architecture.en.png)](docs/diagrams/routwatch-architecture.en.html) |
-| [![routwatch sequence map](docs/diagrams/routwatch-sequence.png)](docs/diagrams/routwatch-sequence.html) | [![routwatch sequence map](docs/diagrams/routwatch-sequence.en.png)](docs/diagrams/routwatch-sequence.en.html) |
-
-The HTML files are interactive and open locally: download the file and open it in
-a browser, with no server, no install and no account. [`docs/diagrams/`](docs/diagrams)
-lists all eight files.
-
-## Documentation
-
-Everything longer than this page lives in [`docs/`](docs/README.md), one file per
-question.
-
-| If you want to | Read |
-|---|---|
-| install it, and write the config file | [`docs/install.md`](docs/install.md) |
-| know whether your router or distribution is covered | [`docs/platforms.md`](docs/platforms.md) |
-| look up a key while the TUI is open | [`docs/keys.md`](docs/keys.md) |
-| measure latency from this host, or read the Network pages | [`docs/network.md`](docs/network.md) |
-| change bands, or save a band combination | [`docs/bands.md`](docs/bands.md) |
-| put it in Waybar, or script against `--json` | [`docs/headless.md`](docs/headless.md) |
-| change the colours | [`docs/themes.md`](docs/themes.md) |
-| know what does not work, and why | [`docs/limits.md`](docs/limits.md) |
-| audit what the router exposes, and catch a change | [`docs/privacy.md`](docs/privacy.md) |
-| know who wrote what | [`docs/credits.md`](docs/credits.md) · [`NOTICE`](NOTICE) |
-| contribute, or read the promises a change must keep | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`docs/contracts.md`](docs/contracts.md) |
-
-## Safety
-
-- Reads are free; **writes are confirmed** and verified by reading the router back
-  (`mask verified`), so a silent revert is visible.
-- Band/DNS/Wi-Fi/restart changes need the in-TUI `y` confirmation, or
-  `--allow-write` on the CLI. `--dry-run` prints the exact payload and sends nothing.
-- Pressing `d` (or `m`) opens a confirmation panel that lists the indexes it will
-  touch and warns that a deleted message cannot be recovered; `y` sends, `n` or
-  `Esc` cancels without a POST.
-- The TUI itself starts read-only: `routwatch --allow-write` is what opens the write
-  keys (Bands `a` and `u`, DNS apply and reset, Device `b`, `W renew` and `f`/`F` Wi-Fi, SMS `d`
-  and `m`). Without it those keys answer `writes are off: start with --allow-write` and send
-  nothing, and the router thread refuses any write command on its own as well.
-
-What a write costs on the link, and what was measured on a real device, are in
-[`docs/bands.md`](docs/bands.md) and [`docs/limits.md`](docs/limits.md).
+Press `?` for the keys of the tab you are on and `,` for the settings overlay. The
+password can come from `--password-stdin`, `ROUTWATCH_PASSWORD`, `secret-tool` or the
+config file. Every key of the config file: [`docs/configuration.md`](docs/configuration.md).
 
 ## Without the TUI
 
-`routwatch status --waybar` feeds a status bar, and `snapshot`, `cells`,
-`incidents`, `report`, `capabilities`, `config`, `bands advise`, `sms`,
-`speedtest`, `budget`, `history` and `wifi` answer on stdout, most without a router
-session. Every command with an example, and every flag, exit code and `--redact`
-rule: [`docs/headless.md`](docs/headless.md).
+```sh
+routwatch status --waybar              # a Waybar custom-module payload
+routwatch snapshot --json --redact     # one sample as JSON, identities hidden
+routwatch doctor --live --json         # reachability, login and endpoint capabilities
+routwatch speedtest --allow-data       # a download and upload test from this host
+routwatch record --interval 2          # sample the router into a .rwr recording
+routwatch replay session.rwr           # play a recording in the TUI, no router needed
+routwatch share --redact               # one document for a "support my model" issue
+```
 
-## What it does not do
+`bands`, `dns`, `sms`, `device`, `wifi`, `budget`, `history`, `cells`, `incidents`,
+`report`, `capabilities`, `config` and `privacy` answer on stdout too, most of them
+without a router session. Every command, flag, exit code and `--redact` rule:
+[`docs/headless.md`](docs/headless.md). Recording and replay:
+[`docs/recording.md`](docs/recording.md).
 
-Each line is something a firmware or a terminal actually did, not a wish list.
+## Keys
 
-- 5G per-field metrics can be empty on some firmware: the panel shows the bars
-  and names the fields that arrived rather than inventing dBm.
-  [`docs/limits.md`](docs/limits.md)
-- No incident names a cause, and confidence is a count of agreeing rows, never a
-  probability. [`docs/limits.md`](docs/limits.md)
-- The cells catalog is a store: it never ranks cells and never compares
-  throughput across them. [`docs/limits.md`](docs/limits.md)
-- The speed test measures this host's path through the CPE, not the router's WAN
-  link, and it spends data. [`docs/limits.md`](docs/limits.md)
-- The Align tab is a reading, not a sweep: what a rotating antenna does to the
-  average is unmeasured. [`docs/limits.md`](docs/limits.md)
-- A killed process cannot close its router session, and this firmware holds ten
-  at once. [`docs/limits.md`](docs/limits.md)
-- ENDC on means the router reports EN-DC, not that an NR leg is up: with the `nr`
-  fields empty the Network pages say `NR connection unknown`.
-  [`docs/limits.md`](docs/limits.md#network-measurements)
-- The Topology page is a logical drawing, not a traceroute, and the Correlation
-  page shows what happened at the same time, never what caused it.
-  [`docs/network.md`](docs/network.md)
-- `routwatch record` keeps the router frames only, so its recordings replay the
-  Network measurements as `Not recorded`; DNS cancellation stops the wait, not the
-  system resolver. [`docs/limits.md`](docs/limits.md#network-measurements)
+| Key | Action |
+|---|---|
+| `1`-`9`, `0`, `Tab`, `Shift+Tab` | switch tab |
+| `?` | help for the tab in view |
+| `,` or `S` | settings: theme, view, refresh, budget, report identity |
+| `i` | event feed |
+| `v` / `t` | cycle the view (full, gauges, lite, dense) / the colour theme |
+| `r`, `[` / `]`, `P` | refresh now, refresh period, pause polling |
+| `Left` `Right` | Network pages |
+| `Enter`, `x`, `u`, `o`, `m`, `w` | Network: start a probe, cancel, add a host, ICMP or TCP, mode, time window |
+| `T` | speed test (asks first) |
+| `z` | Topology: MAP, HOST, PATH |
+| `d` | radio details on Bands, Signal and Align |
+| `q` | quit |
 
-## Development
+The complete list for every tab: [`docs/keys.md`](docs/keys.md).
 
-Run `python3 scripts/check-changes.py` from the repository root for checks selected
-from your diff. The levels, test count and CI matrix are in
-[`CONTRIBUTING.md`](CONTRIBUTING.md). `docs/contracts.md` lists the promises a
-future change could quietly break, each with the test that fails when it is
-broken; the table is machine-checked by `src/contracts.rs`.
+## Rendering: Unicode, Kitty and ASCII
 
-## Credits and prior art
+| Renderer | How to get it | Where it applies |
+|---|---|---|
+| Unicode (default) | nothing to set | every terminal with a Unicode font: thin box-drawing lines, braille and block charts |
+| Kitty RGBA | `kitty_latency = true` and `kitty_bars = true` under `[app]` | a local Kitty window only (no SSH, tmux or screen); anything else falls back to Unicode |
+| ASCII graph style | `--graph ascii` or `graph_style = "ascii"` | the plotted data uses ASCII characters; borders stay Unicode |
+
+The theme never paints a background, so a transparent terminal stays transparent. Nine
+themes ship (`t` cycles them); [`docs/themes.md`](docs/themes.md) and
+[`docs/charts.md`](docs/charts.md) have the details.
+
+## Privacy and write safety
+
+- **Read-only by default.** The TUI starts with every write key off; `--allow-write`
+  enables them, and the router thread refuses a write on its own without it.
+- **Confirm, then verify.** A write shows what it will send, waits for `y`, sends it, then
+  reads the router back field by field, so a silent revert is visible. `--dry-run`
+  prints the exact payload and sends nothing.
+- **Redaction.** `--redact` hides the serial, IMEI, MACs, WAN address and client names in
+  every command that prints router data. Interactive recordings are always redacted, and
+  `e` reports are redacted unless you choose `full` in the settings.
+- **Private files.** The config file must be mode 0600 before a router command runs;
+  recordings, shares and reports are written 0600.
+- **Nothing leaves the machine** except the requests to your own router and the probes
+  and speed tests you start.
+
+[`docs/privacy.md`](docs/privacy.md) covers the privacy audit, and
+[`docs/contracts.md`](docs/contracts.md) lists every promise with the test that holds it.
+
+## Compatibility and known limits
+
+| Router | Firmware | What was verified |
+|---|---|---|
+| Huawei H122-373 | software 11.0.2.21 (WebUI 11.0.2.1) | every tab, the bands and DNS write path with its read-back, the headless commands, the report export |
+| any other Huawei CPE | - | **untested**: the read path probes every endpoint and names the ones a firmware refuses |
+
+Runs on Linux (x86_64 and aarch64; static musl, `.deb`, `.rpm`, Arch) and inside WSL2.
+If you run it on another model, a
+[model report](https://github.com/root-secyrity/routwatch/issues/new?template=model_report.yml)
+with `routwatch share --redact` turns your router into a mock profile and a test.
+
+<details>
+<summary><strong>Known limits</strong></summary>
+
+- Some firmware sends empty 5G fields: the panel names what arrived instead of inventing
+  dBm, and `ENDC on` means the router reports EN-DC, not that an NR leg is proven up.
+- The router is polled; nothing can be fresher than one read, and a killed process cannot
+  close its router session.
+- The speed test measures this host's path through the CPE, not the router's WAN link,
+  and it spends data.
+- Topology is a logical drawing, not a traceroute; Correlation is timing, never cause.
+- `routwatch record` keeps router frames only, so its recordings replay the Network pages
+  as not recorded; the interactive `*` recording keeps them.
+- Incidents never name a cause, and the cells catalog never ranks cells.
+
+Each line, with what was measured and on which firmware:
+[`docs/limits.md`](docs/limits.md). Fixes for common problems:
+[`docs/troubleshooting.md`](docs/troubleshooting.md).
+
+</details>
+
+## Architecture maps
+
+Five maps generated with Archify from the source, in English and Arabic. Each is an
+interactive HTML file that opens offline, with a PNG preview.
+
+| Map | English | Arabic |
+|---|---|---|
+| System architecture | [![System architecture](docs/diagrams/routwatch-system.en.png)](docs/diagrams/routwatch-system.en.html) | [![البنية العامة](docs/diagrams/routwatch-system.png)](docs/diagrams/routwatch-system.html) |
+| Router communication | [![Router communication](docs/diagrams/routwatch-router-communication.en.png)](docs/diagrams/routwatch-router-communication.en.html) | [![الاتصال بالراوتر](docs/diagrams/routwatch-router-communication.png)](docs/diagrams/routwatch-router-communication.html) |
+| Network measurement engine | [![Network measurement engine](docs/diagrams/routwatch-network-engine.en.png)](docs/diagrams/routwatch-network-engine.en.html) | [![محرك القياس](docs/diagrams/routwatch-network-engine.png)](docs/diagrams/routwatch-network-engine.html) |
+| Rendering architecture | [![Rendering architecture](docs/diagrams/routwatch-rendering.en.png)](docs/diagrams/routwatch-rendering.en.html) | [![بنية الرسم](docs/diagrams/routwatch-rendering.png)](docs/diagrams/routwatch-rendering.html) |
+| Recording and replay | [![Recording and replay](docs/diagrams/routwatch-recording-replay.en.png)](docs/diagrams/routwatch-recording-replay.en.html) | [![التسجيل والإعادة](docs/diagrams/routwatch-recording-replay.png)](docs/diagrams/routwatch-recording-replay.html) |
+
+Which commit the maps describe: [`docs/diagrams/README.md`](docs/diagrams/README.md).
+A written tour of the modules: [`docs/architecture.md`](docs/architecture.md).
+
+## Documentation
+
+| If you want to | Read |
+|---|---|
+| install it | [`docs/install.md`](docs/install.md) · [`docs/platforms.md`](docs/platforms.md) |
+| configure it | [`docs/configuration.md`](docs/configuration.md) · [`docs/themes.md`](docs/themes.md) |
+| look up a key | [`docs/keys.md`](docs/keys.md) |
+| read the Network pages | [`docs/network.md`](docs/network.md) |
+| understand the radio tabs, or change bands | [`docs/radio.md`](docs/radio.md) · [`docs/bands.md`](docs/bands.md) |
+| record a session and replay it | [`docs/recording.md`](docs/recording.md) |
+| know how charts and renderers work | [`docs/charts.md`](docs/charts.md) |
+| script it, or put it in Waybar | [`docs/headless.md`](docs/headless.md) |
+| audit what the router exposes | [`docs/privacy.md`](docs/privacy.md) |
+| fix a problem | [`docs/troubleshooting.md`](docs/troubleshooting.md) · [`docs/limits.md`](docs/limits.md) |
+| read the code | [`docs/architecture.md`](docs/architecture.md) · [`docs/contracts.md`](docs/contracts.md) |
+
+The index of every document: [`docs/README.md`](docs/README.md).
+
+## Roadmap
+
+Planned directions, with no date or version number promised:
+
+- **Phase V: DNS Intelligence**: measuring resolvers from this host, and checking the
+  advertised and link servers against each other.
+- **Phase VI: Contextual Help & Interactive Reference**: help for each tab and Network
+  page, searchable, with metric explanations and examples, offline in the terminal.
+- **Phase VII: Mouse Interaction & Interactive Charts**: optional mouse support for tabs,
+  rows, chart samples and topology nodes, with every action kept on the keyboard.
+
+The full roadmap: [`ROADMAP.md`](ROADMAP.md). Every release: [`CHANGELOG.md`](CHANGELOG.md).
+
+## Contributing, credits and license
+
+Run `python3 scripts/check-changes.py` from the repository root for the checks your diff
+needs; the levels, the test counts and the CI matrix are in
+[`CONTRIBUTING.md`](CONTRIBUTING.md), and [`docs/contracts.md`](docs/contracts.md) lists
+the promises a change must keep, machine-checked by `src/contracts.rs`.
 
 routwatch follows three MIT tools by
-[Matt Hartley (matthart1983)](https://github.com/matthart1983) -
+[Matt Hartley (matthart1983)](https://github.com/matthart1983):
 [netwatch](https://github.com/matthart1983/netwatch),
 [syswatch](https://github.com/matthart1983/syswatch) and
-[diskwatch](https://github.com/matthart1983/diskwatch) - for the config shape,
-the theme palettes and the `doctor --json` schema. The feature set and the router
-knowledge come from **HManagerPy 2.1.0**, written by RoOt-SeC. The full
-attribution, including the reproduced MIT text, is in [`NOTICE`](NOTICE) and
-[`docs/credits.md`](docs/credits.md).
+[diskwatch](https://github.com/matthart1983/diskwatch), for the config shape, the theme
+palettes and the `doctor --json` schema. The feature set and the router knowledge come from
+**HManagerPy 2.1.0**, written by RoOt-SeC. The full attribution is in [`NOTICE`](NOTICE)
+and [`docs/credits.md`](docs/credits.md).
 
-## License
-
-MIT - see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+MIT: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
