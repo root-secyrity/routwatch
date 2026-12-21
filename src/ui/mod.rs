@@ -765,7 +765,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
-    // Keys outrank every other fact: below 40 columns they get the whole row,
+    // Keys outrank every other fact: below 34 columns they get the whole row,
     // because a clipped "q quit" is a key the user cannot find.
     let keys = " · q quit · ? help";
     if area.width < 60 {

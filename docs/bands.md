@@ -10,7 +10,7 @@ The grid is grouped `low` / `mid` / `high` by frequency, so dropping every low
 band is visible before it costs you range; the band the radio is on is
 underlined, and the panel says when your tick already equals the device.
 
-![routwatch bands](screenshots/02-bands.png)
+![routwatch bands](screenshots/standard/02-bands.png)
 
 The page reads top down: the serving carrier with the link's own numbers (MHz,
 bandwidth, TM, PCI), the secondary DL carrier when one is up and the NR band when
@@ -23,7 +23,7 @@ review of the revert; only `y` writes it. `d` opens the presets, the mask and th
 write log of the session.
 
 Presets live in `~/.config/routwatch/config.toml` (`[[app.presets]]`). No
-`presets` key means the five built-ins; `presets = []` means you deleted them and
+`presets` key means the built-in merges (`default_presets()` in `src/config.rs`); `presets = []` means you deleted them and
 mean it.
 
 `routwatch scan` uses the same write path for a different question: which set is
@@ -32,8 +32,9 @@ returns to the starting mask at the end or on `Ctrl-C`. It ranks by measurement,
 never by a guess from the numbers, and a failed set is reported and skipped rather
 than ending the run.
 
-A band change drops the link for 10 to 30 seconds. The UI says so before the
-write goes out, because the terminal you are typing in may be on that link.
+A band change drops the link for 10 to 30 seconds (the figure the confirmation
+prints; no dated measurement backs it in this tree, so it is unverified). The UI says so
+before the write goes out, because the terminal you are typing in may be on that link.
 
 Both the scan and a watched write cut the link and spend data. `--dry-run`
 prints the set list with the time and data ceilings and sends nothing, and
@@ -47,6 +48,6 @@ four values the device carried before the apply back to the router, forced,
 while in the grid `u` opens a review of the revert and sends nothing until `y`.
 
 A band write can answer with an undefined code even when it lands. How the tool
-reads the verdict in that case is the second bullet of [limits.md](limits.md).
+reads the verdict in that case is the `100006` bullet of [limits.md](limits.md).
 
 Back: [README](../README.md) · [all docs](README.md)

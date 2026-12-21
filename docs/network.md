@@ -41,7 +41,7 @@ Host measurement engine (ICMP / TCP probes, speed test phases)         │
 Topology is logical, never a physical map. Every node and link carries its
 evidence: `observed` (this host's own tables), `router` (the CPE's API), `measured`
 (a probe from this host), `logical` (inferred from matching facts), `unverified`,
-`stale` and `unavailable`; `E` shows the legend. The CPE hangs under a gateway only
+`stale` and `unavailable`; `b` shows the legend. The CPE hangs under a gateway only
 when the addresses are equal, and that link is `logical`: a firewall can sit between
 them. Otherwise it hangs under this host as `unverified`. A neighbour entry is a past
 answer, not proof the device is there now. Hardware addresses are never read into
@@ -124,11 +124,13 @@ say one caused the other.
   prints `n<20` or `n<100`, because with fewer replies the nearest-rank value is the
   maximum.
 - The header names the selected target's state: `READY` (nothing ran), `LIVE` (its
-  probe runs), `COMPLETED`, `CANCELLED`, `FAILED` (the probe could not run on this
+  probe runs), `MONITOR` (a periodic or continuous mode runs), `PAUSED` (monitoring
+  waits for a speed test), `COMPLETED`, `CANCELLED`, `FAILED` (the probe could not run on this
   host), `PINNED` (a held sample) and `REPLAY`. Only `LIVE` is live.
 - A probe delivers each sample without waiting for the screen. Samples the screen
   has not read wait in a queue of 256 plus a pending list of 256; a sample that finds
-  both full is counted as `Local drops N` on Latency. A local drop is never packet loss.
+  both full is counted on Diagnostics as `not delivered N (local queue, not the network)`.
+  A local drop is never packet loss.
 - A latency spike is a reply above twice the median of the previous ten replies and
   at least 20 ms above it. Three consecutive ICMP attempts without a reply make a
   burst. A gap of

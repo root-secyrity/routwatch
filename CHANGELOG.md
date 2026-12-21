@@ -4,11 +4,17 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
-## [Unreleased]
+## 0.14.0
 
-**Operations Intelligence: adaptive Dashboard, Traffic, Clients, SMS and Device tabs, a budget
-that names its source and shows the router month past a fresh baseline, and binary units in
-the TUI**
+**Adaptive operations tabs, one chart engine with router reads that never turn a gap into zero,
+and the complete Network workspace: Overview, Latency, Speed & Quality, Topology MAP, HOST and
+PATH, Correlation and Diagnostics**
+
+This release carries three merged pull requests: #136 (adaptive Dashboard, Traffic, Clients,
+SMS and Device tabs, a budget that names its source and shows the router month past a fresh
+baseline, and binary units in the TUI), #137 (one chart engine, router polling by tier and data
+integrity) and #138 (Phase IV, Network Evolution), plus the release preparation listed under
+Changed.
 
 **Unified charts and Network** share adaptive guides and time labels. Network keeps
 timeout markers clear of timestamps and counts repeated device identities once per list.
@@ -202,6 +208,13 @@ figures and their sources.
 - **The budget log row names coverage as the budget does**: `measured`, `thin` or
   `insufficient`, the words of `routwatch budget` and the Traffic panel.
 
+- **`network_glyphs` reaches every screen**: the live TUI and `preview` ignored
+  `network_glyphs` under `[app]` and drew the portable lines whatever the file said, while
+  `replay` read it. All three now read the same value, and an unknown value stops each of them
+  with a config error.
+- `record --help` names the default file as `<unix-time>.rwr` and says `--keep` prunes once,
+  when a `--count` run ends; the behaviour is unchanged.
+
 ### Security
 
 - **`--redact` hides the router's LAN address**: `snapshot --json --redact`, `dump --redact`,
@@ -233,6 +246,28 @@ figures and their sources.
 
 - The Dashboard builds its device rows once a frame instead of four times; with 128 devices
   at 80x24 a TestBackend draw went from 330 to 219 µs median.
+- **The Network pages cost more per frame** (release build, 60 draws per cell, before and after
+  #138): every measured cell was slower at P50; the worst were Latency at 4320 samples, P50 289
+  to 747 µs and P95 362 to 1300 µs, and Overview at 4320 samples, P50 374 to 738 µs. No measured
+  frame reached 2 ms.
+- A 30-minute synthetic replay soak (#136) measured 0.32 % of one core before and 0.55 % after
+  on average. Long-run memory stability is not claimed.
+
+### Changed
+
+- **The published crate is an allowlist**: it ships the source, the files its tests read,
+  `docs/contracts.md`, `README.md`, `LICENSE` and `NOTICE`, and stays under 1 MiB. Its own tests
+  pass from the unpacked `.crate`, and CI checks that on every full run.
+- CI adds a non-required `msrv` job that builds and tests on the `rust-version` of
+  `Cargo.toml`.
+- The release workflow titles a new release `Routwatch vX.Y.Z` instead of the bare tag.
+- Network tests take probe permits from a pool per page, so tests running in parallel no longer
+  starve each other; the binary keeps one process-wide pool.
+- The documentation is reorganised: a new README with an Arabic edition (`README.ar.md`),
+  `ROADMAP.md`, new guides (`docs/configuration.md`, `docs/radio.md`, `docs/recording.md`,
+  `docs/charts.md`, `docs/architecture.md`, `docs/troubleshooting.md`), five architecture maps in
+  English and Arabic (`docs/diagrams/`), and screenshots and a demo recaptured from the real
+  binary in Kitty against a synthetic router (`docs/screenshots/`).
 
 ### Compatibility
 
@@ -259,6 +294,24 @@ figures and their sources.
 - On the five redesigned tabs the status line gives the tab's whole key list precedence over
   `i events`, which shows only when both fit. Bands, Network, Signal, Align and DNS keep the
   0.13.0 status line.
+- **MSRV stays 1.88**: the build of every target and the full test suite pass on the official
+  Rust 1.88.0 toolchain.
+- No new dependency in 0.14.0: the `[dependencies]` of `Cargo.toml` and `Cargo.lock` are
+  unchanged apart from the crate's own version. The unsafe count is unchanged.
+- `worker::Ev` keeps exactly its released variants.
+
+### Known limitations
+
+- #136 was tested read-only on a Huawei H122-373 (no router configuration changed). The #137
+  changes were watched by the maintainer on the same model for more than an hour, without an
+  instrumented acceptance. Network Evolution (#138) was validated through automated tests,
+  synthetic recordings, an isolated network lab and endurance testing. Formal real-router
+  acceptance and real-world speed-test validation remain outstanding.
+- A missing connect time still prints a 0 session duration, and the Traffic COUNTERS table
+  prints `-` where other views print `n/a` for a missing counter.
+- Correlation shows what happened at the same time, never a cause, and Topology is a logical
+  drawing, not a traceroute.
+- An invalid `network_glyphs` value now stops the live TUI and `preview` as it stops `replay`.
 
 ## 0.13.0
 

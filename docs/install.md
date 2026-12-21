@@ -7,7 +7,7 @@ This file answers: how do I get routwatch onto this machine, and what goes in
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.13.0/routwatch-0.13.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.13.0-1-x86_64.pkg.tar.zst` |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.14.0/routwatch-0.14.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.14.0-1-x86_64.pkg.tar.zst` |
 | Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl) - permanent links, link nothing, run on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
 | Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
 | Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
@@ -77,7 +77,9 @@ network_glyphs = "portable"  # "enhanced" adds the Legacy Computing half diagona
 ```
 
 The password ladder is `--password-stdin` → `ROUTWATCH_PASSWORD` → `secret-tool`
-→ `config.toml`, and the file is refused unless it is `0600`.
+→ `config.toml`, and the file is refused when the group or others hold any permission
+on it (`chmod 600` fixes it). Every key, its default and the environment overrides are
+in [configuration.md](configuration.md).
 
 Band presets live in the same file under `[[app.presets]]`; see [bands.md](bands.md).
 
