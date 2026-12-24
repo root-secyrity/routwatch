@@ -670,10 +670,12 @@ fn chart_panel(
     };
     let inner = block.inner(area);
     let (w, h) = (inner.width as usize, inner.height as usize);
-    let foot = match &g.stats {
-        Some(st) => format!("median {} · {}", ms(st.median_ms), counts(g)),
-        None => counts(g),
-    };
+    // The statistics hold the median as well, so it leaves before a failure.
+    let foot = g
+        .stats
+        .map(|st| format!("median {} · {}", ms(st.median_ms), counts(g)))
+        .filter(|foot| width_of(foot) <= w)
+        .unwrap_or_else(|| counts(g));
     let foot = vec![text(foot, t.fg)];
     const GUTTER: usize = 6;
     let n = g.queries.len().max(1);
@@ -1480,6 +1482,9 @@ mod tests {
         };
         assert_eq!(row("│ timeout ")[..3], [0.0, 4.0, 0.0]);
         assert!(!frame.contains(" 0.0"), "{frame}");
+        // Where the foot is narrow, the failures stay and the median leaves.
+        let frame = render_to_string(&in_state("timeouts", false, None), 120, 34);
+        assert!(frame.contains("│ 6 of 10 replied · 4 timeout "), "{frame}");
         // At a width that cannot hold the word, a mark stands for it.
         let frame = render_to_string(&in_state("silent", false, None), 120, 40);
         assert!(frame.contains("x  x  x  x  x  x  x  x  x  x"), "{frame}");
