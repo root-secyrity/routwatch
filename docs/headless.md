@@ -234,7 +234,8 @@ bandwidths stay, because they do not resolve to a tower address on their own and
 no parser can be written without them. A reader who already knows the area and
 the operator can still narrow the sector from them.
 `--redact` also covers `status`, `record`, `replay` and `preview`, so the same flag
-covers every command that prints a snapshot or a frame. `sms list` and
+covers every command that prints a snapshot or a frame. In `dns --measure` every server
+becomes `(address N)`, every name `(name)` and the software text `(hidden)`. `sms list` and
 `sms read` honour it too: the sender becomes `(sender N)`, one number per
 distinct sender, and the body `(hidden)`, in text and in `--json`. `device`
 hides the serial, the IMEI, both WAN addresses and the router's MAC, and
@@ -323,6 +324,7 @@ routwatch privacy --save                  # baseline; later: privacy --diff
 routwatch dns                             # the servers the router advertises
 routwatch dns --set 1.1.1.1,9.9.9.9 --dry-run
 routwatch dns --reset --allow-write       # the router answers DNS itself
+routwatch dns --measure                   # time this host's DNS server, no router session
 routwatch restart --dry-run
 routwatch ip renew --allow-write          # new WAN address, watched until it returns
 routwatch scan --set 1,3 --set 20,28 --dry-run   # see docs/bands.md
@@ -338,6 +340,55 @@ routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
                                           # that never finishes is stopped, exit 2
 routwatch preview --tab bands --size 100x30   # one frame, no TTY needed
 ```
+
+`dns --measure` runs on this machine, like `ping`, and sends about 30 queries. It
+measures the first server of `/etc/resolv.conf`, or the server behind the stub of
+systemd-resolved, one query at a time:
+
+1. one warm-up query for the test name, reported and in no figure;
+2. ten more for the same name, then ten for random names under it;
+3. ten random names of the router, when a config file names it and it is another
+   server; otherwise `router_skipped` says why not;
+4. one question for the server's software (`version.bind`); most servers refuse, which
+   reads `not disclosed`.
+
+`--name <NAME>` replaces `example.com`. The flags that write are refused. Exit `0`
+means that the server answered at least once, `2` that it never did (the report still
+prints), `3` a refused name or no known server.
+
+```json
+{
+  "v": 1,
+  "name": "example.com",
+  "resolvers": {
+    "servers": [
+      {"address": "192.0.2.1", "kind": "gateway", "stub": false,
+       "measured": true, "source": "/etc/resolv.conf"}
+    ],
+    "problems": []
+  },
+  "warm_up": {"name": "example.com", "outcome": "reply", "ms": 21.4, "tcp": false},
+  "repeated": {
+    "answers": 10,
+    "outcomes": {"reply": 10},
+    "stats": {"median_ms": 1.1, "min_ms": 0.9, "max_ms": 2.0, "p25_ms": 1.0, "p75_ms": 1.3},
+    "queries": []
+  },
+  "new_names": {},
+  "new_names_look_cached": false,
+  "router_address": null,
+  "router": null,
+  "router_skipped": "no config file names a router",
+  "software": {"outcome": "refused", "text": null}
+}
+```
+
+`queries` holds ten entries shaped like `warm_up`; `new_names` and `router` are shaped
+like `repeated`. `outcome` is one of `reply`, `nxdomain`, `servfail`, `refused`,
+`timeout`, `port_closed`, `unreachable`, `bad_reply`, `cancelled`, `not_sent` and
+`local_error`. Only `reply` and `nxdomain` carry `ms`. `stats` is `null` below five
+answers, and `new_names_look_cached` is `null` when either group has no median. `kind`
+is one of `local`, `router`, `gateway`, `link_local`, `private` and `public`.
 
 If you are publishing the output of `dump` somewhere else, prefer
 `dump --redact` over editing a raw file by hand; see

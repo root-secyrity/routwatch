@@ -89,7 +89,8 @@ struct Cli {
     allow_write: bool,
 
     /// Hide serial, IMEI, MACs, WAN IP and client names in every command that
-    /// prints router data, so the output can be pasted in a public issue
+    /// prints router data, and the servers and names of `dns --measure`, so
+    /// the output can be pasted in a public issue
     #[arg(long, global = true)]
     redact: bool,
 
@@ -280,8 +281,8 @@ enum Cmd {
         /// Send even when the device already holds these values
         #[arg(long)]
         force: bool,
-        /// Time the DNS server this host uses, without a router session. Sends
-        /// about 30 queries, and only with this flag
+        /// Time the DNS server this host uses, without a router session. Queries
+        /// are sent only with this flag
         #[arg(long, conflicts_with_all = ["set", "reset", "dry_run", "allow_write", "force"])]
         measure: bool,
         /// The domain name to measure with
@@ -8182,7 +8183,6 @@ mod cli_tests {
             router_to_ask(true, "homerouter.cpe"),
             Err("the configured router is not an address")
         );
-        // The loader's default address stands for no router at all.
         assert_eq!(
             router_to_ask(false, "192.168.8.1"),
             Err("no config file names a router")

@@ -6,6 +6,13 @@ carries it.
 
 ## Unreleased
 
+### Added
+
+- **`dns --measure` times the DNS server this host uses**: ten queries for one name, ten for
+  random names and, when a config file names it, ten to the router, with the known servers and
+  the server's software. It opens no router session, sends nothing without the flag, and
+  prints text or `--json`. `--redact` hides its servers and names.
+
 ### Fixed
 
 - **A DNS write sends `DnsStatus` with the servers**: `0` for two typed servers and `1` for

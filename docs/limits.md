@@ -992,7 +992,8 @@ why each one is stated instead of hidden.
   `doctor --live` and `dns` print the
   DNS resolvers even under `--redact`: those three commands exist to show the
   resolver in use, and the flag's promise names serial, IMEI, MACs, WAN IP and
-  client names, not resolvers.
+  client names, not resolvers. `dns --measure` is the exception: its report is made to
+  be shared, so the flag hides its servers, names and software text.
 
 ## Network measurements
 
@@ -1004,6 +1005,24 @@ stated edges.
   router answered `endc` true with every `nr` field empty, so the LINK row names the
   NR connection `unknown` until the router sends an NR metric, and an ENDC change
   never produces a correlation event.
+- **`dns --measure` times one server, and its split is an estimate**: the repeated name
+  shows this network and the server's cache; what the new names take beyond it is an
+  estimate of the lookup behind the server. A server can build the answer for a random
+  name from its own cache (RFC 8198; Unbound calls it `aggressive-nsec`). When the
+  median of the new names is less than 2 ms above that of the repeated one,
+  `new_names_look_cached` says so, and another `--name` may help. A close or very fast
+  lookup looks the same.
+- **The measured DNS server is read from files**: it is the first one of
+  `/etc/resolv.conf`, or, when that is the stub of systemd-resolved, the first one of
+  `/run/systemd/resolve/resolv.conf`. If that file does not help, the stub itself is
+  measured. The system can prefer another server for a link, the C library uses at most
+  three and can rotate them, and a browser can use its own, so the list names what is
+  configured and not what each program asks.
+- **The router is asked for DNS only when that says something new**: not when it is the
+  server in use, when no config file names it, or when the config holds a host name. Its
+  IPv6 address is not known here, so the router can still stand in the list as a
+  gateway. A gateway that redirects port 53 answers in the router's place, and the
+  report cannot tell.
 - **DNS cancellation is logical**: cancelling a run stops routwatch waiting for a
   hostname and ignores the answer; the system resolver call may still finish in the
   background. Only one resolver call runs at a time, and a second one is reported

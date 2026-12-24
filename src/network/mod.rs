@@ -5,7 +5,8 @@
 //! the router API. A probe answers one question about the path from this host
 //! (ICMP echo or a TCP connect) and reports it as a [`NetworkSample`] whose
 //! outcome says what happened, so a tool that could not run is never counted as
-//! packet loss and a timeout never becomes an RTT.
+//! packet loss and a timeout never becomes an RTT. [`dns`] times a DNS server and
+//! has its own report.
 
 use serde::{Deserialize, Serialize};
 
