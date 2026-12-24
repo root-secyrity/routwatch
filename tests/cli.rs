@@ -975,6 +975,42 @@ fn ping_refuses_an_option_like_target() {
     assert!(stdout(&out).is_empty());
 }
 
+/// Each of these ends before a query could leave: the parser or the name check
+/// refuses it.
+#[test]
+fn dns_measure_refuses_write_flags_and_a_bad_name() {
+    let env = [("XDG_CONFIG_HOME", NO_CONFIG)];
+    let write: [&[&str]; 5] = [
+        &["--set", "1.1.1.1,1.0.0.1"],
+        &["--reset"],
+        &["--dry-run"],
+        &["--allow-write"],
+        &["--force"],
+    ];
+    for flags in write {
+        let out = run(&[&["dns", "--measure"], flags].concat(), &env);
+        assert_eq!(out.status.code(), Some(3), "{flags:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("cannot be used with"),
+            "{flags:?}: {}",
+            stderr(&out)
+        );
+        assert!(stdout(&out).is_empty());
+    }
+    let out = run(&["dns", "--name", "example.com"], &env);
+    assert_eq!(out.status.code(), Some(3), "--name needs --measure");
+    assert!(stderr(&out).contains("--measure"), "{}", stderr(&out));
+
+    for name in ["192.0.2.77", "secret..zone", "secret_zone/x"] {
+        let args = ["--redact", "dns", "--measure", "--json", "--name", name];
+        let out = run(&args, &env);
+        assert_eq!(out.status.code(), Some(3), "{name}: {}", stderr(&out));
+        assert!(stderr(&out).contains("the test name"), "{}", stderr(&out));
+        assert!(!stderr(&out).contains(name), "{}", stderr(&out));
+        assert!(stdout(&out).is_empty());
+    }
+}
+
 #[test]
 fn speedtest_dry_run_honours_the_size_flags_and_clamps_them() {
     let out = run(

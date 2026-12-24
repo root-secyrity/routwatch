@@ -36,6 +36,9 @@ const TAB_HELP: &str =
 const DNS_NOT_EDITABLE: &str =
     "support: LAN DHCP DNS is not configurable on this firmware (dhcpsdns_display=0)";
 
+/// The name `dns --measure` asks for unless the user gives another.
+const DNS_TEST_NAME: &str = "example.com";
+
 #[derive(Parser)]
 #[command(
     name = "routwatch",
@@ -277,6 +280,13 @@ enum Cmd {
         /// Send even when the device already holds these values
         #[arg(long)]
         force: bool,
+        /// Time the DNS server this host uses, without a router session. Sends
+        /// about 30 queries, and only with this flag
+        #[arg(long, conflicts_with_all = ["set", "reset", "dry_run", "allow_write", "force"])]
+        measure: bool,
+        /// The domain name to measure with
+        #[arg(long, requires = "measure", default_value = DNS_TEST_NAME)]
+        name: String,
         /// Machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -782,6 +792,8 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             | Some(Cmd::Report { .. })
             // A ping runs on this machine and reads no router data.
             | Some(Cmd::Ping { .. })
+            // So does a DNS measurement; every other `dns` form logs in.
+            | Some(Cmd::Dns { measure: true, .. })
             // The flags that reach the router keep the strict loader.
             | Some(Cmd::Doctor { live: false, .. })
             | Some(Cmd::Capabilities { probe: false, .. })
@@ -1721,8 +1733,24 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             dry_run,
             allow_write,
             force,
+            measure,
+            name,
             json,
         }) => {
+            if measure {
+                use routwatch::network::dns;
+                let router = router_to_ask(cfg_path.exists(), &cfg.router.ip);
+                let list = dns::resolvers_from(std::path::Path::new("/"), router.ok());
+                let plan =
+                    dns::DnsPlanRun::new(list, router, &name, 53).map_err(ApiError::Usage)?;
+                let (text, answered) = measure_dns_cmd(&plan, json, cli.redact)?;
+                println!("{}", text.trim_end());
+                return if answered {
+                    Ok(())
+                } else {
+                    Err(ApiError::Network("the DNS server did not answer".into()))
+                };
+            }
             if reset && set.is_some() {
                 return Err(ApiError::Usage(
                     "--set and --reset contradict each other; pass one".into(),
@@ -2986,6 +3014,38 @@ fn sms_box(folder: &str) -> Result<u8, ApiError> {
             "unknown SMS folder {other:?}: use inbox, outbox or draft"
         ))),
     }
+}
+
+/// The router address a DNS measurement also asks, or why there is none.
+/// Without a config file the loader still answers a default address, which
+/// names no router the user has.
+fn router_to_ask(configured: bool, ip: &str) -> Result<std::net::IpAddr, &'static str> {
+    if !configured {
+        return Err("no config file names a router");
+    }
+    ip.parse()
+        .or_else(|_| ip.parse().map(|a: std::net::SocketAddr| a.ip()))
+        .map_err(|_| "the configured router is not an address")
+}
+
+/// Run one DNS measurement: the output, and whether the server answered at all.
+fn measure_dns_cmd(
+    plan: &routwatch::network::dns::DnsPlanRun,
+    json: bool,
+    redact: bool,
+) -> Result<(String, bool), ApiError> {
+    use routwatch::network::dns::{dns_gate, run_dns};
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut report = run_dns(plan, dns_gate(), &cancel).map_err(ApiError::Config)?;
+    if redact {
+        report = report.redacted();
+    }
+    let text = if json {
+        serde_json::to_string_pretty(&report).unwrap()
+    } else {
+        report.text()
+    };
+    Ok((text, report.answered()))
 }
 
 fn sms_list_cmd(
@@ -8110,6 +8170,80 @@ mod cli_tests {
             }
             other => panic!("a missing usage fixture is an error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn dns_measure_takes_the_router_from_a_config_file() {
+        use super::router_to_ask;
+        let router = "192.168.8.1".parse().unwrap();
+        assert_eq!(router_to_ask(true, "192.168.8.1"), Ok(router));
+        assert_eq!(router_to_ask(true, "192.168.8.1:8080"), Ok(router));
+        assert_eq!(
+            router_to_ask(true, "homerouter.cpe"),
+            Err("the configured router is not an address")
+        );
+        // The loader's default address stands for no router at all.
+        assert_eq!(
+            router_to_ask(false, "192.168.8.1"),
+            Err("no config file names a router")
+        );
+    }
+
+    /// The files, the run and the output together, against a loopback server.
+    #[test]
+    fn dns_measure_prints_the_report_and_says_who_answered() {
+        use routwatch::network::dns::{resolvers_from, DnsPlanRun};
+        let root = std::env::temp_dir().join(format!("routwatch-measure-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), "nameserver 127.0.0.1\n").unwrap();
+        let router = super::router_to_ask(true, "127.0.0.1");
+        let list = resolvers_from(&root, router.ok());
+        let _ = std::fs::remove_dir_all(&root);
+
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 600];
+            while let Ok((n, from)) = server.recv_from(&mut buf) {
+                // The question sent back as a reply without a record.
+                buf[2..4].copy_from_slice(&[0x81, 0x80]);
+                let _ = server.send_to(&buf[..n], from);
+            }
+        });
+        let plan = |port| {
+            let mut p = DnsPlanRun::new(list.clone(), router, "example.com", port).unwrap();
+            p.gap = std::time::Duration::from_millis(1);
+            p
+        };
+        let run = |port, json, redact| super::measure_dns_cmd(&plan(port), json, redact).unwrap();
+
+        let (json, answered) = run(port, true, false);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(answered);
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["resolvers"]["servers"][0]["address"], "127.0.0.1");
+        assert_eq!(v["resolvers"]["servers"][0]["kind"], "local");
+        assert_eq!(v["warm_up"]["outcome"], "reply");
+        assert_eq!(v["repeated"]["answers"], 10);
+        assert!(v["repeated"]["stats"]["median_ms"].is_number());
+        assert_eq!(v["router_skipped"], "the router is the resolver in use");
+
+        for json in [true, false] {
+            let (text, answered) = run(port, json, true);
+            assert!(answered);
+            for word in ["127.0.0.1", "example"] {
+                assert!(!text.contains(word), "{word} in {text}");
+            }
+            assert!(
+                text.contains("(address 1)") && text.contains("(name)"),
+                "{text}"
+            );
+        }
+
+        // Port 1 has no listener: the report still prints, with the failure in it.
+        let (text, answered) = run(1, false, false);
+        assert!(!answered);
+        assert!(text.contains("0 of 10 answered, 10 port closed"), "{text}");
     }
 
     /// `sms list` and `sms read` print through these two functions, so the
