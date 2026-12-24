@@ -679,6 +679,24 @@ mod tests {
         assert_eq!(no_lan.dns_status_for("1.1.1.1", "1.0.0.1"), Some("0"));
     }
 
+    /// `<Name/>` is a present element with an empty body: it takes the value where it
+    /// stands, and the body never names a field twice.
+    #[test]
+    fn a_self_closing_dns_status_is_replaced_not_duplicated() {
+        for empty in [
+            "<DnsStatus/><PrimaryDns/><SecondaryDns/>",
+            "<DnsStatus /><PrimaryDns /><SecondaryDns />",
+            "<DnsStatus></DnsStatus><PrimaryDns></PrimaryDns><SecondaryDns></SecondaryDns>",
+        ] {
+            let doc = DhcpSettings::default().with_raw(&format!("{empty}<Domains>x</Domains>"));
+            assert_eq!(
+                crate::xml::inner_of_document(&doc.body_with_dns("1.1.1.1", "1.0.0.1")),
+                "<DnsStatus>0</DnsStatus><PrimaryDns>1.1.1.1</PrimaryDns>\
+                 <SecondaryDns>1.0.0.1</SecondaryDns><Domains>x</Domains>"
+            );
+        }
+    }
+
     /// An element this code does not model must survive the write, not be dropped by
     /// re-serialisation: that is the class of bug the whole-document fix exists for.
     #[test]

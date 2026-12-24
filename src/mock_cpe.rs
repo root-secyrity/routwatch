@@ -57,6 +57,11 @@ pub enum Profile {
     /// is the H122-373 web UI's (`js/dhcp.js`, read 2026-12-24); no real device
     /// was measured doing it, so the behaviour is unverified.
     DhcpDnsStatusGate,
+    /// The two addresses are stored and `DnsStatus` keeps the value it had.
+    DhcpKeepsDnsStatus,
+    /// The document has no `DnsStatus`, and a body that carries one is refused with
+    /// 100005 like any other unknown field name.
+    DhcpNoDnsStatus,
     /// The H122-373 band write: `POST net/net-mode` applies the payload and then
     /// answers `<code>100006</code>`. The device did what was asked; the code is
     /// noise. A tool that trusts the code calls this a failure.
@@ -139,7 +144,9 @@ impl Profile {
             | Profile::DhcpIgnoresAll
             | Profile::DhcpNoDns
             | Profile::DhcpWithDns
-            | Profile::DhcpDnsStatusGate => {
+            | Profile::DhcpDnsStatusGate
+            | Profile::DhcpKeepsDnsStatus
+            | Profile::DhcpNoDnsStatus => {
                 routes.push(("/api/wlan/host-list", HOST_LIST));
                 routes.push(("/api/lan/HostInfo", HOST_INFO));
             }
@@ -409,7 +416,8 @@ impl SwitchState {
 /// what a live H122-373 answers, because the firmware validates names, not values.
 #[derive(Debug, Clone)]
 struct DhcpState {
-    dns_status: String,
+    /// `None` is a firmware whose document has no such element.
+    dns_status: Option<String>,
     primary: String,
     secondary: String,
     /// The lease the document carries: the one field the live firmware stores even
@@ -421,7 +429,7 @@ struct DhcpState {
 impl Default for DhcpState {
     fn default() -> Self {
         DhcpState {
-            dns_status: "1".into(),
+            dns_status: Some("1".into()),
             primary: "192.168.8.1".into(),
             secondary: "192.168.8.1".into(),
             lease: "86400".into(),
@@ -431,32 +439,38 @@ impl Default for DhcpState {
 
 impl DhcpState {
     fn body(&self) -> String {
+        let status = self
+            .dns_status
+            .as_ref()
+            .map(|v| format!("<DnsStatus>{v}</DnsStatus>"))
+            .unwrap_or_default();
         format!(
-            "<response><DnsStatus>{}</DnsStatus><DhcpStartIPAddress>192.168.8.100</DhcpStartIPAddress>\
+            "<response>{status}<DhcpStartIPAddress>192.168.8.100</DhcpStartIPAddress>\
              <DhcpIPAddress>192.168.8.1</DhcpIPAddress><accessipaddress></accessipaddress>\
              <homeurl>homerouter.cpe</homeurl><DhcpStatus>1</DhcpStatus>\
              <DhcpLanNetmask>255.255.255.0</DhcpLanNetmask><SecondaryDns>{}</SecondaryDns>\
              <PrimaryDns>{}</PrimaryDns><DhcpEndIPAddress>192.168.8.200</DhcpEndIPAddress>\
              <DhcpLeaseTime>{}</DhcpLeaseTime></response>",
-            self.dns_status, self.secondary, self.primary, self.lease
+            self.secondary, self.primary, self.lease
         )
     }
 
-    /// Every field the real firmware insists on. A body missing one is not a write.
-    fn complete(body: &str) -> bool {
-        [
+    /// Every field the real firmware insists on. A body missing one is not a write, and
+    /// neither is one that names a `DnsStatus` this document does not have.
+    fn complete(&self, body: &str) -> bool {
+        let status = body.contains("<DnsStatus");
+        let fields = [
             "DhcpIPAddress",
             "DhcpLanNetmask",
             "DhcpStatus",
             "DhcpStartIPAddress",
             "DhcpEndIPAddress",
             "DhcpLeaseTime",
-            "DnsStatus",
             "PrimaryDns",
             "SecondaryDns",
-        ]
-        .iter()
-        .all(|f| body.contains(&format!("<{f}>")))
+        ];
+        status == self.dns_status.is_some()
+            && fields.iter().all(|f| body.contains(&format!("<{f}>")))
     }
 
     /// Store what the firmware stores. `dns` is the `dhcpsdns_display` the profile
@@ -477,7 +491,7 @@ impl DhcpState {
             return;
         }
         if let Some(v) = tag("DnsStatus") {
-            self.dns_status = v;
+            self.dns_status = Some(v);
         }
         if let Some(v) = tag("PrimaryDns") {
             self.primary = v;
@@ -561,7 +575,11 @@ impl MockCpe {
         let dp = Arc::clone(&dhcp_posts);
         let posts = Arc::new(AtomicUsize::new(0));
         let po = Arc::clone(&posts);
-        let dhcp = Arc::new(Mutex::new(DhcpState::default()));
+        let mut ds = DhcpState::default();
+        if profile == Profile::DhcpNoDnsStatus {
+            ds.dns_status = None;
+        }
+        let dhcp = Arc::new(Mutex::new(ds));
         let dh = Arc::clone(&dhcp);
         let mut ls = LinkState::default();
         if profile == Profile::RenewStartsDown {
@@ -909,6 +927,8 @@ fn serve(
             | Profile::DhcpNoDns
             | Profile::DhcpWithDns
             | Profile::DhcpDnsStatusGate
+            | Profile::DhcpKeepsDnsStatus
+            | Profile::DhcpNoDnsStatus
     );
 
     let is_sms = matches!(profile, Profile::Sms | Profile::SmsRefusesDelete);
@@ -980,10 +1000,10 @@ fn serve(
             counters.dhcp_posts.fetch_add(1, Ordering::SeqCst);
             if Profile::DhcpIgnoresAll == profile {
                 (200, "<response>OK</response>".to_string())
-            } else if !DhcpState::complete(&payload) {
+            } else if !dhcp.lock().is_ok_and(|d| d.complete(&payload)) {
                 match profile {
                     // The real firmware's format error: the write did not happen.
-                    Profile::DhcpStrict => (
+                    Profile::DhcpStrict | Profile::DhcpNoDnsStatus => (
                         200,
                         "<error><code>100005</code><message>format error</message></error>"
                             .to_string(),
@@ -996,8 +1016,13 @@ fn serve(
                 // DnsStatus nor the two addresses.
                 let store_dns = profile != Profile::DhcpNoDns;
                 if let Ok(mut d) = dhcp.lock() {
+                    let had = d.dns_status.clone();
                     d.apply(&payload, store_dns);
-                    if profile == Profile::DhcpDnsStatusGate && d.dns_status != "0" {
+                    if profile == Profile::DhcpKeepsDnsStatus {
+                        d.dns_status = had;
+                    }
+                    if profile == Profile::DhcpDnsStatusGate && d.dns_status.as_deref() != Some("0")
+                    {
                         let own = DhcpState::default();
                         d.primary = own.primary;
                         d.secondary = own.secondary;

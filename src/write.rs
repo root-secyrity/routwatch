@@ -1727,6 +1727,125 @@ mod tests {
         assert_eq!(mock.dhcp_posts(), 1);
     }
 
+    /// Reset carries the other value: the router answers DNS itself.
+    #[test]
+    fn reset_sends_dns_status_one() {
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::DhcpDnsStatusGate);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        let set = apply_dns(
+            &mut c,
+            "1.1.1.1",
+            "1.0.0.1",
+            dns_intent(),
+            false,
+            &mut |_| {},
+        );
+        assert!(matches!(set, WriteState::Success { .. }), "{set:?}");
+        let before = c.get_dhcp().expect("read back");
+        assert_eq!(before.dns_status.as_deref(), Some("0"));
+        match apply_dns(&mut c, "", "", WriteIntent::ResetDns, false, &mut |_| {}) {
+            WriteState::Success { note, .. } => {
+                assert_eq!(note, "verified, router answers DNS itself (192.168.8.1)")
+            }
+            other => panic!("reset must land: {other:?}"),
+        }
+        let doc = c.get_dhcp().expect("read back");
+        assert_eq!(doc.dns_status.as_deref(), Some("1"));
+        assert_eq!(mock.dhcp_posts(), 2);
+    }
+
+    /// The addresses alone are not "already active": without the flag the write is only
+    /// half there, so it is sent again. With both in place nothing is sent.
+    #[test]
+    fn a_half_applied_dns_write_is_sent_again() {
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::DhcpStrict);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        let half = c
+            .get_dhcp()
+            .expect("document")
+            .body_with_dns("1.1.1.1", "1.0.0.1")
+            .replace("<DnsStatus>0<", "<DnsStatus>1<");
+        c.post("dhcp/settings", &half).expect("half write");
+        let mut write = || {
+            let state = apply_dns(
+                &mut c,
+                "1.1.1.1",
+                "1.0.0.1",
+                dns_intent(),
+                false,
+                &mut |_| {},
+            );
+            let status = c.get_dhcp().expect("read back").dns_status;
+            (state, status, mock.dhcp_posts())
+        };
+        let (state, status, posts) = write();
+        assert!(matches!(state, WriteState::Success { .. }), "{state:?}");
+        assert_eq!((status.as_deref(), posts), (Some("0"), 2));
+        let (state, _, posts) = write();
+        match state {
+            WriteState::Success { note, .. } => assert!(note.contains("already active"), "{note}"),
+            other => panic!("nothing is left to send: {other:?}"),
+        }
+        assert_eq!(posts, 2);
+    }
+
+    /// Addresses that landed are a success whatever the flag says, and the note opens
+    /// with what is wrong. One request sends one POST: the other value is never tried.
+    #[test]
+    fn a_kept_dns_status_is_a_success_with_a_warning() {
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::DhcpKeepsDnsStatus);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        let state = apply_dns(
+            &mut c,
+            "1.1.1.1",
+            "1.0.0.1",
+            dns_intent(),
+            false,
+            &mut |_| {},
+        );
+        match state {
+            WriteState::Success { note, .. } => assert_eq!(
+                note,
+                "may not survive a restart (DnsStatus is 1, not 0); \
+                 verified, device reports 1.1.1.1 / 1.0.0.1"
+            ),
+            other => panic!("the addresses landed: {other:?}"),
+        }
+        assert_eq!(mock.dhcp_posts(), 1);
+    }
+
+    /// The mock refuses a body that names a `DnsStatus` its document lacks, so a success
+    /// proves none was sent. The addresses alone then decide "already active".
+    #[test]
+    fn a_device_without_dns_status_gets_none() {
+        let mock = crate::mock_cpe::MockCpe::start(crate::mock_cpe::Profile::DhcpNoDnsStatus);
+        let mut c = HuaweiClient::new(mock.addr(), 2000);
+        c.login("admin", "demo").expect("mock login");
+        for expected in [
+            "verified, device reports 1.1.1.1 / 1.0.0.1",
+            "already active - nothing sent",
+        ] {
+            let state = apply_dns(
+                &mut c,
+                "1.1.1.1",
+                "1.0.0.1",
+                dns_intent(),
+                false,
+                &mut |_| {},
+            );
+            match state {
+                WriteState::Success { note, .. } => assert_eq!(note, expected),
+                other => panic!("the write must land without the element: {other:?}"),
+            }
+        }
+        assert_eq!(mock.dhcp_posts(), 1);
+        let by_hand = crate::model::DhcpSettings::default().body_with_dns("1.1.1.1", "1.0.0.1");
+        assert!(!by_hand.contains("DnsStatus"), "{by_hand}");
+    }
+
     /// A firmware that answers OK and stores nothing is a mismatch, and the message
     /// names both sides in plain text so a 66-column modal can show all of it.
     #[test]
