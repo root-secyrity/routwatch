@@ -168,8 +168,13 @@ fn panel(title: &str, note: &str, t: &Theme) -> Block<'static> {
     block.title_top(Line::from(text(format!(" {note} "), t.dim)).right_aligned())
 }
 
-fn draw(f: &mut Frame, area: Rect, block: Block<'static>, rows: Vec<Vec<Span<'static>>>) {
+/// The rows that fit; the bottom border counts the others.
+fn draw(f: &mut Frame, area: Rect, mut block: Block<'static>, rows: Vec<Vec<Span<'static>>>) {
     let inner = block.inner(area);
+    let hidden = rows.len().saturating_sub(inner.height as usize);
+    if hidden > 0 {
+        block = block.title_bottom(Line::from(format!(" {hidden} more ")).right_aligned());
+    }
     f.render_widget(block, area);
     let lines: Vec<Line> = rows
         .into_iter()
@@ -871,6 +876,8 @@ fn attempts_panel(f: &mut Frame, area: Rect, app: &App, s: &Shown) {
             [t.dim, t.fg, t.accent, t.fg, result, t.fg],
         ));
     }
+    // The title counts them already.
+    rows.truncate(height + 1);
     draw(f, area, panel("ATTEMPTS", &note, t), rows);
 }
 
@@ -1396,6 +1403,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The resolver panel can lose the row that warns of a second server.
+    #[test]
+    fn a_panel_counts_the_rows_it_hides() {
+        let mut a = in_state("judged", false, Some(false));
+        let frame = render_to_string(&a, 80, 24);
+        assert!(!frame.contains("may bypass the first"), "{frame}");
+        assert!(frame.contains(" 3 more ┘"), "{frame}");
+        let frame = render_to_string(&a, 212, 68);
+        assert!(!frame.contains(" more ┘"), "{frame}");
+        a.dns.report = None;
+        assert!(!render_to_string(&a, 120, 34).contains(" more ┘"));
     }
 
     #[test]
