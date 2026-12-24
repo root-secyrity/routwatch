@@ -7,9 +7,13 @@
 //! holds that.
 
 mod resolvers;
+mod run;
 mod wire;
 
 pub use resolvers::{resolvers_from, DnsServer, ResolverKind, ResolverList};
+pub use run::{
+    dns_gate, run_dns, DnsGroup, DnsPlanRun, DnsQuery, DnsReport, DnsSoftware, DnsStats,
+};
 pub use wire::{check_test_name, decode_reply, encode_query, DnsDecoded, DnsOutcome, DnsQuestion};
 
 #[cfg(test)]
@@ -37,6 +41,6 @@ mod tests {
                 assert!(!text.contains(word), "{}: {word}", path.display());
             }
         }
-        assert!(files >= 3, "only {files} files read");
+        assert!(files >= 4, "only {files} files read");
     }
 }
