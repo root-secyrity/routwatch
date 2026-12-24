@@ -949,6 +949,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
         crate::app::InputKind::Target => "Enter select · Esc cancel",
         crate::app::InputKind::PingHost => "Enter run · Esc cancel",
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
+        crate::app::InputKind::DnsTestName => "Enter set · Esc cancel · a domain name",
         crate::app::InputKind::ClientSearch => "Enter keeps it · empty clears · Esc cancel",
         crate::app::InputKind::RestartConfirm => {
             "Enter runs it · Esc cancels · this drops the connection"
