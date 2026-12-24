@@ -111,7 +111,7 @@ impl Tab {
             Tab::Clients => "j/k · / search · f filter · s sort · c copy mac · e report",
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
             Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
-            Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
+            Tab::Dns => "m measure · x stop · n test name · j/k choose · Enter apply · d type · D auto · e report",
             Tab::Signal => "v view · d details · e report",
             Tab::Align => "h scale · d details · r refresh · P pause",
         }

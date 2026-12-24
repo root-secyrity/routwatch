@@ -27,6 +27,9 @@ pub use wire::{check_test_name, decode_reply, encode_query, DnsDecoded, DnsOutco
 pub const DNS_TEST_NAME: &str = "example.com";
 
 #[cfg(test)]
+pub(crate) use run::sample_report;
+
+#[cfg(test)]
 mod tests {
     /// Reads the directory at run time, so a file added later is covered.
     #[test]

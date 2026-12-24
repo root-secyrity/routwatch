@@ -6,6 +6,7 @@ pub mod dash;
 #[cfg(test)]
 mod dash_tests;
 pub mod device_view;
+pub mod dns_view;
 pub mod help;
 pub mod hosts_view;
 pub mod inbox_view;
@@ -5347,13 +5348,21 @@ mod tests {
                 "the row must stay inside its own frame at {width}: {row:?}"
             );
         }
-        let wide = render_to_string(&app, 140, 30);
-        let row = wide
-            .lines()
-            .find(|l| l.contains("failed ·"))
-            .expect("wide write row");
-        assert!(row.contains("nothing was sent"), "{row}");
-        assert!(!row.contains('…'), "nothing to cut at 140: {row}");
+        // Beside other panels the row wraps, and nothing of it is lost. The
+        // modal over the frame says it too, so only the panel is read.
+        let area = ratatui::layout::Rect::new(0, 0, 140, 40);
+        let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        term.draw(|f| super::dns_view::dns(f, area, &app)).unwrap();
+        let buf = term.backend().buffer();
+        let words: String = (0..16)
+            .flat_map(|y| (90..139).map(move |x| buf[(x, y)].symbol()))
+            .collect();
+        let words: Vec<&str> = words
+            .split_whitespace()
+            .filter(|w| !w.contains('│'))
+            .collect();
+        let whole = REASON.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.join(" ").contains(&whole), "{words:?}");
     }
 
     /// The Speed section is a trend, not two dials: the header line and a plot
