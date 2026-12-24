@@ -55,9 +55,8 @@ fn shown(app: &App) -> Shown {
     let seconds = app.dns.seconds();
     let state = match seconds {
         Some(s) => format!("measuring · {s} s · x stops"),
-        None if app.net.preview || app.net.replay.is_some() => {
-            "not measured · a preview or replay never asks".into()
-        }
+        None if app.net.preview => "not measured in a preview".into(),
+        None if app.net.replay.is_some() => "not measured in a replay".into(),
         None if app.dns.stopped => "stopped · press m".into(),
         None => "not measured · press m".into(),
     };
@@ -152,6 +151,14 @@ fn folded(
         .collect()
 }
 
+/// One text over as many rows as `width` needs.
+fn flow(part: Span<'static>, width: usize) -> Vec<Vec<Span<'static>>> {
+    wrap_words(&part.content, width)
+        .into_iter()
+        .map(|piece| vec![Span::styled(piece, part.style)])
+        .collect()
+}
+
 /// A panel with a dim note at the right end of its title.
 fn panel(title: &str, note: &str, t: &Theme) -> Block<'static> {
     let block = boxed(title.to_string(), t);
@@ -183,13 +190,13 @@ fn counts(g: &DnsGroup) -> String {
     out
 }
 
-fn headline(s: &Shown, t: &Theme) -> Vec<Span<'static>> {
+fn headline(s: &Shown, t: &Theme) -> Span<'static> {
     let bold = |c: Color| Style::default().fg(c).add_modifier(Modifier::BOLD);
     if s.measuring {
-        return vec![Span::styled(s.state.clone(), bold(t.accent))];
+        return Span::styled(s.state.clone(), bold(t.accent));
     }
     let Some(r) = s.report() else {
-        return vec![Span::styled(s.state.clone(), bold(t.dim))];
+        return Span::styled(s.state.clone(), bold(t.dim));
     };
     let v = r.verdict.verdict;
     let (mark, c) = match v {
@@ -198,22 +205,21 @@ fn headline(s: &Shown, t: &Theme) -> Vec<Span<'static>> {
         DnsVerdict::NoAnswer | DnsVerdict::ErrorsOnly => ("▲", t.danger),
         _ => ("▲", t.warn),
     };
-    vec![Span::styled(format!("{mark} {}", v.label()), bold(c))]
+    Span::styled(format!("{mark} {}", v.label()), bold(c))
 }
 
-fn resolver_line(s: &Shown, t: &Theme) -> Vec<Span<'static>> {
+fn resolver_value(s: &Shown, t: &Theme) -> Vec<Span<'static>> {
     let used = match s.report() {
         Some(r) => r.resolvers.in_use(),
         None => s.list.as_ref().and_then(|l| l.in_use()),
     };
-    let value = match used {
+    match used {
         Some(d) => vec![
             text(d.address.clone(), t.fg),
             text(format!(" · {} · in use", d.label()), t.dim),
         ],
         None => vec![text("not known", t.dim)],
-    };
-    row("resolver", value, t)
+    }
 }
 
 /// Where the time of a new name goes, in one sentence.
@@ -240,9 +246,12 @@ fn verdict_rows(
     (resolver, path): (bool, bool),
 ) -> Vec<Vec<Span<'static>>> {
     let t = &app.theme;
-    let mut out = vec![headline(s, t)];
+    let mut out = flow(headline(s, t), width);
     if s.measuring && s.report.is_some() {
-        out.push(vec![text("the figures are those of the run before", t.dim)]);
+        out.extend(flow(
+            text("the figures are those of the run before", t.dim),
+            width,
+        ));
     }
     if let Some(r) = s.report() {
         let v = &r.verdict;
@@ -263,9 +272,10 @@ fn verdict_rows(
             ));
         }
         if v.verdict == DnsVerdict::NameMissing {
-            out.push(row(
+            out.extend(folded(
                 "next",
                 vec![text("n sets another test name", t.accent)],
+                width,
                 t,
             ));
         }
@@ -302,11 +312,11 @@ fn verdict_rows(
         out.extend(folded("network", network, width, t));
     }
     if resolver {
-        out.push(resolver_line(s, t));
+        out.extend(folded("resolver", resolver_value(s, t), width, t));
     }
     if path {
         let value = s.report().map_or("not measured".into(), split_text);
-        out.push(row("path", vec![text(value, t.fg)], t));
+        out.extend(folded("path", vec![text(value, t.fg)], width, t));
     }
     if let Some(sig) = app.snap.as_ref().map(|s| &s.signal) {
         out.extend(folded(
@@ -328,8 +338,10 @@ fn resolver_rows(s: &Shown, app: &App, width: usize) -> Vec<Vec<Span<'static>>> 
     let mut out = Vec::new();
     match &s.list {
         None => out.push(vec![text(
-            if app.net.preview || app.net.replay.is_some() {
-                "a preview or replay does not read this host"
+            if app.net.preview {
+                "not read in a preview"
+            } else if app.net.replay.is_some() {
+                "not read in a replay"
             } else {
                 "reading /etc/resolv.conf"
             },
@@ -360,7 +372,7 @@ fn resolver_rows(s: &Shown, app: &App, width: usize) -> Vec<Vec<Span<'static>>> 
                 }
             }
             for p in &list.problems {
-                out.push(vec![text(p.clone(), t.warn)]);
+                out.extend(flow(text(p.clone(), t.warn), width));
             }
         }
     }
@@ -1067,9 +1079,9 @@ fn place(area: Rect, n: DnsNeeds) -> DnsAreas {
 fn one_panel(f: &mut Frame, area: Rect, app: &App, s: &Shown) {
     let t = &app.theme;
     let h = area.height.saturating_sub(2) as usize;
-    let mut rows = vec![headline(s, t)];
+    let mut rows = vec![vec![headline(s, t)]];
     if h >= 5 {
-        rows.push(resolver_line(s, t));
+        rows.push(row("resolver", resolver_value(s, t), t));
     }
     if h >= 6 {
         let value = s.report().map_or("not measured".into(), split_text);
@@ -1351,6 +1363,36 @@ mod tests {
         }
     }
 
+    /// The narrowest verdict and resolver panels wrap what they say: a cut
+    /// verdict could read as another one.
+    #[test]
+    fn no_verdict_is_cut_beside_other_panels() {
+        let mut a = in_state("judged", false, None);
+        a.dns.list.as_mut().unwrap().problems = vec!["/etc/resolv.conf was not readable".into()];
+        for v in [
+            DnsVerdict::NoAnswer,
+            DnsVerdict::ErrorsOnly,
+            DnsVerdict::NotEnough,
+            DnsVerdict::NameMissing,
+            DnsVerdict::FiguresOnly,
+            DnsVerdict::BothFine,
+            DnsVerdict::DnsSlow,
+            DnsVerdict::NetworkSlow,
+            DnsVerdict::BothSlow,
+        ] {
+            let mut s = shown(&a);
+            s.report.as_mut().unwrap().0.verdict.verdict = v;
+            for width in [29, 60] {
+                let rows = verdict_rows(&s, &a, width, (true, true));
+                let rows = rows.into_iter().chain(resolver_rows(&s, &a, width));
+                for r in rows {
+                    let line: String = r.iter().map(|p| p.content.as_ref()).collect();
+                    assert!(width_of(&line) <= width, "{v:?} {width}: {line}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_hidden_setting_folds_the_presets() {
         for (w, h) in SIZES {
@@ -1381,8 +1423,15 @@ mod tests {
             (a.net.preview, a.net.replay) = (replay.is_none(), replay);
             let frame = render_to_string(&a, 200, 50);
             assert!(a.dns.list.is_none());
-            assert!(frame.contains("does not read this host"), "{frame}");
-            assert!(frame.contains("never asks") && !frame.contains("press m ·"));
+            let place = if replay.is_none() {
+                "preview"
+            } else {
+                "replay"
+            };
+            for said in ["not read", "not measured"] {
+                assert!(frame.contains(&format!("{said} in a {place}")), "{frame}");
+            }
+            assert!(!frame.contains("· press m"), "{frame}");
         }
     }
 
