@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod dns;
 pub mod engine;
 pub mod host;
 pub mod probe;

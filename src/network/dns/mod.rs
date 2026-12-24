@@ -1,0 +1,40 @@
+//! DNS as this host sees it: which servers it knows, and how fast the one in
+//! use answers.
+//!
+//! The module takes values (file roots, addresses, a name) and returns a
+//! serialisable result. It draws nothing and opens no router session, so every
+//! front end can share one result; `the_module_imports_no_screen_and_no_router`
+//! holds that.
+
+mod resolvers;
+
+pub use resolvers::{resolvers_from, DnsServer, ResolverKind, ResolverList};
+
+#[cfg(test)]
+mod tests {
+    /// Reads the directory at run time, so a file added later is covered.
+    #[test]
+    fn the_module_imports_no_screen_and_no_router() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/network/dns");
+        // Written in halves so this list does not match itself.
+        let banned = [
+            concat!("rata", "tui"),
+            concat!("Huawei", "Client"),
+            concat!("crate", "::ui"),
+            concat!("crate", "::app"),
+            concat!("crate", "::router"),
+            concat!("crate", "::{"),
+            concat!("super::", "super::super"),
+        ];
+        let mut files = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            files += 1;
+            for word in banned {
+                assert!(!text.contains(word), "{}: {word}", path.display());
+            }
+        }
+        assert!(files >= 2, "only {files} files read");
+    }
+}
