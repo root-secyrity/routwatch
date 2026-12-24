@@ -461,6 +461,9 @@ fn router_rows(app: &App, width: usize, height: usize, wrap: usize) -> Vec<Vec<S
                 t,
             ));
         }
+        None if app.snap.is_none() => {
+            head.push(vec![text("waiting for the first sample", t.dim)]);
+        }
         None => head.push(vec![text(
             "dhcp/settings unavailable on this firmware",
             t.danger,
@@ -1417,6 +1420,15 @@ mod tests {
         let mut a = in_state("none", false, None);
         a.dns.stopped = true;
         assert!(render_to_string(&a, 200, 50).contains("stopped · press m"));
+        // Before the first sample nothing is known about the firmware.
+        for (snap, said) in [
+            (Some(Default::default()), "unavailable on this firmware"),
+            (None, "waiting for the first sample"),
+        ] {
+            a.snap = snap;
+            let frame = render_to_string(&a, 200, 50);
+            assert!(frame.contains(said), "{said}\n{frame}");
+        }
         // A preview and a replay read no file of this host.
         for replay in [None, Some(1)] {
             let mut a = app(false, None);
