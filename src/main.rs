@@ -1742,7 +1742,7 @@ fn run(cli: Cli) -> Result<(), ApiError> {
                 let list = dns::resolvers_from(std::path::Path::new("/"), router.ok());
                 let plan =
                     dns::DnsPlanRun::new(list, router, &name, 53).map_err(ApiError::Usage)?;
-                let (text, answered) = measure_dns_cmd(&plan, json, cli.redact)?;
+                let (text, answered) = measure_dns_cmd(&plan, dns::dns_gate(), json, cli.redact)?;
                 println!("{}", text.trim_end());
                 return if answered {
                     Ok(())
@@ -3030,12 +3030,13 @@ fn router_to_ask(configured: bool, ip: &str) -> Result<std::net::IpAddr, &'stati
 /// Run one DNS measurement: the output, and whether the server answered at all.
 fn measure_dns_cmd(
     plan: &routwatch::network::dns::DnsPlanRun,
+    gate: &routwatch::network::probe::ProbeSupervisor,
     json: bool,
     redact: bool,
 ) -> Result<(String, bool), ApiError> {
-    use routwatch::network::dns::{dns_gate, run_dns};
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut report = run_dns(plan, dns_gate(), &cancel).map_err(ApiError::Config)?;
+    let mut report =
+        routwatch::network::dns::run_dns(plan, gate, &cancel).map_err(ApiError::Config)?;
     if redact {
         report = report.redacted();
     }
@@ -8438,6 +8439,64 @@ mod cli_tests {
         );
     }
 
+    /// The tab and the command judge with one function: the same server gives
+    /// both the same verdict.
+    #[test]
+    fn dns_measure_and_the_tab_agree() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = socket.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 600];
+            while let Ok((n, from)) = server.recv_from(&mut buf) {
+                // Every name is denied, the test name too.
+                buf[2..4].copy_from_slice(&[0x81, 0x83]);
+                let _ = server.send_to(&buf[..n], from);
+            }
+        });
+        let root = std::env::temp_dir().join(format!("routwatch-agree-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), "nameserver 127.0.0.1\n").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut app = routwatch::app::App::new(
+            routwatch::theme::by_name("dark"),
+            routwatch::theme::GraphStyle::Braille,
+            routwatch::app::View::Full,
+            100,
+            2000,
+        );
+        app.select_tab(routwatch::app::Tab::Dns);
+        app.dns.root = root.clone();
+        app.dns.port = port;
+        app.dns.gate = routwatch::network::probe::ProbeSupervisor::new(1);
+        app.begin_dns_measure();
+        while !app.drain_dns() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let plan = routwatch::network::dns::DnsPlanRun::new(
+            routwatch::network::dns::resolvers_from(&root, None),
+            Err("none"),
+            "example.com",
+            port,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (json, _) = super::measure_dns_cmd(&plan, &app.dns.gate, true, true).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let (report, _) = app.dns.report.as_ref().unwrap();
+        let tab = serde_json::to_value(&report.verdict).unwrap();
+        for field in ["verdict", "confidence", "reason", "network"] {
+            assert_eq!(said["verdict"][field], tab[field], "{field}");
+        }
+        assert_eq!(tab["verdict"], "name_missing");
+        assert_eq!(tab["confidence"], "low");
+        let frame = routwatch::ui::render_to_string(&app, 120, 34);
+        let line = "the test name does not exist here";
+        assert!(frame.contains("the test name does not"), "{frame}");
+        assert!(report
+            .text()
+            .starts_with(&format!("verdict        {line} · LOW")));
+    }
+
     /// The files, the run and the output together, against a loopback server.
     #[test]
     fn dns_measure_prints_the_report_and_says_who_answered() {
@@ -8464,12 +8523,16 @@ mod cli_tests {
             p.gap = std::time::Duration::from_millis(1);
             p
         };
-        let run = |port, json, redact| super::measure_dns_cmd(&plan(port), json, redact).unwrap();
+        let gate = routwatch::network::probe::ProbeSupervisor::new(1);
+        let run =
+            |port, json, redact| super::measure_dns_cmd(&plan(port), &gate, json, redact).unwrap();
 
         let (json, answered) = run(port, true, false);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(answered);
         assert_eq!(v["v"], 1);
+        assert_eq!(v["verdict"]["verdict"], "figures_only");
+        assert_eq!(v["verdict"]["network"]["state"], "none");
         assert_eq!(v["resolvers"]["servers"][0]["address"], "127.0.0.1");
         assert_eq!(v["resolvers"]["servers"][0]["kind"], "local");
         assert_eq!(v["warm_up"]["outcome"], "reply");
