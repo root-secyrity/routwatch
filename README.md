@@ -260,7 +260,7 @@ themes ship (`t` cycles them); [`docs/themes.md`](docs/themes.md) and
 
 | Router | Firmware | What was verified |
 |---|---|---|
-| Huawei H122-373 | software 11.0.2.21 (WebUI 11.0.2.1) | every tab, the bands and DNS write path with its read-back, the headless commands, the report export |
+| Huawei H122-373 | software 11.0.2.21 (WebUI 11.0.2.1) | every tab, the bands write path with its read-back, the refusal of a DNS write (this firmware hides the LAN DHCP DNS setting), the headless commands, the report export |
 | any other Huawei CPE | - | **untested**: the read path probes every endpoint and names the ones a firmware refuses |
 
 Runs on Linux (x86_64 and aarch64; static musl, `.deb`, `.rpm`, Arch) and inside WSL2.
@@ -326,8 +326,8 @@ The index of every document: [`docs/README.md`](docs/README.md).
 
 Planned directions, with no date or version number promised:
 
-- **Phase V: DNS Intelligence**: measuring resolvers from this host, and checking the
-  advertised and link servers against each other.
+- **Phase V: DNS Intelligence**: measuring the resolver this host uses, and telling a slow
+  resolver from a slow network.
 - **Phase VI: Contextual Help & Interactive Reference**: help for each tab and Network
   page, searchable, with metric explanations and examples, offline in the terminal.
 - **Phase VII: Mouse Interaction & Interactive Charts**: optional mouse support for tabs,

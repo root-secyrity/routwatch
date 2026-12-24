@@ -261,11 +261,15 @@ why each one is stated instead of hidden.
   writes the router's own LAN address into both slots, which is how the box
   reports itself at rest; the panel calls that state `router as resolver`, not
   "automatic", because the router answering DNS is what `DnsStatus` means here.
+  `DnsStatus` itself is sent back as the router reported it, while the H122-373 web UI
+  sends `0` with two typed servers and `1` when the router answers (`js/dhcp.js`, read
+  2026-12-24), so a firmware that needs the `0` can refuse or ignore typed servers.
 
 - **A firmware without the DHCP DNS row is refused, never attempted**: the live
   H122-373 answers `dhcpsdns_display=0` on `/api/dhcp/feature-switch` and silently
   drops `DnsStatus`, `PrimaryDns` and `SecondaryDns` from an otherwise accepted
-  document, so a write there can only ever end as a mismatch. routwatch reads that
+  document. That was observed for v0.4.5; the record does not say whether `DnsStatus=0`
+  was tried, so it describes that write, not every possible one. routwatch reads that
   flag before writing and stops with "nothing was sent"; the snapshot carries
   `editable: false`, so the DNS tab, the dashboard panel and the confirm modal say
   the setting is absent instead of offering it. A router that does not answer the

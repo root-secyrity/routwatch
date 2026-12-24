@@ -23,17 +23,23 @@ read-only study, and its scope is fixed before the first line of code.
 ### Phase V: DNS Intelligence
 
 Today routwatch reads the DNS servers the router advertises, compares them with the
-ones the live link reports, and changes them through a guarded, verified write. It does
-not measure DNS itself. This phase studies how to answer questions such as:
+ones the live link reports in the privacy audit, and changes them through a guarded,
+verified write on firmware that exposes the setting. It does not measure DNS itself.
+This phase answers one question: is the delay in DNS or in the network?
 
-- how long one resolver takes to answer, measured from this host;
-- whether the advertised servers and the link servers are reachable and agree;
-- which resolver answered a query.
+- the resolvers this host is configured with, IPv4 and IPv6;
+- how long the resolver in use takes, for a repeated name and for new names, which
+  separates the local part from what lies beyond the resolver;
+- the same lookup sent to the router, where the router is not the resolver in use;
+- a verdict beside the network latency, given only from a target outside the local network.
+
+Changing DNS through APN profiles, comparing public providers, DoH and DoT are out of
+scope. A resolver such as pfSense or Pi-hole is measured from outside, never logged in to.
 
 Constraints carried into the phase: no new dependency without a decision, no measurement
 started on its own, no external resolver contacted by tests, query names synthetic or
-chosen by the user, results kept in the existing measurement store and statistics, and
-redaction covering every new field.
+chosen by the user, only the last run kept, in memory, and redaction covering every new
+field.
 
 ### Phase VI: Contextual Help & Interactive Reference
 
