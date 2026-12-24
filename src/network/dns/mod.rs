@@ -8,11 +8,16 @@
 
 mod resolvers;
 mod run;
+mod verdict;
 mod wire;
 
 pub use resolvers::{resolvers_from, DnsServer, ResolverKind, ResolverList};
 pub use run::{
     dns_gate, run_dns, DnsGroup, DnsPlanRun, DnsQuery, DnsReport, DnsSoftware, DnsStats,
+};
+pub use verdict::{
+    is_public_addr, judge_dns, network_reading, DnsConfidence, DnsJudgement, DnsReading,
+    DnsVerdict, DnsVersus,
 };
 pub use wire::{check_test_name, decode_reply, encode_query, DnsDecoded, DnsOutcome, DnsQuestion};
 
@@ -41,6 +46,6 @@ mod tests {
                 assert!(!text.contains(word), "{}: {word}", path.display());
             }
         }
-        assert!(files >= 4, "only {files} files read");
+        assert!(files >= 5, "only {files} files read");
     }
 }

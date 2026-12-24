@@ -1,8 +1,8 @@
 //! One bounded measurement: a fixed list of queries, one at a time.
 
 use super::{
-    check_test_name, decode_reply, encode_query, wire::MAX_MESSAGE, DnsDecoded, DnsOutcome,
-    DnsQuestion, ResolverList,
+    check_test_name, decode_reply, encode_query, judge_dns, wire::MAX_MESSAGE, DnsDecoded,
+    DnsJudgement, DnsOutcome, DnsQuestion, DnsReading, ResolverList,
 };
 use crate::network::probe::{classify_io, ProbeSlot, ProbeSupervisor};
 use crate::network::stats::nearest_rank_sorted;
@@ -86,6 +86,8 @@ impl DnsPlanRun {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DnsQuery {
     pub name: String,
+    /// Wall clock when it was sent, absent when it never was.
+    pub at_unix_ms: Option<u64>,
     pub outcome: DnsOutcome,
     /// Present on an answer only.
     pub ms: Option<f64>,
@@ -114,7 +116,7 @@ pub struct DnsGroup {
 }
 
 impl DnsGroup {
-    fn of(queries: Vec<DnsQuery>) -> DnsGroup {
+    pub(super) fn of(queries: Vec<DnsQuery>) -> DnsGroup {
         let mut outcomes = BTreeMap::new();
         for q in &queries {
             *outcomes.entry(q.outcome).or_insert(0) += 1;
@@ -181,6 +183,9 @@ impl DnsSoftware {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DnsReport {
     pub v: u32,
+    /// Judged without a network reading: only a session that keeps Latency
+    /// samples has one, and it judges again with [`judge_dns`].
+    pub verdict: DnsJudgement,
     pub name: String,
     pub resolvers: ResolverList,
     /// The first query for the name. It fills the cache, so it is in no figure.
@@ -220,6 +225,7 @@ impl DnsReport {
         if let Some(address) = &mut out.router_address {
             mask(address);
         }
+        out.verdict = out.verdict.redacted();
         out.name = "(name)".into();
         let groups = [&mut out.repeated, &mut out.new_names];
         for q in groups
@@ -238,7 +244,26 @@ impl DnsReport {
 
     /// The report as plain lines.
     pub fn text(&self) -> String {
-        let mut out = format!("test name      {}\n", self.name);
+        let v = &self.verdict;
+        let mut out = format!("verdict        {}", v.verdict.label());
+        if let Some(c) = v.confidence {
+            let _ = write!(out, " · {}", c.label());
+        }
+        if let Some(why) = &v.reason {
+            let _ = write!(out, " · {why}");
+        }
+        let _ = writeln!(out, "\nnetwork        {}", v.network.label());
+        if let (Some(beyond), Some(s)) = (v.beyond_ms, &self.repeated.stats) {
+            let _ = writeln!(
+                out,
+                "split          {:.1} ms to the resolver · {beyond:.1} ms beyond it, an estimate",
+                s.median_ms
+            );
+        }
+        if let Some(versus) = v.router {
+            let _ = writeln!(out, "comparison     {}", versus.label());
+        }
+        let _ = writeln!(out, "test name      {}", self.name);
         for s in &self.resolvers.servers {
             let _ = writeln!(
                 out,
@@ -346,8 +371,9 @@ pub fn run_dns(
     let new_names = run.group(plan.server, ours);
     let router = plan.router.ok().map(|to| run.group(to, theirs));
     let (software, text) = run.ask(plan.server, &DnsQuestion::software());
-    Ok(DnsReport {
+    let mut report = DnsReport {
         v: 1,
+        verdict: DnsJudgement::default(),
         name: plan.name.clone(),
         resolvers: plan.list.clone(),
         new_names_look_cached: looks_cached(&repeated, &new_names),
@@ -361,7 +387,9 @@ pub fn run_dns(
             outcome: software.outcome,
             text,
         },
-    })
+    };
+    report.verdict = judge_dns(&report, DnsReading::None);
+    Ok(report)
 }
 
 struct Run<'a> {
@@ -382,6 +410,7 @@ impl Run<'_> {
                 if silent == GIVE_UP {
                     return DnsQuery {
                         name,
+                        at_unix_ms: None,
                         outcome: DnsOutcome::NotSent,
                         ms: None,
                         tcp: false,
@@ -400,6 +429,7 @@ impl Run<'_> {
     fn ask(&mut self, server: SocketAddr, q: &DnsQuestion) -> (DnsQuery, Option<String>) {
         let mut query = DnsQuery {
             name: q.name.clone(),
+            at_unix_ms: None,
             outcome: DnsOutcome::NotSent,
             ms: None,
             tcp: false,
@@ -408,6 +438,7 @@ impl Run<'_> {
         let (Some(id), true) = (id, self.pause()) else {
             return (query, None);
         };
+        query.at_unix_ms = Some(crate::network::unix_ms_now());
         let clock = Clock {
             start: Instant::now(),
             timeout: self.plan.timeout,
@@ -597,6 +628,47 @@ fn connect(
     }
 }
 
+/// A report made of answer times: every query below ten is a timeout.
+#[cfg(test)]
+pub(crate) fn sample_report(repeated: &[f64], new: &[f64], router: Option<&[f64]>) -> DnsReport {
+    let group = |ms: &[f64], label: &str, answer| {
+        DnsGroup::of(
+            (0..GROUP)
+                .map(|i| DnsQuery {
+                    name: format!("{label}{}", "example.com"),
+                    at_unix_ms: Some(1_800_000_000_000 + 1000 * i as u64),
+                    outcome: ms.get(i).map_or(DnsOutcome::Timeout, |_| answer),
+                    ms: ms.get(i).copied(),
+                    tcp: false,
+                })
+                .collect(),
+        )
+    };
+    let (repeated, new_names) = (
+        group(repeated, "", DnsOutcome::Reply),
+        group(new, "0123456789abcdef.", DnsOutcome::Nxdomain),
+    );
+    let mut report = DnsReport {
+        v: 1,
+        verdict: DnsJudgement::default(),
+        name: "example.com".into(),
+        resolvers: ResolverList::default(),
+        new_names_look_cached: looks_cached(&repeated, &new_names),
+        warm_up: repeated.queries[0].clone(),
+        repeated,
+        new_names,
+        router_address: router.map(|_| "192.0.2.1".into()),
+        router: router.map(|ms| group(ms, "fedcba9876543210.", DnsOutcome::Nxdomain)),
+        router_skipped: router.is_none().then_some("no config file names a router"),
+        software: DnsSoftware {
+            outcome: DnsOutcome::Refused,
+            text: None,
+        },
+    };
+    report.verdict = judge_dns(&report, DnsReading::None);
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{DnsServer, ResolverKind};
@@ -776,6 +848,9 @@ mod tests {
         assert_eq!((log[31].1.as_str(), log[31].2), ("version.bind", 16));
 
         assert!(r.warm_up.ms.unwrap() >= 40.0);
+        let sent: Vec<_> = r.repeated.queries.iter().map(|q| q.at_unix_ms).collect();
+        assert!(sent.is_sorted() && sent[0] > r.warm_up.at_unix_ms);
+        assert_eq!(r.verdict, judge_dns(&r, DnsReading::None));
         for g in [&r.repeated, &r.new_names, r.router.as_ref().unwrap()] {
             assert_eq!((g.queries.len(), g.answers), (10, 10));
             let slowest = g.queries.iter().filter_map(|q| q.ms).fold(0.0, f64::max);
@@ -806,6 +881,8 @@ mod tests {
         assert_eq!(outcomes(&r.new_names), want);
         let timed = |q: &&DnsQuery| q.ms.is_some();
         assert_eq!(r.repeated.queries.iter().filter(timed).count(), 0);
+        let sent = |q: &&DnsQuery| q.at_unix_ms.is_some();
+        assert_eq!(r.repeated.queries.iter().filter(sent).count(), 3);
         assert_eq!(r.repeated.outcomes[&NotSent], 7);
         assert_eq!(
             log.lock().unwrap().len(),
@@ -947,6 +1024,7 @@ mod tests {
                 .iter()
                 .map(|v| DnsQuery {
                     name: "example.com".into(),
+                    at_unix_ms: None,
                     outcome: DnsOutcome::Reply,
                     ms: Some(*v),
                     tcp: false,
@@ -956,6 +1034,7 @@ mod tests {
                 10,
                 DnsQuery {
                     name: "example.com".into(),
+                    at_unix_ms: None,
                     outcome: DnsOutcome::Servfail,
                     ms: None,
                     tcp: false,
