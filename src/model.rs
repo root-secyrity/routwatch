@@ -660,8 +660,7 @@ mod tests {
         );
     }
 
-    /// The router's own address in both slots is the state a reset writes, so it carries
-    /// the reset's `DnsStatus`; one slot alone is still a typed pair.
+    /// One slot with the router's address is still a typed pair; spacing does not matter.
     #[test]
     fn the_router_address_twice_is_not_a_typed_dns_pair() {
         let node = crate::xml::parse(LIVE).unwrap();
@@ -679,8 +678,7 @@ mod tests {
         assert_eq!(no_lan.dns_status_for("1.1.1.1", "1.0.0.1"), Some("0"));
     }
 
-    /// `<Name/>` is a present element with an empty body: it takes the value where it
-    /// stands, and the body never names a field twice.
+    /// Every spelling of an empty element takes the value where it stands.
     #[test]
     fn a_self_closing_dns_status_is_replaced_not_duplicated() {
         for empty in [

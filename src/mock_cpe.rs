@@ -53,9 +53,8 @@ pub enum Profile {
     /// are stored, which is the path the refusal must not block.
     DhcpWithDns,
     /// Typed servers are stored only when `DnsStatus` is `0`. Any other value is
-    /// answered `OK` and leaves the router's own address in both slots. The rule
-    /// is the H122-373 web UI's (`js/dhcp.js`, read 2026-12-24); no real device
-    /// was measured doing it, so the behaviour is unverified.
+    /// answered `OK` and leaves the router's own address in both slots. Unverified on
+    /// a real device: `DNS_STATUS_MANUAL` names the source of the rule.
     DhcpDnsStatusGate,
     /// The two addresses are stored and `DnsStatus` keeps the value it had.
     DhcpKeepsDnsStatus,

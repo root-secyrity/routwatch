@@ -256,14 +256,17 @@ why each one is stated instead of hidden.
   panel uses three rows instead of clamping to one and leaving two empty.
 - **The DNS write rewrites the whole DHCP document**: `/api/dhcp/settings` is a
   whole-document endpoint, so routwatch reads it immediately before writing and
-  echoes every field back, changing only `PrimaryDns` and `SecondaryDns`. A
+  echoes every field back, changing only `PrimaryDns`, `SecondaryDns` and `DnsStatus`. A
   setting changed from the web UI in the same second is overwritten. `dns --reset`
   writes the router's own LAN address into both slots, which is how the box
   reports itself at rest; the panel calls that state `router as resolver`, not
   "automatic", because the router answering DNS is what `DnsStatus` means here.
-  `DnsStatus` itself is sent back as the router reported it, while the H122-373 web UI
-  sends `0` with two typed servers and `1` when the router answers (`js/dhcp.js`, read
-  2026-12-24), so a firmware that needs the `0` can refuse or ignore typed servers.
+  `DnsStatus` is sent as `0` with two typed servers and `1` when the router answers, the
+  pair the H122-373 web UI sends (`js/dhcp.js`, read 2026-12-24). A document without the
+  element gets none. The read-back judges the two addresses: when they land and
+  `DnsStatus` does not, the result is a success that opens with `may not survive a
+  restart`, and the other value is never tried. The H122-373 hides this setting, so the
+  behaviour is guarded by the mock tests in `src/write.rs` and unverified on a real device.
 
 - **A firmware without the DHCP DNS row is refused, never attempted**: the live
   H122-373 answers `dhcpsdns_display=0` on `/api/dhcp/feature-switch` and silently

@@ -4,6 +4,20 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## Unreleased
+
+### Fixed
+
+- **A DNS write sends `DnsStatus` with the servers**: `0` for two typed servers and `1` for
+  a reset, as the H122-373 web UI does, instead of the value the router reported. A firmware
+  that reads the flag could keep its own address. A router whose document has no `DnsStatus`
+  gets none, and `dns --dry-run` prints the value in the body. This is unverified on a real
+  device: the H122-373 hides the setting, and a write there is still refused before it is sent.
+- **A half-applied DNS write is sent again**: "already active" needs the two addresses and
+  `DnsStatus`. When the addresses land and the flag does not, the result is a success that
+  warns the setting may not survive a restart.
+- **A self-closing DNS element is replaced in place**, so the body never names a field twice.
+
 ## 0.14.0
 
 **Adaptive operations tabs, one chart engine with router reads that never turn a gap into zero,
