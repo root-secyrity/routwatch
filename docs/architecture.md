@@ -64,11 +64,11 @@ ui (ratatui)   header, tab bar, tab body, status line, overlays
 | router | `router::client`, `router::endpoints`, `router::parse`, `router::bands`, `xml`, `error` | the HTTP client, the endpoint map and capability probe, parsing, band masks, firmware error codes |
 | state | `app`, `model`, `config`, `theme` | the TUI state and its transitions, the snapshot types, the config file, the palettes |
 | router thread | `worker`, `write`, `preflight`, `watch` | tiered reads, the write path verified by read-back, both sides of a pending write, the watch after a band write |
-| host network | `network::engine`, `probe`, `host`, `dns`, `stats`, `store`, `view`, `topology`, `radio`, `speed` | probe jobs and bounded processes, procfs and sysfs tables, the DNS servers of this host and a run that times one, latency statistics, bounded histories, the Network view state, the logical topology, the shared radio history and events, speed-test phases |
+| host network | `network::engine`, `probe`, `host`, `dns`, `stats`, `store`, `view`, `topology`, `radio`, `speed` | probe jobs and bounded processes, procfs and sysfs tables, the DNS servers of this host, a run that times one and its verdict, latency statistics, bounded histories, the Network view state, the logical topology, the shared radio history and events, speed-test phases |
 | analysis | `radio`, `align`, `compare`, `advisor`, `antenna`, `incidents` | quality classes and radio events, the Align engine, cell comparison, band advice, the antenna judgement, incident windows |
 | records on disk | `usage`, `signal_history`, `events`, `cells`, `history`, `record`, `report`, `capabilities`, `config_snapshot`, `privacy_drift`, `output` | the usage ledger, the minute signal log, the observation log, the cells catalog, saved speed runs, recordings, reports, the capability matrix, config fingerprints, the privacy baseline, private file creation |
 | headless | `headless`, `privacy`, `scrub`, `share`, `scan`, `speedtest`, `client_detail`, `completion` | the one-shot commands and their JSON, redaction, the band scan, the speed test, shell completion |
-| drawing | `ui` (`mod`, `tabs`, `dash`, `adapt`, `tiles`, `usage_view`, `hosts_view`, `inbox_view`, `device_view`, `network`, `topology`, `help`, `widgets`) | frame composition and every tab body |
+| drawing | `ui` (`mod`, `tabs`, `dash`, `adapt`, `tiles`, `usage_view`, `hosts_view`, `inbox_view`, `device_view`, `dns_view`, `network`, `topology`, `help`, `widgets`) | frame composition and every tab body |
 | plotting | `ui::chart`, `ui::plot`, `ui::kitty` | see [charts.md](charts.md) |
 | tests only | `mock_cpe`, `contracts`, `test_env` | a fake CPE inside the test binary, the check that keeps `contracts.md` honest, data-directory isolation |
 

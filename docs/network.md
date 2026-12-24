@@ -81,6 +81,8 @@ say one caused the other.
 - **Cancellation**: `x` stops the active runs. A `ping` child is killed and reaped;
   output is read without blocking and capped. A TCP connect is abandoned at the
   deadline and its late answer is discarded.
+- **The DNS tab reads Latency**: its verdict compares DNS with the replies of an outside target
+  measured here (`docs/limits.md`). It starts no probe and writes nothing back.
 - **DNS**: a hostname is resolved off the UI thread with one resolver call at a
   time. Cancelling it is logical: routwatch stops waiting and ignores the result,
   but the system resolver may finish in the background.

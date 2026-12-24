@@ -12,6 +12,16 @@ carries it.
   random names and, when a config file names it, ten to the router, with the known servers and
   the server's software. It opens no router session, sends nothing without the flag, and
   prints text or `--json`. `--redact` hides its servers and names.
+- **The DNS tab says whether a delay comes from DNS or from the network**: `m` measures, `x`
+  stops and `n` sets the test name. The verdict compares new names with an outside Latency
+  target, names its confidence and its reason, and says nothing about the network without such
+  a target. The tab draws where the time goes, a chart per group, the figures and every attempt.
+  Nothing is sent before `m`, and a DNS run and a speed test never overlap.
+
+### Changed
+
+- **The DNS tab keeps its presets in the ROUTER DNS panel**, one row each. Where the firmware
+  hides the setting the list is folded, and `j`, `k`, `Enter` and `a` say so.
 
 ### Fixed
 

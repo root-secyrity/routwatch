@@ -359,6 +359,14 @@ prints), `3` a refused name or no known server.
 ```json
 {
   "v": 1,
+  "verdict": {
+    "verdict": "figures_only",
+    "confidence": null,
+    "reason": null,
+    "network": {"state": "none"},
+    "beyond_ms": 20.3,
+    "router": null
+  },
   "name": "example.com",
   "resolvers": {
     "servers": [
@@ -367,7 +375,8 @@ prints), `3` a refused name or no known server.
     ],
     "problems": []
   },
-  "warm_up": {"name": "example.com", "outcome": "reply", "ms": 21.4, "tcp": false},
+  "warm_up": {"name": "example.com", "at_unix_ms": 1800000000000, "outcome": "reply",
+              "ms": 21.4, "tcp": false},
   "repeated": {
     "answers": 10,
     "outcomes": {"reply": 10},
@@ -389,6 +398,14 @@ like `repeated`. `outcome` is one of `reply`, `nxdomain`, `servfail`, `refused`,
 `local_error`. Only `reply` and `nxdomain` carry `ms`. `stats` is `null` below five
 answers, and `new_names_look_cached` is `null` when either group has no median. `kind`
 is one of `local`, `router`, `gateway`, `link_local`, `private` and `public`.
+`at_unix_ms` is when a query was sent, `null` when it never was.
+
+`verdict.verdict` is one of `no_answer`, `errors_only`, `not_enough`, `name_missing` and
+`figures_only`: the command keeps no Latency history, so `network.state` is always `none`
+and it never judges slow or fine. The DNS tab has that history and adds `both_fine`,
+`dns_slow`, `network_slow` and `both_slow`. `beyond_ms` is the median of the new names less
+that of the repeated one, an estimate, and `null` when it would mislead. `router` is
+`resolver_faster`, `router_faster`, `no_clear_difference` or `null` without a comparison.
 
 If you are publishing the output of `dump` somewhere else, prefer
 `dump --redact` over editing a raw file by hand; see

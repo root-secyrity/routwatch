@@ -3771,8 +3771,7 @@ impl App {
         true
     }
 
-    /// The firmware says it has no LAN DHCP DNS setting, so the preset list is
-    /// folded.
+    /// Folds the preset list ([`DnsInfo::editable`](crate::model::DnsInfo)).
     pub fn dns_setting_hidden(&self) -> bool {
         let dns = self.snap.as_ref().and_then(|s| s.dns.as_ref());
         dns.and_then(|d| d.editable) == Some(false)

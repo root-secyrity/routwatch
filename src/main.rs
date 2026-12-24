@@ -4072,8 +4072,7 @@ fn draw_session(
     Ok(())
 }
 
-/// The keys only the DNS tab has, and the preset keys where the firmware
-/// hides the setting they write.
+/// The keys only the DNS tab has, and the preset keys while the list is folded.
 fn dns_key(app: &mut App, code: KeyCode) -> bool {
     if app.tab != Tab::Dns {
         return false;
@@ -8095,7 +8094,7 @@ mod key_tests {
         let _ = std::fs::remove_dir_all(&app.dns.root);
     }
 
-    /// The logout may take three seconds, and no query may leave in them.
+    /// The logout has a wait of its own, and no query may leave during it.
     #[test]
     fn dns_tab_run_ends_before_the_worker_is_told_to_stop() {
         let src = include_str!("main.rs");
