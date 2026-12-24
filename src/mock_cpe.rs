@@ -52,6 +52,11 @@ pub enum Profile {
     /// A firmware that does expose the page (`dhcpsdns_display=1`): the DNS fields
     /// are stored, which is the path the refusal must not block.
     DhcpWithDns,
+    /// Typed servers are stored only when `DnsStatus` is `0`. Any other value is
+    /// answered `OK` and leaves the router's own address in both slots. The rule
+    /// is the H122-373 web UI's (`js/dhcp.js`, read 2026-12-24); no real device
+    /// was measured doing it, so the behaviour is unverified.
+    DhcpDnsStatusGate,
     /// The H122-373 band write: `POST net/net-mode` applies the payload and then
     /// answers `<code>100006</code>`. The device did what was asked; the code is
     /// noise. A tool that trusts the code calls this a failure.
@@ -133,7 +138,8 @@ impl Profile {
             | Profile::DhcpIgnoresShort
             | Profile::DhcpIgnoresAll
             | Profile::DhcpNoDns
-            | Profile::DhcpWithDns => {
+            | Profile::DhcpWithDns
+            | Profile::DhcpDnsStatusGate => {
                 routes.push(("/api/wlan/host-list", HOST_LIST));
                 routes.push(("/api/lan/HostInfo", HOST_INFO));
             }
@@ -902,6 +908,7 @@ fn serve(
             | Profile::DhcpIgnoresAll
             | Profile::DhcpNoDns
             | Profile::DhcpWithDns
+            | Profile::DhcpDnsStatusGate
     );
 
     let is_sms = matches!(profile, Profile::Sms | Profile::SmsRefusesDelete);
@@ -990,6 +997,11 @@ fn serve(
                 let store_dns = profile != Profile::DhcpNoDns;
                 if let Ok(mut d) = dhcp.lock() {
                     d.apply(&payload, store_dns);
+                    if profile == Profile::DhcpDnsStatusGate && d.dns_status != "0" {
+                        let own = DhcpState::default();
+                        d.primary = own.primary;
+                        d.secondary = own.secondary;
+                    }
                 }
                 (200, "<response>OK</response>".to_string())
             }
