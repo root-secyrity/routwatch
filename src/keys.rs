@@ -157,6 +157,13 @@ impl KeyScope {
         }
     }
 
+    /// The order on the status bar: as [`KeyScope::rank`], and a row of one
+    /// tab before a row several tabs share, so each tab leads with its own keys.
+    fn bar_rank(self) -> (u8, u8) {
+        let own = matches!(self, KeyScope::Tabs(ts) if ts.len() == 1);
+        (self.rank(), u8::from(own))
+    }
+
     /// Whether this row belongs to a tab and so needs the full view.
     fn on_a_tab(self) -> bool {
         matches!(
@@ -389,9 +396,10 @@ pub fn needs_full_view(a: &App, code: KeyCode, mods: KeyModifiers) -> bool {
 pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut rows: Vec<&KeyEntry> = active(a).filter(|e| !e.bar.is_empty()).collect();
     // The most specific rows lead: a Network page's keys before the keys the
-    // whole tab shares, and both before the global ones, so a narrow bar cuts
-    // the general keys first. The sort is stable, so table order holds within.
-    rows.sort_by_key(|e| std::cmp::Reverse(e.scope.rank()));
+    // whole tab shares, a tab's own keys before keys several tabs share, and
+    // all of them before the global ones, so a narrow bar cuts the general
+    // keys first. The sort is stable, so table order holds within.
+    rows.sort_by_key(|e| std::cmp::Reverse(e.scope.bar_rank()));
     let mut own: Vec<&'static str> = Vec::new();
     for e in &rows {
         if e.tail == 0 && !own.contains(&e.bar) {
@@ -688,8 +696,6 @@ const DNS_TABS: &[Tab] = &[Tab::Traffic, Tab::Dns];
 const READERS: &[P] = &[P::Latency, P::Correlation, P::Diagnostics];
 /// The pages that draw a sample cursor over a chart.
 const CHARTS: &[P] = &[P::Latency, P::Correlation];
-/// The pages that list the targets `n` cycles through.
-const TARGETS: &[P] = &[P::Latency, P::Diagnostics];
 const PAGES_ALL: &[P] = &[
     P::Overview,
     P::Latency,
@@ -757,8 +763,6 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- Traffic and DNS ---
     row(&[Plain('d')], "d", Tabs(&[Tab::Traffic]), "d edit DNS", "type DNS servers", "type the DNS pair the router hands out, then y")
         .when(dns_shown),
-    row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "type the DNS pair the router hands out, then y")
-        .when(dns_shown),
     row(&[Key('z'), Shift('d')], "z / D", Tabs(DNS_TABS), "z auto DNS", "back to automatic", "hand out the router's own DNS again, then y; D does the same")
         .when(dns_shown),
     row(&[Key('z'), Key('d')], "d z D", Tabs(DNS_TABS), "", "", "")
@@ -787,7 +791,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Key('w')], "w", Pages(READERS), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
         .in_replay(),
-    row(&[Key('n')], "n", Pages(TARGETS), "n target", "next target", "next target with the same protocol")
+    row(&[Key('n')], "n", Pages(READERS), "n target", "next target", "next target with the same protocol")
         .in_replay(),
     row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
         .in_replay(),
@@ -863,11 +867,12 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('m')], "m", Tabs(&[Tab::Sms]), "m read", "mark read, then y", "mark the open message read on the device; only this key does"),
     row(&[Key('n')], "n", Tabs(&[Tab::Sms]), "n page", "next page", "next inbox page of twenty"),
     row(&[Plain('p')], "p", Tabs(&[Tab::Sms]), "p page", "previous page", "previous inbox page"),
-    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Sms, Tab::Device]), "R inbox", "read the extras", "read the inbox, the SIM state and the data switch now"),
+    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Sms]), "R inbox", "read the inbox", "read the inbox now; the SIM state and the data switch come with it"),
     // --- Device ---
     row(&[Key('x')], "x", Tabs(&[Tab::Device]), "x dump json", "dump to JSON", "dump every endpoint to a JSON file"),
     row(&[Key('b')], "b", Tabs(&[Tab::Device]), "b restart", "restart (type REBOOT)", "restart the router; type REBOOT to confirm"),
     row(&[Shift('w')], "W", Tabs(&[Tab::Device]), "W renew", "renew the WAN address", "renew the WAN address, then y; the connection drops for a few seconds"),
+    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Device]), "R extras", "read the extras", "read the SIM state, the data switch and the Wi-Fi radios now"),
     row(&[Plain('f'), Shift('f')], "f / F", Tabs(&[Tab::Device]), "f/F wifi", "Wi-Fi radio 1 / 2", "switch the first or second Wi-Fi radio, then y; read back to verify"),
     // --- DNS ---
     row(&[Key('m')], "m", Tabs(&[Tab::Dns]), "m measure", "measure DNS", "time this host's DNS server (about 30 queries, sent only by this key)"),
@@ -876,6 +881,8 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dns]), "j/k choose", "choose a preset", "move over the DNS presets")
         .when(dns_shown),
     row(&[ENTER, Key('a')], "Enter / a", Tabs(&[Tab::Dns]), "Enter apply", "apply, then y", "apply the selected preset as a write; the Custom row opens the field")
+        .when(dns_shown),
+    row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "type the DNS pair the router hands out, then y")
         .when(dns_shown),
     row(&[Key('j'), Key('k'), DOWN, UP, ENTER, Key('a')], "j k Enter a", Tabs(&[Tab::Dns]), "", "", "")
         .when(dns_hidden)

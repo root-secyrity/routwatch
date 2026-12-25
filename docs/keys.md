@@ -98,7 +98,7 @@ to paste here.
 | `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
 | `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Latency; replay too | mode of the next Enter: manual, periodic, continuous |
@@ -154,6 +154,7 @@ to paste here.
 | `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
 | `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Correlation; replay too | next metric lane in focus |
@@ -167,7 +168,7 @@ to paste here.
 | `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `a` | Network Diagnostics; replay too | swap the activity and the attempts list where both do not fit |
@@ -197,29 +198,29 @@ to paste here.
 | `m` | SMS | mark the open message read on the device; only this key does |
 | `n` | SMS | next inbox page of twenty |
 | `p` | SMS | previous inbox page |
-| `e / R` | SMS, Device | read the inbox, the SIM state and the data switch now |
+| `e / R` | SMS | read the inbox now; the SIM state and the data switch come with it |
 
 ### DEVICE (Tab 7)
 
 | Key | Where | Action |
 |---|---|---|
-| `e / R` | SMS, Device | read the inbox, the SIM state and the data switch now |
 | `x` | Device | dump every endpoint to a JSON file |
 | `b` | Device | restart the router; type REBOOT to confirm |
 | `W` | Device | renew the WAN address, then y; the connection drops for a few seconds |
+| `e / R` | Device | read the SIM state, the data switch and the Wi-Fi radios now |
 | `f / F` | Device | switch the first or second Wi-Fi radio, then y; read back to verify |
 
 ### DNS (Tab 8)
 
 | Key | Where | Action |
 |---|---|---|
-| `d` | DNS | type the DNS pair the router hands out, then y |
 | `z / D` | Traffic, DNS | hand out the router's own DNS again, then y; D does the same |
 | `m` | DNS | time this host's DNS server (about 30 queries, sent only by this key) |
 | `x` | DNS | stop the DNS measurement and keep the last result; says so when none runs |
 | `n` | DNS | type the domain name the measurement asks for |
 | `j k / ↑ ↓` | DNS | move over the DNS presets |
 | `Enter / a` | DNS | apply the selected preset as a write; the Custom row opens the field |
+| `d` | DNS | type the DNS pair the router hands out, then y |
 
 ### SIGNAL (Tab 9)
 

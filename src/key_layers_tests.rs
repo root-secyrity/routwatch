@@ -421,7 +421,9 @@ fn rich() -> App {
     for i in 0..4 {
         a.log(routwatch::app::LogLevel::Info, format!("line {i}"));
     }
-    for host in ["192.0.2.11", "192.0.2.10"] {
+    // The targets answer far apart, so a key that switches the target changes
+    // every reading drawn from it.
+    for (host, base) in [("192.0.2.11", 20.0), ("192.0.2.10", 180.0)] {
         a.net.target(host).unwrap();
         let target = a.net.key().unwrap().target.clone();
         for i in (1..=20u32).chain(50..=70) {
@@ -436,7 +438,7 @@ fn rich() -> App {
                 1_800_000_000_000 + u64::from(i) * 1000,
                 0,
                 ProbeOutcome::Success,
-                Some(20.0 + f64::from(i % 7)),
+                Some(base + f64::from(i % 7)),
             ));
         }
     }
@@ -1148,6 +1150,77 @@ fn docs_keys_md_is_the_table() {
         let extra: Vec<&str> = got.lines().filter(|l| !want.contains(l)).collect();
         panic!(
             "docs/keys.md differs from the table\nmissing: {missing:#?}\nextra: {extra:#?}\n\nthe block is:\n{want}"
+        );
+    }
+}
+
+/// Each tab's bar leads with the tab's own keys, in the order its hints
+/// have always used, before keys it shares with other tabs and the global ones.
+#[test]
+fn status_bar_leads_with_each_tab_own_keys() {
+    let want: [(Tab, [&str; 3]); 10] = [
+        (Tab::Dashboard, ["j/k", "enter open", "s sort"]),
+        (Tab::Bands, ["space tick", "s save", "a apply"]),
+        (Tab::Traffic, ["d edit DNS", "b reset budget", "z auto DNS"]),
+        (
+            Tab::Network,
+            ["Enter start latency run", "T speed test", "←/→ sub-page"],
+        ),
+        (Tab::Clients, ["j/k", "/ search", "f filter"]),
+        (Tab::Sms, ["j/k", "Enter open", "space mark"]),
+        (Tab::Device, ["x dump json", "b restart", "W renew"]),
+        (Tab::Dns, ["m measure", "x stop", "n test name"]),
+        (Tab::Signal, ["d details", "p ping host", "e report"]),
+        (Tab::Align, ["h scale", "d details", "p ping host"]),
+    ];
+    for (tab, first) in want {
+        let mut a = app();
+        a.select_tab(tab);
+        let (own, _) = keys::status_hints(&a);
+        assert_eq!(own[..3], first, "{tab:?}: {own:?}");
+        // The drawn bar shows them too, in that order.
+        let row = status_row(&a, 200, 40);
+        assert!(row.contains(&first.join(" · ")), "{tab:?}: {row}");
+    }
+    // At 120 columns DNS still names its measurement keys first.
+    let mut a = app();
+    a.select_tab(Tab::Dns);
+    let row = status_row(&a, 120, 40);
+    assert!(row.contains("m measure · x stop · n test name"), "{row}");
+}
+
+/// `n` on Correlation switches the target the lanes read, live and in a
+/// replay, and the drawn reading follows it.
+#[test]
+fn n_on_correlation_switches_the_target() {
+    for replay in [false, true] {
+        let mut a = rich();
+        if replay {
+            a.net.preview = false;
+            a.net.replay = Some(Default::default());
+        }
+        net(4, routwatch::network::view::TopoView::Map)(&mut a);
+        let before = (
+            format!("{:?}", a.net.key()),
+            routwatch::ui::render_to_string(&a, 120, 40),
+        );
+        if replay {
+            replay_key(&mut a, ch('n'));
+        } else {
+            let (tx, _rx) = channel();
+            press(&mut a, &tx, ch('n'));
+        }
+        let after = (
+            format!("{:?}", a.net.key()),
+            routwatch::ui::render_to_string(&a, 120, 40),
+        );
+        assert_ne!(
+            before.0, after.0,
+            "replay {replay}: the target did not change"
+        );
+        assert_ne!(
+            before.1, after.1,
+            "replay {replay}: the frame did not change"
         );
     }
 }

@@ -260,8 +260,6 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// Local, not a router write: no preflight rows, no read-back. One sentence and
-/// two answers.
 /// `x` on Bands asks before a merge preset leaves the config file. The preset
 /// is named, because the cursor that chose it may be off screen.
 fn draw_preset_delete_modal(f: &mut Frame, area: Rect, app: &App, i: usize) {
@@ -302,6 +300,8 @@ fn draw_preset_delete_modal(f: &mut Frame, area: Rect, app: &App, i: usize) {
     );
 }
 
+/// Local, not a router write: no preflight rows, no read-back. One sentence and
+/// two answers.
 fn draw_reset_modal(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let w = area.width.min(54);

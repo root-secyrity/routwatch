@@ -6648,7 +6648,8 @@ mod key_tests {
             a.select_tab(Tab::Network);
             a.net.classic = false;
             a.net.preview = true;
-            for host in ["192.0.2.11", "192.0.2.10"] {
+            // The targets answer far apart, so `n` changes what is drawn.
+            for (host, base) in [("192.0.2.11", 20.0), ("192.0.2.10", 180.0)] {
                 a.net.target(host).unwrap();
                 let target = a.net.key().unwrap().target.clone();
                 for i in (1..=20u32).chain(50..=70) {
@@ -6663,7 +6664,7 @@ mod key_tests {
                         1_800_000_000_000 + u64::from(i) * 1000,
                         0,
                         ProbeOutcome::Success,
-                        Some(20.0 + f64::from(i % 7)),
+                        Some(base + f64::from(i % 7)),
                     ));
                 }
             }
