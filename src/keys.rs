@@ -776,6 +776,20 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('c')], "c", Tabs(NET), "c Classic", "Classic on / off", "toggle Classic, the single-page layout")
         .in_replay(),
     row(&[Key('*')], "*", Tabs(NET), "* rec", "record", "start or stop an interactive recording; a preview or replay says it cannot"),
+    // In a replay these say why they do nothing: there is no live run to
+    // record or cancel.
+    row(&[Key('*')], "*", Tabs(NET), "", "", "")
+        .when(replaying)
+        .in_replay()
+        .quiet(),
+    row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "", "", "")
+        .when(replaying)
+        .in_replay()
+        .quiet(),
+    row(&[Key('x')], "x", Topology(&[T::Path]), "", "", "")
+        .when(replaying)
+        .in_replay()
+        .quiet(),
     // --- Network pages ---
     row(&[Key('x')], "x", Pages(PAGES_ALL), "", "", "")
         .when(runs_to_cancel)

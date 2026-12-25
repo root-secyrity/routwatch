@@ -1224,3 +1224,26 @@ fn n_on_correlation_switches_the_target() {
         );
     }
 }
+
+/// A replay has no live run: `*` and `x` say so instead of doing nothing.
+#[test]
+fn replay_record_and_cancel_say_why_they_do_nothing() {
+    use routwatch::network::view::TopoView as T;
+    for (page, view, k, said) in [
+        (1, T::Map, '*', "nothing live to record here"),
+        (1, T::Map, 'x', "nothing is running to cancel"),
+        (5, T::Map, 'x', "nothing is running to cancel"),
+        (3, T::Path, 'x', "no trace is running"),
+    ] {
+        let mut a = rich();
+        a.net.preview = false;
+        a.net.replay = Some(Default::default());
+        net(page, view)(&mut a);
+        replay_key(&mut a, ch(k));
+        assert_eq!(
+            a.notice.map(|n| n.0).as_deref(),
+            Some(said),
+            "page {page} {view:?} {k}"
+        );
+    }
+}
