@@ -142,7 +142,7 @@
 - **التسجيل**: يسجّل `*` تبويب Network في ملف `.rwr` محجوب الهوية، يعيد `routwatch replay`
   تشغيله دون أي قياس.
 
-التفاصيل: [`docs/network.md`](docs/network.md) · المفاتيح: [`docs/keys.md`](docs/keys.md#network).
+التفاصيل: [`docs/network.md`](docs/network.md) · المفاتيح: [`docs/keys.md`](docs/keys.md#network-tab-4).
 
 ## ذكاء الراديو (Radio Intelligence)
 

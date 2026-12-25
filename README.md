@@ -143,7 +143,7 @@ press `Enter`, and `x` cancels them.
 - **Recording**: `*` records the Network tab to a redacted `.rwr` file that `routwatch
   replay` plays back without probing.
 
-Details: [`docs/network.md`](docs/network.md) · keys: [`docs/keys.md`](docs/keys.md#network).
+Details: [`docs/network.md`](docs/network.md) · keys: [`docs/keys.md`](docs/keys.md#network-tab-4).
 
 ## Radio Intelligence
 

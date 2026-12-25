@@ -11,6 +11,7 @@ use super::WorkerCmd;
 use super::{replay_key, ReplayKey};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use routwatch::app::{App, InputKind, Tab, View};
+use routwatch::keys::{self, KeyEntry};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -350,4 +351,803 @@ fn k4_replay_letters_answer_in_either_case() {
         ReplayKey::Quit,
         "Q quits like q"
     );
+}
+
+// --- the table against the handlers: forward, reverse, the bar, the docs ---
+
+/// Every key a hand reaches: letters in both cases, digits, ASCII
+/// punctuation, the named keys and Ctrl+C.
+fn all_chords() -> Vec<KeyEvent> {
+    let mut out: Vec<KeyEvent> = ('a'..='z')
+        .flat_map(|c| [ch(c), ch(c.to_ascii_uppercase())])
+        .collect();
+    out.extend(('0'..='9').map(ch));
+    out.extend(
+        (' '..='~')
+            .filter(|c| c.is_ascii_punctuation() || *c == ' ')
+            .map(ch),
+    );
+    out.extend(
+        [
+            KeyCode::Esc,
+            KeyCode::Enter,
+            KeyCode::Tab,
+            KeyCode::Backspace,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::Delete,
+            KeyCode::Insert,
+            KeyCode::F(1),
+        ]
+        .map(key),
+    );
+    out.push(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    out.push(ctrl_c());
+    out
+}
+
+/// A session with something behind every key: an inbox, two Wi-Fi radios, a
+/// log, probe samples on two targets, saved speed tests and the intervals of
+/// a run. Synthetic addresses only.
+fn rich() -> App {
+    use routwatch::network::{
+        MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
+    };
+    let mut a = app();
+    a.allow_write = true;
+    let msg = |i: &str| routwatch::model::SmsMessage {
+        index: Some(i.into()),
+        phone: None,
+        content: Some("a synthetic message body".into()),
+        date: None,
+        unread: true,
+    };
+    let radio = |i: &str| routwatch::model::WifiSwitch {
+        index: i.into(),
+        id: String::new(),
+        enabled: Some(true),
+    };
+    a.on_extras(routwatch::model::DeviceExtras {
+        sms_inbox: vec![msg("101"), msg("102")],
+        wifi_radios: vec![radio("0"), radio("1")],
+        ..Default::default()
+    });
+    for i in 0..4 {
+        a.log(routwatch::app::LogLevel::Info, format!("line {i}"));
+    }
+    for host in ["192.0.2.11", "192.0.2.10"] {
+        a.net.target(host).unwrap();
+        let target = a.net.key().unwrap().target.clone();
+        for i in (1..=20u32).chain(50..=70) {
+            a.net.ingest(NetworkSample::new(
+                ProbeRunId(7),
+                i,
+                target.clone(),
+                None,
+                ProbeKind::Icmp,
+                MeasureSource::Replay,
+                MeasurePhase::Standalone,
+                1_800_000_000_000 + u64::from(i) * 1000,
+                0,
+                ProbeOutcome::Success,
+                Some(20.0 + f64::from(i % 7)),
+            ));
+        }
+    }
+    for k in 0..3u64 {
+        let mut e = routwatch::history::Entry::blank();
+        e.download_bps = (40 + 10 * k) as f64 * 1e6;
+        e.started_unix = 1_800_000_000 - 3600 * k;
+        e.ended_unix = e.started_unix + 30;
+        a.history.push(e);
+    }
+    for i in 0..8u64 {
+        a.net.rates.push_back((
+            1_800_000_000_000 + i * 250,
+            30.0 + i as f64,
+            routwatch::speedtest::Phase::Download,
+        ));
+        a.net.rate_avg.push_back((30.0, 1));
+    }
+    a.speed_wall_start = 1_800_000_000_000;
+    a.sms.total = Some(45);
+    let iface = |name: &str| routwatch::network::host::Interface {
+        name: name.into(),
+        index: Some(2),
+        kind: routwatch::network::host::IfKind::Ethernet,
+        state: Some("up".into()),
+        mtu: Some(1500),
+        counters: None,
+        v4: vec![],
+        v6: vec![],
+        master: None,
+    };
+    a.net.set_host(routwatch::network::host::HostFacts {
+        interfaces: vec![iface("eth0"), iface("eth1"), iface("eth2")],
+        ..Default::default()
+    });
+    a.band_cursor = 1;
+    a.dash_sel = 1;
+    a.sms.cursor = 1;
+    a
+}
+
+/// Enough wireless clients that the map folds them into a group.
+fn crowd(a: &mut App) {
+    if let Some(s) = a.snap.as_mut() {
+        s.clients = (0..30)
+            .map(|i| routwatch::model::Client {
+                name: Some(format!("device-{i:03}")),
+                ip: Some(format!("192.168.8.{}", 20 + i)),
+                ..Default::default()
+            })
+            .collect();
+    }
+}
+
+type Setup = Box<dyn Fn(&mut App)>;
+
+/// A place a key can be pressed: a tab, page or Topology view in a view,
+/// with a window open, in a state, or in a replay.
+struct Ctx {
+    name: String,
+    setup: Setup,
+    replay: bool,
+    /// The terminal the frame is drawn in; a short one makes a list scroll.
+    size: (u16, u16),
+}
+
+fn ctx(name: impl Into<String>, setup: impl Fn(&mut App) + 'static) -> Ctx {
+    Ctx {
+        name: name.into(),
+        setup: Box::new(setup),
+        replay: false,
+        size: (120, 40),
+    }
+}
+
+fn on(tab: Tab) -> impl Fn(&mut App) {
+    move |a: &mut App| a.select_tab(tab)
+}
+
+fn net(page: usize, view: routwatch::network::view::TopoView) -> impl Fn(&mut App) {
+    move |a: &mut App| {
+        a.select_tab(Tab::Network);
+        a.net.classic = false;
+        a.net.page = page;
+        a.net.topo.view = view;
+    }
+}
+
+fn hide_dns(a: &mut App) {
+    if let Some(d) = a.snap.as_mut().and_then(|s| s.dns.as_mut()) {
+        d.editable = Some(false);
+    }
+}
+
+fn contexts() -> Vec<Ctx> {
+    use routwatch::network::view::TopoView as T;
+    use routwatch::write::{WriteIntent, WriteState};
+    let mut out = Vec::new();
+    for tab in Tab::ALL {
+        for view in View::ALL {
+            out.push(ctx(format!("{tab:?} {view:?}"), move |a| {
+                a.select_tab(tab);
+                a.view = view;
+            }));
+        }
+    }
+    for page in 0..6 {
+        out.push(ctx(format!("Network page {page}"), net(page, T::Map)));
+    }
+    for view in [T::Host, T::Path] {
+        out.push(ctx(format!("Topology {view:?}"), net(3, view)));
+    }
+    // States a key needs before it has anything to do: a pinned cursor, an
+    // older saved test, a node below the root, a later inbox page.
+    for (name, page, view, keys) in [
+        ("Latency pinned", 1, T::Map, "k"),
+        ("Correlation pinned", 4, T::Map, "k"),
+        ("Speed older test", 2, T::Map, "j"),
+        ("Topology MAP deep", 3, T::Map, "jjj"),
+        ("Topology MAP group", 3, T::Map, ""),
+        ("Topology HOST second", 3, T::Host, "j"),
+        ("Topology PATH later", 3, T::Path, ">"),
+    ] {
+        out.push(ctx(name, move |a| {
+            if name.ends_with("group") {
+                crowd(a);
+            }
+            net(page, view)(a);
+            let (tx, _rx) = channel();
+            for c in keys.chars() {
+                handle_key(a, ch(c), &tx);
+            }
+            // The group is wherever the map puts it: walk down to it.
+            if name.ends_with("group") {
+                let _ = routwatch::ui::render_to_string(a, 120, 40);
+                for _ in 0..80 {
+                    if a.net
+                        .topo
+                        .selected
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("grp:"))
+                    {
+                        break;
+                    }
+                    handle_key(a, key(KeyCode::Down), &tx);
+                }
+                assert!(
+                    a.net
+                        .topo
+                        .selected
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("grp:")),
+                    "no group on the map"
+                );
+            }
+        }));
+    }
+    out.push(ctx("Clients second row", |a| {
+        a.select_tab(Tab::Clients);
+        let (tx, _rx) = channel();
+        handle_key(a, ch('j'), &tx);
+    }));
+    out.push(ctx("SMS page 2", |a| {
+        a.select_tab(Tab::Sms);
+        a.sms.page = 2;
+    }));
+    out.push(ctx("Network Classic", |a| {
+        a.select_tab(Tab::Network);
+        a.net.classic = true;
+    }));
+    for tab in [Tab::Dns, Tab::Traffic] {
+        out.push(ctx(format!("{tab:?} DNS hidden"), move |a| {
+            a.select_tab(tab);
+            hide_dns(a);
+        }));
+    }
+    out.push(ctx("Dns hidden Gauges", |a| {
+        a.select_tab(Tab::Dns);
+        hide_dns(a);
+        a.view = View::Gauges;
+    }));
+    for (name, page) in [("Speed", 2), ("Overview", 0)] {
+        out.push(ctx(format!("{name} with a test running"), move |a| {
+            net(page, T::Map)(a);
+            a.start_speed_test();
+        }));
+    }
+    out.push(ctx("Clients narrowed", |a| {
+        a.select_tab(Tab::Clients);
+        a.client_query = "phone".into();
+    }));
+    out.push(ctx("SMS reading", |a| {
+        a.select_tab(Tab::Sms);
+        a.sms_open();
+    }));
+    out.push(ctx("Bands no preset", |a| {
+        a.select_tab(Tab::Bands);
+        a.preset_cursor = None;
+    }));
+    for tab in [Tab::Dashboard, Tab::Bands] {
+        out.push(ctx(format!("help on {tab:?}"), move |a| {
+            a.select_tab(tab);
+            a.help = true;
+        }));
+    }
+    out.push(ctx("help in Gauges", |a| {
+        a.view = View::Gauges;
+        a.help = true;
+    }));
+    out.push(ctx("feed", |a| a.events_open = true));
+    out.push(ctx("feed entry", |a| {
+        a.events_open = true;
+        a.detail_open = true;
+    }));
+    for tab in [Tab::Align, Tab::Bands] {
+        out.push(ctx(format!("radio details on {tab:?}"), move |a| {
+            a.select_tab(tab);
+            a.radio_details = true;
+        }));
+    }
+    out.push(Ctx {
+        size: (100, 14),
+        ..ctx("radio details, short terminal", |a| {
+            a.select_tab(Tab::Signal);
+            a.radio_details = true;
+        })
+    });
+    out.push(ctx("settings", |a| a.settings_open = true));
+    out.push(ctx("text field", |a| {
+        a.open_input(InputKind::DnsTestName);
+        a.input_push('x');
+    }));
+    out.push(ctx("empty text field", |a| {
+        a.open_input(InputKind::PingHost)
+    }));
+    out.push(ctx("speed confirm", |a| {
+        net(2, T::Map)(a);
+        a.begin_speed_test();
+    }));
+    out.push(ctx("write review", |a| {
+        a.select_tab(Tab::Bands);
+        a.write = WriteState::Confirming(WriteIntent::ResetDns);
+    }));
+    out.push(ctx("budget confirm", |a| {
+        a.select_tab(Tab::Traffic);
+        a.reset_confirm = true;
+    }));
+    out.push(ctx("SMS plan", |a| {
+        a.select_tab(Tab::Sms);
+        a.sms_plan_delete(false);
+    }));
+    out.push(ctx("preset confirm", |a| {
+        a.select_tab(Tab::Bands);
+        a.preset_delete = Some(0);
+    }));
+    for tab in [Tab::Bands, Tab::Dns] {
+        out.push(ctx(format!("settled write on {tab:?}"), move |a| {
+            a.select_tab(tab);
+            a.settle_write(WriteState::Failed {
+                intent: WriteIntent::ResetDns,
+                err: "error 100006".into(),
+            });
+        }));
+    }
+    out.push(ctx("write in flight", |a| {
+        a.write = WriteState::Pending {
+            intent: WriteIntent::ResetDns,
+            since: std::time::Instant::now(),
+        };
+    }));
+    let replays: Vec<(&str, Setup)> = vec![
+        ("replay Dashboard", Box::new(on(Tab::Dashboard))),
+        ("replay Latency", Box::new(net(1, T::Map))),
+        ("replay Correlation", Box::new(net(4, T::Map))),
+        ("replay Topology", Box::new(net(3, T::Map))),
+        (
+            "replay Latency pinned",
+            Box::new(|a: &mut App| {
+                net(1, T::Map)(a);
+                replay_key(a, ch('k'));
+            }),
+        ),
+        (
+            "replay Topology deep",
+            Box::new(|a: &mut App| {
+                net(3, T::Map)(a);
+                for _ in 0..3 {
+                    replay_key(a, ch('j'));
+                }
+            }),
+        ),
+        ("replay Align", Box::new(on(Tab::Align))),
+        (
+            "replay Bands Gauges",
+            Box::new(|a: &mut App| {
+                a.select_tab(Tab::Bands);
+                a.view = View::Gauges;
+            }),
+        ),
+        (
+            "replay paused",
+            Box::new(|a: &mut App| a.replay_paused = true),
+        ),
+        ("replay help", Box::new(|a: &mut App| a.help = true)),
+        (
+            "replay radio details",
+            Box::new(|a: &mut App| {
+                a.select_tab(Tab::Signal);
+                a.radio_details = true;
+            }),
+        ),
+    ];
+    for (name, setup) in replays {
+        out.push(Ctx {
+            name: name.into(),
+            setup: Box::new(move |a| {
+                a.net.preview = false;
+                a.net.replay = Some(Default::default());
+                setup(a);
+            }),
+            replay: true,
+            size: (120, 40),
+        });
+    }
+    out
+}
+
+fn build(c: &Ctx) -> App {
+    super::KEY_SANDBOX.with(|s| s.set(true));
+    let mut a = rich();
+    (c.setup)(&mut a);
+    a
+}
+
+/// What a key can change that some screen does not draw.
+fn unseen(a: &App) -> String {
+    format!(
+        "{:?}",
+        (
+            (&a.band_option, a.sms.page, a.sms.scroll, a.net.pinned()),
+            (&a.net.topo.selected, &a.net.topo.open, a.net.speed_inspect),
+            (a.net.topo.detail, a.net.topo.reread, a.net.attempts_view),
+            (a.net.topo.iface, a.net.topo.segment),
+            (a.client_sel, a.dash_sel, a.dns_preset, a.sms.cursor),
+            (a.band_cursor, a.help_off, a.radio_details_off),
+            (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
+            a.replay_paused,
+        )
+    )
+}
+
+/// Whether `k` changes anything in `c`: the frame, a note, the unseen state,
+/// a worker command, the quit flag, or the replay's next step.
+fn effect(c: &Ctx, k: KeyEvent) -> bool {
+    effect_after(c, None, k)
+}
+
+thread_local! {
+    static STEADY: std::cell::RefCell<std::collections::HashMap<(String, Option<KeyCode>), bool>> =
+        Default::default();
+}
+
+/// The key that undoes a move, so a key that moves back has room to act.
+fn opposite(k: KeyEvent) -> Option<KeyEvent> {
+    Some(match k.code {
+        KeyCode::Char('k') => ch('j'),
+        KeyCode::Up => key(KeyCode::Down),
+        KeyCode::PageUp => key(KeyCode::PageDown),
+        KeyCode::Char('<') => ch('>'),
+        _ => return None,
+    })
+}
+
+/// [`effect`] after `pre` has been pressed in the same context.
+fn effect_after(c: &Ctx, pre: Option<KeyEvent>, k: KeyEvent) -> bool {
+    let mut a = build(c);
+    let _ = routwatch::ui::render_to_string(&a, c.size.0, c.size.1);
+    if let Some(p) = pre {
+        let (tx, _rx) = channel();
+        if c.replay {
+            replay_key(&mut a, p);
+        } else {
+            handle_key(&mut a, p, &tx);
+        }
+        a.quit = false;
+    }
+    let (tx, rx) = channel();
+    let (w, h) = c.size;
+    let frame = routwatch::ui::render_to_string(&a, w, h);
+    // A screen that draws a clock or an animation differs between two
+    // frames with no key at all; its frame is no evidence either way. Asked
+    // once per context and press, then remembered.
+    let steady = STEADY.with(|m| {
+        *m.borrow_mut()
+            .entry((c.name.clone(), pre.map(|p| p.code)))
+            .or_insert_with(|| routwatch::ui::render_to_string(&a, w, h) == frame)
+    });
+    let note = a.notice.as_ref().map(|n| n.1);
+    let state = unseen(&a);
+    let step = if c.replay {
+        matches!(replay_key(&mut a, k), ReplayKey::Quit | ReplayKey::Step)
+    } else {
+        handle_key(&mut a, k, &tx);
+        false
+    };
+    step || a.quit
+        || rx.try_recv().is_ok()
+        || a.notice.as_ref().map(|n| n.1) != note
+        || unseen(&a) != state
+        || (steady && routwatch::ui::render_to_string(&a, w, h) != frame)
+}
+
+fn matching(a: &App, k: KeyEvent) -> Vec<&'static KeyEntry> {
+    keys::active(a)
+        .filter(|e| e.matches(k.code, k.modifiers))
+        .collect()
+}
+
+/// Reverse: a key that changes anything is a key the table names there, or a
+/// tab key outside the full view, which says why it is idle.
+fn reverse(range: std::ops::Range<usize>) {
+    let all = contexts();
+    let mut stray = Vec::new();
+    for c in &all[range.start.min(all.len())..range.end.min(all.len())] {
+        let probe = build(c);
+        for k in all_chords() {
+            let named = !matching(&probe, k).is_empty()
+                || keys::needs_full_view(&probe, k.code, k.modifiers);
+            // A difference is confirmed once before it is reported.
+            if !named && effect(c, k) && effect(c, k) {
+                stray.push(format!("{}: {:?} {:?}", c.name, k.code, k.modifiers));
+            }
+        }
+    }
+    assert!(stray.is_empty(), "keys that act with no row: {stray:#?}");
+}
+
+// The contexts are split so the halves run on separate test threads.
+#[test]
+fn table_reverse_tabs_full_and_gauges() {
+    reverse(0..20);
+}
+
+#[test]
+fn table_reverse_tabs_lite_and_dense() {
+    reverse(20..40);
+}
+
+#[test]
+fn table_reverse_pages_and_states() {
+    reverse(40..62);
+}
+
+#[test]
+fn table_reverse_windows() {
+    reverse(62..80);
+}
+
+#[test]
+fn table_reverse_confirms_and_replay() {
+    reverse(80..200);
+}
+
+/// Rows a test cannot make active without a real probe or trace thread,
+/// which preview refuses to start: listed, never silently skipped.
+const NEEDS_A_THREAD: &[&str] = &["x"];
+
+/// Forward: every row has an effect in some context where it is active, and
+/// so does every chord of it. A row can be a no-op in one state (End when the
+/// chart is already live), so one context is not the test. The table is
+/// split in three so the thirds run on separate test threads.
+#[test]
+fn table_forward_every_row_acts_first_third() {
+    forward(0, 3);
+}
+
+#[test]
+fn table_forward_every_row_acts_second_third() {
+    forward(1, 3);
+}
+
+#[test]
+fn table_forward_every_row_acts_last_third() {
+    forward(2, 3);
+}
+
+fn forward(part: usize, parts: usize) {
+    let mine = |at: usize| at % parts == part;
+    let all = contexts();
+    let mut dead = Vec::new();
+    let mut chord_hit: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut row_seen: std::collections::HashSet<usize> = Default::default();
+    for c in &all {
+        let probe = build(c);
+        for e in keys::active(&probe) {
+            let at = keys::KEY_TABLE
+                .iter()
+                .position(|x| std::ptr::eq(x, e))
+                .unwrap();
+            if !mine(at) {
+                continue;
+            }
+            row_seen.insert(at);
+            let mut any = false;
+            for (n, chord) in e.chords.iter().enumerate() {
+                let Some(k) = chord_event(*chord) else {
+                    continue;
+                };
+                if effect(c, k) || opposite(k).is_some_and(|p| effect_after(c, Some(p), k)) {
+                    any = true;
+                    chord_hit.insert((at, n));
+                }
+            }
+            if any {
+                dead.retain(|d: &String| !d.ends_with(&format!("#{at}")));
+            } else if !row_acted(&chord_hit, at) {
+                dead.push(format!("{}: {} ({}) #{at}", c.name, e.keys, e.place()));
+            }
+        }
+    }
+    dead.retain(|d| {
+        let at: usize = d.rsplit('#').next().unwrap().parse().unwrap();
+        !row_acted(&chord_hit, at)
+    });
+    assert!(dead.is_empty(), "rows with no effect anywhere: {dead:#?}");
+    let mut never = Vec::new();
+    for (at, e) in keys::KEY_TABLE
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| mine(*at))
+    {
+        if !row_seen.contains(&at) {
+            if e.full.is_empty() && NEEDS_A_THREAD.contains(&e.keys) {
+                continue;
+            }
+            never.push(format!("row never active: {} ({})", e.keys, e.place()));
+            continue;
+        }
+        for (n, chord) in e.chords.iter().enumerate() {
+            if chord_event(*chord).is_some() && !chord_hit.contains(&(at, n)) {
+                never.push(format!(
+                    "{chord:?} of {} ({}) never acts",
+                    e.keys,
+                    e.place()
+                ));
+            }
+        }
+    }
+    assert!(never.is_empty(), "{never:#?}");
+}
+
+fn row_acted(hit: &std::collections::HashSet<(usize, usize)>, at: usize) -> bool {
+    hit.iter().any(|(r, _)| *r == at)
+}
+
+/// A key event for a chord; `Typed` is any letter.
+fn chord_event(c: keys::Chord) -> Option<KeyEvent> {
+    use keys::Chord::*;
+    Some(match c {
+        Key(c) | Plain(c) => ch(c),
+        Shift(c) => ch(c.to_ascii_uppercase()),
+        Ctrl(c) => KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+        Code(KeyCode::BackTab) => KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        Code(code) => key(code),
+        Typed => ch('w'),
+    })
+}
+
+/// The bar, read back from the frame: every key text it draws belongs to a
+/// row that answers in that context, and one of that row's chords is admitted
+/// there. That each row acts is [`forward`]; together
+/// they say the bar offers no key the screen drops.
+#[test]
+fn status_every_key_on_the_bar_answers() {
+    let mut wrong = Vec::new();
+    let mut drawn_any = 0;
+    for c in contexts() {
+        let probe = build(&c);
+        let frame = routwatch::ui::render_to_string(&probe, 300, 40);
+        let row = frame.lines().last().unwrap_or_default().to_string();
+        let texts: Vec<&str> = keys::KEY_TABLE
+            .iter()
+            .map(|e| e.bar)
+            .filter(|b| !b.is_empty())
+            .collect();
+        for text in texts {
+            // A bar text is drawn between separators, never as part of another.
+            let drawn = [" · ", " Replay · "]
+                .iter()
+                .any(|sep| row.contains(&format!("{sep}{text} ·")))
+                || row.trim_end().ends_with(&format!(" · {text}"));
+            if !drawn {
+                continue;
+            }
+            drawn_any += 1;
+            let answers = keys::active(&probe).filter(|e| e.bar == text).any(|e| {
+                e.chords
+                    .iter()
+                    .filter_map(|c| chord_event(*c))
+                    .any(|k| keys::admit(&probe, k.code, k.modifiers) == keys::Admit::Yes)
+            });
+            if !answers {
+                wrong.push(format!("{}: {text:?} in {row:?}", c.name));
+            }
+        }
+    }
+    assert!(drawn_any > 100, "the bars drew {drawn_any} keys");
+    assert!(
+        wrong.is_empty(),
+        "keys on the bar that do not answer: {wrong:#?}"
+    );
+}
+
+// --- decision 9 and 10: one name for the DNS reset, and a hidden setting ---
+
+#[test]
+fn dns_reset_is_z_on_the_bar_and_d_upper_resets() {
+    for tab in [Tab::Traffic, Tab::Dns] {
+        let mut a = app();
+        a.select_tab(tab);
+        let row = status_row(&a, 300, 40);
+        assert!(row.contains("z auto DNS"), "{tab:?}: {row}");
+        assert!(!row.contains("D auto"), "{tab:?}: {row}");
+        let (tx, _rx) = channel();
+        // An upper-case D without the Shift flag is still the reset.
+        press(&mut a, &tx, key(KeyCode::Char('D')));
+        assert!(a.input.is_none(), "{tab:?}: D opened the edit field");
+        assert!(
+            matches!(
+                a.write.intent(),
+                Some(routwatch::write::WriteIntent::ResetDns)
+            ),
+            "{tab:?}: D stages the reset z stages"
+        );
+    }
+}
+
+#[test]
+fn dns_hidden_setting_says_so_and_leaves_the_bar() {
+    for tab in [Tab::Traffic, Tab::Dns] {
+        let mut a = app();
+        a.select_tab(tab);
+        hide_dns(&mut a);
+        let row = status_row(&a, 300, 40);
+        for gone in ["d type", "d edit DNS", "z auto DNS"] {
+            assert!(!row.contains(gone), "{tab:?}: {gone} on {row}");
+        }
+        for k in [ch('d'), ch('z'), ch('D')] {
+            let (tx, _rx) = channel();
+            let mut b = app();
+            b.select_tab(tab);
+            hide_dns(&mut b);
+            press(&mut b, &tx, k);
+            assert!(b.input.is_none() && b.write.intent().is_none(), "{k:?}");
+            let said = b.notice.map(|n| n.0).unwrap_or_default();
+            assert_eq!(said, "this router hides its DNS setting", "{tab:?} {k:?}");
+        }
+    }
+}
+
+// --- the acceptance line: the help sends nothing of its own ---
+
+#[test]
+fn no_request_from_the_help() {
+    // Opening, scrolling and closing the help sends nothing, on every tab.
+    for tab in Tab::ALL {
+        let (tx, rx) = channel();
+        let mut a = rich();
+        a.extras = None;
+        a.select_tab(tab);
+        for k in [ch('?'), ch('j'), key(KeyCode::PageDown), ch('k'), ch('?')] {
+            press(&mut a, &tx, k);
+        }
+        assert_eq!(sent(&rx), Vec::<String>::new(), "{tab:?}");
+    }
+    // The same switch with and without a window open sends the same commands.
+    for open in ["none", "help", "feed"] {
+        for k in [ch('6'), ch('7'), ch('0'), key(KeyCode::Tab)] {
+            let run = |open: &str| {
+                let (tx, rx) = channel();
+                let mut a = rich();
+                a.extras = None;
+                match open {
+                    "help" => a.help = true,
+                    "feed" => a.events_open = true,
+                    _ => {}
+                }
+                press(&mut a, &tx, k);
+                (sent(&rx), a.tab)
+            };
+            assert_eq!(run(open), run("none"), "{open} {k:?}");
+        }
+    }
+}
+
+// --- docs/keys.md lists the table, and the table lists docs/keys.md ---
+
+#[test]
+fn docs_keys_md_is_the_table() {
+    let doc = include_str!("../docs/keys.md");
+    let want = keys::docs_table();
+    let begin = "<!-- keys:begin -->\n";
+    let end = "<!-- keys:end -->";
+    let at = doc.find(begin).expect("the generated block begins") + begin.len();
+    let to = doc[at..].find(end).expect("the generated block ends") + at;
+    let got = &doc[at..to];
+    if got != want {
+        let missing: Vec<&str> = want.lines().filter(|l| !got.contains(l)).collect();
+        let extra: Vec<&str> = got.lines().filter(|l| !want.contains(l)).collect();
+        panic!(
+            "docs/keys.md differs from the table\nmissing: {missing:#?}\nextra: {extra:#?}\n\nthe block is:\n{want}"
+        );
+    }
 }

@@ -541,6 +541,33 @@ fn probe() -> App {
     )
 }
 
+/// The tables of `docs/keys.md`: one per section of the `?` list, then the
+/// replay's own keys. A test holds the file to this text.
+pub fn docs_table() -> String {
+    let mut out = String::new();
+    let mut sections: Vec<(&str, Vec<&KeyEntry>)> = table_rows(false)
+        .iter()
+        .map(|(h, r)| (*h, r.clone()))
+        .collect();
+    sections.push((
+        "REPLAY",
+        KEY_TABLE
+            .iter()
+            .filter(|e| matches!(e.scope, KeyScope::Replay) && !e.full.is_empty())
+            .collect(),
+    ));
+    for (head, rows) in sections {
+        out.push_str(&format!(
+            "\n### {head}\n\n| Key | Where | Action |\n|---|---|---|\n"
+        ));
+        for e in rows {
+            out.push_str(&format!("| `{}` | {} | {} |\n", e.keys, e.place(), e.full));
+        }
+    }
+    out.push('\n');
+    out
+}
+
 // --- the conditions a row can need ---
 
 fn always(_: &App) -> bool {

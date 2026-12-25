@@ -2,7 +2,7 @@
 
 This file answers: what the Network section measures, how each sub-page reads its
 data, how a probe starts and stops, and what a recording keeps. Keys are listed in
-[keys.md](keys.md#network); the limits are collected in [limits.md](limits.md#network-measurements).
+[keys.md](keys.md#network-tab-4); the limits are collected in [limits.md](limits.md#network-measurements).
 
 ## What it is
 

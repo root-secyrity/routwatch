@@ -197,7 +197,7 @@ jobs:
           cd "$RUNNER_TEMP/crate"
           list="$RUNNER_TEMP/crate-files.txt"
           cargo package --list --locked > "$list"
-          if grep -vE '^(src/|tests/|fixtures/|(docs/contracts\.md|Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json|README\.md|LICENSE|NOTICE)$)' "$list"; then
+          if grep -vE '^(src/|tests/|fixtures/|(docs/contracts\.md|docs/keys\.md|Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json|README\.md|LICENSE|NOTICE)$)' "$list"; then
             echo "these paths would ship to crates.io: add them to the allowlist or to exclude in Cargo.toml"
             exit 1
           fi
