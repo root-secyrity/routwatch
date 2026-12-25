@@ -414,6 +414,16 @@ pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
 /// A heading of the `?` list and the rows under it.
 pub type Section = (&'static str, Vec<&'static KeyEntry>);
 
+/// A heading of the `?` list split into what the help draws on the title
+/// colour and the dim tag after it: `BANDS (Tab 2)` is `BANDS` and `2`,
+/// `SETTINGS (overlay)` is `SETTINGS` and `overlay`.
+pub fn section_parts(head: &str) -> (&str, &str) {
+    match head.strip_suffix(')').and_then(|h| h.split_once(" (")) {
+        Some((title, tag)) => (title, tag.strip_prefix("Tab ").unwrap_or(tag)),
+        None => (head, ""),
+    }
+}
+
 /// The sections of the `?` list, each with its rows, in the order it is shown.
 /// A replay lists only the keys a replay answers to. Built once per process.
 pub fn table_rows(replay: bool) -> &'static [Section] {
@@ -626,12 +636,6 @@ fn not_sms(a: &App) -> bool {
 fn report_tab(a: &App) -> bool {
     !matches!(a.tab, Tab::Sms | Tab::Device)
 }
-fn shift_settings(a: &App) -> bool {
-    a.tab != Tab::Bands
-}
-fn plain_settings(a: &App) -> bool {
-    !matches!(a.tab, Tab::Bands | Tab::Clients | Tab::Dashboard)
-}
 fn quits(a: &App) -> bool {
     !matches!(top_layer(a), KeyLayer::Input | KeyLayer::Busy)
 }
@@ -711,15 +715,15 @@ const OVERLAYS: &[KeyLayer] = &[KeyLayer::Help, KeyLayer::Events, KeyLayer::Radi
 /// scope, not by position (see [`admit`]).
 pub static KEY_TABLE: &[KeyEntry] = &[
     // --- every window ---
-    row(&[Key('q')], "q", Anywhere, "q quit", "quit", "quit (logs out); typed as a letter in a text field, refused while a write is in flight")
+    row(&[Key('q')], "q", Anywhere, "q quit", "quit", "quit (logs out); a letter in a text field, refused while a write is in flight")
         .when(quits)
         .tail(2)
         .in_replay(),
-    row(&[Ctrl('c')], "Ctrl+C", Anywhere, "", "quit", "quit from any window, a text field included; while a write is in flight it says why it waits")
+    row(&[Ctrl('c')], "Ctrl+C", Anywhere, "", "quit", "quit from any window, a text field too; during a write it says why it waits")
         .when(ctrl_quits)
         .in_replay(),
     // --- the screen, any view ---
-    row(SWITCH, "0..9 / Tab", Global, "", "switch section", "jump to a section (0 is the tenth); Tab and Shift+Tab go to the next and previous; leaves gauges, lite and dense")
+    row(SWITCH, "0..9 / Tab", Global, "", "switch section", "jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense")
         .in_replay(),
     row(&[Key('?')], "?", Global, "? help", "this help", "open this help on the keys of the section in view")
         .tail(3)
@@ -736,11 +740,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Shift('p')], "P", Global, "P pause", "pause / resume", "pause or resume polling"),
     row(&[Key('t')], "t", Global, "t theme", "theme: next", "next colour theme"),
     row(&[Key('['), Key(']')], "[ / ]", Global, "", "refresh period", "refresh period in 0.5 s steps"),
-    row(&[Key(',')], ",", Global, ", settings", "settings", "open the settings: theme, view, refresh, budget, report identity"),
-    row(&[Shift('s')], "S", Global, "", "settings", "open the settings (on Bands only , does)")
-        .when(shift_settings),
-    row(&[Plain('s')], "s", Global, "", "settings", "open the settings where s has no tab meaning (not Bands, Clients, Dashboard)")
-        .when(plain_settings),
+    // A tab row that owns `s` or `S` outranks this one (Bands, Dashboard and
+    // Clients), so `,` is the one way in that answers on every tab.
+    row(&[Key(','), Shift('s'), Plain('s')], ", S s", Global, ", settings", "settings", "open the settings; S and s too where the section has no use for them"),
     row(&[ESC], "Esc", Global, "Esc stop test", "stop the speed test", "stop the running speed test when no window is open")
         .when(speed_running),
     // --- Dashboard ---
@@ -919,9 +921,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('i')], "i", Layers(&[KeyLayer::Settings]), "i identity", "report identity", "include the device identity in the next report, or not"),
     row(&[Key('w')], "w", Layers(&[KeyLayer::Settings]), "w save", "save", "save the settings to the config file"),
     // --- help ---
-    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k scroll", "scroll", "scroll one row")
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k move", "move", "move the selected row; the window follows it")
         .in_replay(),
-    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "scroll a page", "scroll one window")
+    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
         .in_replay(),
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
         .in_replay(),

@@ -135,8 +135,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_status(f, status, app);
     }
 
+    // The help takes the body only: the header, the tabs and the status row
+    // stay as they are, so the session and the keys that answer stay in view.
     if app.help {
-        draw_help(f, area, app);
+        help::draw_screen(f, body, app, area.height);
     }
     if app.events_open {
         draw_events(f, area, app);
@@ -1212,18 +1214,6 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
                 .border_style(Style::default().fg(t.accent)),
         ),
         rect,
-    );
-}
-
-fn draw_help(f: &mut Frame, area: Rect, app: &App) {
-    help::draw_scoped(
-        f,
-        area,
-        &app.theme,
-        app.allow_write,
-        app.help_off,
-        &app.help_cap,
-        &help::rows_for(app.net.replay.is_some()),
     );
 }
 
@@ -4765,23 +4755,22 @@ mod tests {
 
     #[test]
     fn help_uses_the_room_a_wide_terminal_has() {
-        // The panel must use the width it is given: the short rows are what a
-        // narrow terminal sees, so a needle that only exists in the full text
-        // proves the room was used. 120 columns draw the list on more lines than a
-        // 30 row terminal holds, so it shows the first window and every needle has to come
-        // from inside it.
-        let text = help_frame(120, 30, false);
+        // A column must use the width it is given: the short rows are what a
+        // narrow column sees, so a needle that only exists in the full text
+        // proves the room was used. Each of the two columns at 212 columns has
+        // that room; the list is longer than one screen, so the window says so.
+        let text = help_frame(212, 68, false);
         for needle in [
             "quit (logs out)",
-            "a text field included",
+            "a text field too",
             "0 is the tenth",
             "on the keys of the section in view",
         ] {
             assert!(text.contains(needle), "help lost {needle:?}\n{text}");
         }
         assert!(
-            text.contains("rows 1-"),
-            "the window must say where it is\n{text}"
+            text.contains("more rows"),
+            "the window must say what it hides\n{text}"
         );
     }
 
@@ -4802,19 +4791,21 @@ mod tests {
 
     #[test]
     fn help_keeps_quit_and_the_help_key_on_a_short_screen() {
-        // 60x20 has room for 17 body lines; the window takes 16 of them and the
-        // last line names where the reader is, so the cut is announced instead
-        // of the rows vanishing.
-        let text = help_frame(60, 20, false);
+        // 60x20 shows the first window of the list, and the last line counts
+        // the rows below it, so the cut is announced instead of the rows
+        // vanishing. The count is the list's own, never a hand-written number.
+        let mut app = fixture_app();
+        app.help = true;
+        let text = render_to_string(&app, 60, 20);
         assert!(text.contains("quit"), "the q row must survive\n{text}");
         assert!(text.contains("this help"), "the ? row must survive\n{text}");
-        // The total is the key list's own length, so a new row never leaves a
-        // hand-written number behind.
-        let total = crate::ui::help::rows().len();
+        let shown = app.help_cap.get() as usize;
+        let keys = crate::ui::help::key_rows().len();
         assert!(
-            text.contains(&format!("rows 1-16 of {total}")),
-            "the window must say where it is\n{text}"
+            text.contains(&format!("▼ {} more rows", keys - shown)),
+            "the window must count what it hides\n{text}"
         );
+        assert!(!text.contains("above"), "nothing is above the top\n{text}");
     }
 
     #[test]
@@ -4831,27 +4822,22 @@ mod tests {
         assert_eq!(after, ' ', "the key column collided: {line}");
     }
 
-    /// The overlay names the build it belongs to: the key list is the first
-    /// place a lost user opens, and the version is read from its border rather
-    /// than from a flag. The number sits in the border row, so the row count
-    /// and the wrapped descriptions below it are untouched.
+    /// The help names the build it belongs to: the key list is the first
+    /// place a lost user opens, and the version is read from its top line
+    /// rather than from a flag, at the widths where the header drops it.
     #[test]
     fn the_help_title_prints_the_version() {
         let want = format!("v{}", env!("CARGO_PKG_VERSION"));
         for (w, h) in [(60u16, 20u16), (120, 30)] {
             let text = help_frame(w, h, false);
-            let border = text
+            let top = text
                 .lines()
-                .find(|l| l.contains("keys"))
-                .expect("the border row of the overlay")
+                .find(|l| l.starts_with(" HELP"))
+                .expect("the top line of the help")
                 .to_string();
             assert!(
-                border.contains(&want),
-                "the overlay border hid the version at {w}x{h}: {border}"
-            );
-            assert!(
-                border.contains('─'),
-                "the version must sit in the border row, not in a key row: {border}"
+                top.contains(&want),
+                "the help hid the version at {w}x{h}: {top}"
             );
         }
     }
@@ -4944,10 +4930,15 @@ mod tests {
         assert!(rows_under > 0, "the last section has no row under it");
     }
 
+    /// Whether a help frame hides rows: its window line counts them.
+    fn hides_rows(text: &str) -> bool {
+        text.contains("more rows") || text.contains("more row:") || text.contains("above")
+    }
+
     /// The first height at `w` columns that draws the whole wrapped list.
     fn whole_list_height(w: u16) -> u16 {
         (20..1000u16)
-            .find(|h| !help_frame(w, *h, false).contains("rows 1-"))
+            .find(|h| !hides_rows(&help_frame(w, *h, false)))
             .expect("some height holds the whole list")
     }
 
@@ -4956,23 +4947,26 @@ mod tests {
     #[test]
     fn the_help_groups_the_keys_under_a_heading() {
         // Wrapping makes the list taller than its source rows, so the whole
-        // list needs the drawn height, not the row count.
-        let text = help_frame(120, whole_list_height(120), false);
+        // list needs the drawn height, not the row count. One column, so the
+        // order on screen is the order of the list.
+        let w = crate::ui::help::TWO_COLUMNS - 1;
+        let text = help_frame(w, whole_list_height(w), false);
         let lines: Vec<&str> = text.lines().collect();
         let mut at = 0usize;
         for row in crate::ui::help::rows() {
             if let crate::ui::help::HelpRow::Heading(t) = row {
+                let label = format!(" {} ", crate::keys::section_parts(t).0);
                 let found = lines
                     .iter()
                     .skip(at)
-                    .position(|l| l.contains(t))
+                    .position(|l| l.starts_with(&label))
                     .unwrap_or_else(|| panic!("the section {t:?} is not drawn\n{text}"));
                 at += found + 1;
             }
         }
         let net = lines
             .iter()
-            .position(|l| l.contains("NETWORK (Tab 4)"))
+            .position(|l| l.starts_with(" NETWORK  4 "))
             .expect("the network section");
         assert!(
             lines[net + 1].contains("speed test through this host"),
@@ -4995,26 +4989,18 @@ mod tests {
     }
 
     /// A description that does not fit wraps, it is never cut to an ellipsis.
-    /// The narrowest panel fills the frame, so the frame is
-    /// the panel; at 34x65 the wrapped list is drawn whole, and only the last line
-    /// (the footer, one sentence rather than a description) may still be cut.
+    /// At 34 columns the help is one column as wide as the body; at the height
+    /// that holds the whole wrapped list no line of the help ends cut. The
+    /// header, the tab bar and the status row are not the help's.
     #[test]
     fn the_help_never_cuts_a_description_it_can_wrap() {
         let text = help_frame(34, whole_list_height(34), false);
-        assert!(
-            !text.contains("rows "),
-            "the frame must hold the whole wrapped list\n{text}"
-        );
-        let panel: Vec<&str> = text
-            .lines()
-            .filter(|l| l.starts_with('│') && l.ends_with('│'))
-            .collect();
-        let body = &panel[..panel.len() - 1];
-        for line in body {
-            let drawn = line.trim_end_matches('│');
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() > 3);
+        for line in &lines[2..lines.len() - 1] {
             assert!(
-                !drawn.trim_end().ends_with('…'),
-                "a description was cut, not wrapped: {line:?}"
+                !line.trim_end().ends_with('…'),
+                "a help line was cut, not wrapped: {line:?}"
             );
         }
     }
@@ -5031,7 +5017,7 @@ mod tests {
         let fit = whole_list_height(120);
         let short = help_frame(120, fit - 1, false);
         assert!(
-            short.contains("rows 1-"),
+            hides_rows(&short),
             "one row less must window the list\n{short}"
         );
     }
@@ -5044,10 +5030,20 @@ mod tests {
         app.help = true;
         let top = render_to_string(&app, 60, 20);
         assert!(top.contains("GLOBAL KEYS"), "{top}");
-        assert_eq!(
-            app.help_cap.get(),
-            16,
-            "the renderer must tell the keys how many lines fit"
+        // The renderer tells the keys how many rows one page shows: the key
+        // rows drawn in this frame.
+        let drawn = crate::ui::help::key_rows()
+            .iter()
+            .filter(|k| {
+                top.lines()
+                    .any(|l| l.starts_with(&format!(" {:<12} ", k.keys)))
+            })
+            .count();
+        assert!(app.help_cap.get() > 0);
+        assert!(
+            usize::from(app.help_cap.get()) <= drawn,
+            "the page is the rows drawn: {} of {drawn}",
+            app.help_cap.get()
         );
         let last = crate::ui::help::rows()
             .into_iter()
@@ -5063,12 +5059,10 @@ mod tests {
         );
         app.help_off = u16::MAX;
         let end = render_to_string(&app, 60, 20);
-        assert!(end.contains(last), "{end}");
-        let total = crate::ui::help::rows().len();
-        assert!(
-            end.contains(&format!("rows {}-{total} of {total}", total - 15)),
-            "{end}"
-        );
+        let (label, _) = crate::keys::section_parts(last);
+        assert!(end.contains(label), "{end}");
+        assert!(end.contains("rows above"), "{end}");
+        assert!(!end.contains("more row"), "{end}");
         assert!(!end.contains("GLOBAL KEYS"), "{end}");
     }
 
@@ -5102,6 +5096,81 @@ mod tests {
             assert!(row > last, "{tab:?} at row {row} sits above row {last}");
             last = row;
         }
+    }
+
+    /// The help takes the body only: the header and the tab bar draw as they
+    /// do without it, and the status row names the help's own keys.
+    #[test]
+    fn the_help_keeps_the_bars_and_fills_the_body() {
+        let digits = |l: &str| {
+            l.chars()
+                .filter(|c| !c.is_ascii_digit())
+                .collect::<String>()
+        };
+        for tab in Tab::ALL {
+            let mut app = fixture_app();
+            app.tab = tab;
+            let closed = render_to_string(&app, 120, 40);
+            app.help = true;
+            let open = render_to_string(&app, 120, 40);
+            let (c, o): (Vec<&str>, Vec<&str>) = (closed.lines().collect(), open.lines().collect());
+            assert_eq!(digits(c[0]), digits(o[0]), "{tab:?}: the header moved");
+            assert_eq!(c[1], o[1], "{tab:?}: the tab bar moved");
+            assert!(o[2].starts_with(" HELP"), "{tab:?}: {}", o[2]);
+            let status = o.last().expect("a status row");
+            assert!(status.contains("j/k move"), "{tab:?}: {status}");
+        }
+    }
+
+    /// No help line is cut at 80x24, on any tab, in any palette, ASCII
+    /// included; 60x12 still draws the help with a key row and its window line.
+    #[test]
+    fn the_help_fits_80x24_and_draws_at_60x12() {
+        for name in crate::theme::names() {
+            for ascii in [false, true] {
+                for tab in Tab::ALL {
+                    let mut app = fixture_app();
+                    app.theme = crate::theme::Theme::get(name);
+                    if ascii {
+                        app.graph = crate::theme::GraphStyle::Ascii;
+                    }
+                    app.tab = tab;
+                    app.help = true;
+                    let text = render_to_string(&app, 80, 24);
+                    let lines: Vec<&str> = text.lines().collect();
+                    for line in &lines[2..lines.len() - 1] {
+                        assert!(
+                            !line.trim_end().ends_with('…'),
+                            "{name} {tab:?}: cut at 80x24: {line:?}"
+                        );
+                        if ascii {
+                            assert!(
+                                !line.contains('─') && !line.contains('▼') && !line.contains('▲'),
+                                "{name} {tab:?}: not ASCII: {line:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut app = fixture_app();
+        app.help = true;
+        let small = render_to_string(&app, 60, 12);
+        assert!(small.contains(" HELP"), "{small}");
+        assert!(small.contains("quit"), "{small}");
+        assert!(small.contains("more rows"), "{small}");
+    }
+
+    /// From 100 columns the blocks sit in two columns: one line carries two
+    /// headings. One column less, never.
+    #[test]
+    fn the_help_takes_two_columns_from_100() {
+        let two = crate::ui::help::TWO_COLUMNS;
+        let headings = |l: &str| l.matches(" ──").count();
+        let wide = help_frame(two, 40, false);
+        assert!(wide.lines().any(|l| headings(l) == 2), "{wide}");
+        let narrow = help_frame(two - 1, 40, false);
+        assert!(narrow.lines().all(|l| headings(l) < 2), "{narrow}");
     }
 
     #[test]

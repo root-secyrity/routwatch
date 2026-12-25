@@ -148,6 +148,13 @@ impl Tab {
     }
 }
 
+/// The sections of the help screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpPart {
+    /// Every key, grouped by where it answers.
+    Keys,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Full,
@@ -866,12 +873,19 @@ pub struct App {
     /// The largest first line the last frame could show, recorded by the
     /// renderer so the scroll keys stop at the end of the text.
     pub radio_details_max: std::cell::Cell<u16>,
-    /// First visible line of the grouped help, counted in lines of
-    /// `ui::help::rows()` where a heading is one line.
+    /// The selected row of the help section on screen, counted with each
+    /// heading as one row (for All keys, a row of `ui::help::rows()`). It only
+    /// rests on a row the selection can take.
     pub help_off: u16,
-    /// Content lines the help panel could show. The renderer measures it and
-    /// records it here, so the scroll keys clamp against the real capacity.
+    /// Selectable rows the last help frame showed: what PgUp and PgDn move.
+    /// The renderer measures it and records it here.
     pub help_cap: std::cell::Cell<u16>,
+    /// The help section on screen.
+    pub help_part: HelpPart,
+    /// Where the last help frame started: a line in one column, a column in
+    /// two. `ui::help::TOP_OF_SECTION` asks the next frame to start at the
+    /// selected row's heading.
+    pub help_top: std::cell::Cell<u16>,
     pub client_sel: usize,
     pub error_log: VecDeque<String>,
     /// Incidents derived from the logs on disk. Read at start and on a slow
@@ -1170,6 +1184,8 @@ impl App {
             radio_details_max: std::cell::Cell::new(0),
             help_off: 0,
             help_cap: std::cell::Cell::new(1),
+            help_part: HelpPart::Keys,
+            help_top: std::cell::Cell::new(0),
             client_sel: 0,
             error_log: VecDeque::new(),
             incidents: Vec::new(),

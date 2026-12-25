@@ -24,9 +24,9 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `q` | every window; replay too | quit (logs out); typed as a letter in a text field, refused while a write is in flight |
-| `Ctrl+C` | every window; replay too | quit from any window, a text field included; while a write is in flight it says why it waits |
-| `0..9 / Tab` | any view; replay too | jump to a section (0 is the tenth); Tab and Shift+Tab go to the next and previous; leaves gauges, lite and dense |
+| `q` | every window; replay too | quit (logs out); a letter in a text field, refused while a write is in flight |
+| `Ctrl+C` | every window; replay too | quit from any window, a text field too; during a write it says why it waits |
+| `0..9 / Tab` | any view; replay too | jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense |
 | `?` | any view; replay too | open this help on the keys of the section in view |
 | `i` | any view | open the event feed: the session log, newest first |
 | `p` | any view | ping a host from this machine, not through the router (SMS keeps p for its pages) |
@@ -37,9 +37,7 @@ to paste here.
 | `P` | any view | pause or resume polling |
 | `t` | any view | next colour theme |
 | `[ / ]` | any view | refresh period in 0.5 s steps |
-| `,` | any view | open the settings: theme, view, refresh, budget, report identity |
-| `S` | any view | open the settings (on Bands only , does) |
-| `s` | any view | open the settings where s has no tab meaning (not Bands, Clients, Dashboard) |
+| `, S s` | any view | open the settings; S and s too where the section has no use for them |
 | `Esc` | any view | stop the running speed test when no window is open |
 
 ### DASHBOARD (Tab 1)
@@ -251,8 +249,8 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `j k / ↑ ↓` | help; replay too | scroll one row |
-| `PgUp / PgDn` | help; replay too | scroll one window |
+| `j k / ↑ ↓` | help; replay too | move the selected row; the window follows it |
+| `PgUp / PgDn` | help; replay too | move the selection one window |
 | `? / Esc` | help; replay too | close the help |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 

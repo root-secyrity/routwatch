@@ -4352,18 +4352,8 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
     }
     match keys::top_layer(app) {
         KeyLayer::Help => {
-            let page = app.help_cap.get().max(1) as i16;
-            match code {
-                KeyCode::Char('j') | KeyCode::Down => scroll_help(app, 1),
-                KeyCode::Char('k') | KeyCode::Up => scroll_help(app, -1),
-                KeyCode::PageDown => scroll_help(app, page),
-                KeyCode::PageUp => scroll_help(app, -page),
-                KeyCode::Char('?') | KeyCode::Esc => app.help = false,
-                _ => {
-                    if switch_tab(app, code) {
-                        app.help_off = help_section(app);
-                    }
-                }
+            if !help_key(app, code) && switch_tab(app, code) {
+                help_follow(app);
             }
             return ReplayKey::Draw;
         }
@@ -4377,10 +4367,7 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
         KeyCode::Esc => return ReplayKey::Quit,
         KeyCode::Char(' ') => app.replay_paused = !app.replay_paused,
         KeyCode::Char('.') => return ReplayKey::Step,
-        KeyCode::Char('?') => {
-            app.help = true;
-            app.help_off = help_section(app);
-        }
+        KeyCode::Char('?') => help_open(app),
         _ => {
             if !switch_tab(app, code) && !radio_details_key(app, code) {
                 network_key(app, code);
@@ -4990,10 +4977,39 @@ fn tab_extras(app: &mut App, tx: &Sender<WorkerCmd>) {
     }
 }
 
-/// The help row a section opens on, in the list this session draws.
+/// The help row a section opens on, in the list this session draws: the
+/// first key under the tab's heading.
 fn help_section(app: &App) -> u16 {
     let rows = routwatch::ui::help::rows_for(app.net.replay.is_some());
-    routwatch::ui::help::section_row_in(&rows, app.tab)
+    routwatch::ui::help::section_row_in(&rows, app.tab) + 1
+}
+
+/// `?` from the screen: the help opens on the tab in view, its heading at the
+/// top of the window.
+fn help_open(app: &mut App) {
+    app.help = true;
+    app.help_part = routwatch::app::HelpPart::Keys;
+    help_follow(app);
+}
+
+/// The help follows a tab switch: the new tab's rows, from their heading.
+fn help_follow(app: &mut App) {
+    app.help_off = help_section(app);
+    app.help_top.set(routwatch::ui::help::TOP_OF_SECTION);
+}
+
+/// The keys the help screen owns; false for a key it leaves to the tab switch.
+fn help_key(app: &mut App, code: KeyCode) -> bool {
+    let page = app.help_cap.get().max(1) as i16;
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => help_move(app, 1),
+        KeyCode::Char('k') | KeyCode::Up => help_move(app, -1),
+        KeyCode::PageDown => help_move(app, page),
+        KeyCode::PageUp => help_move(app, -page),
+        KeyCode::Char('?') | KeyCode::Esc => app.help = false,
+        _ => return false,
+    }
+    true
 }
 
 fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
@@ -5118,18 +5134,8 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         // The help keeps its window over the section in view: Tab and the
         // digits move both, so it shows the new section's keys.
         KeyLayer::Help => {
-            let page = app.help_cap.get().max(1) as i16;
-            match code {
-                KeyCode::Char('j') | KeyCode::Down => scroll_help(app, 1),
-                KeyCode::Char('k') | KeyCode::Up => scroll_help(app, -1),
-                KeyCode::PageDown => scroll_help(app, page),
-                KeyCode::PageUp => scroll_help(app, -page),
-                KeyCode::Char('?') | KeyCode::Esc => app.help = false,
-                _ => {
-                    if overlay_switch(app, code, tx) {
-                        app.help_off = help_section(app);
-                    }
-                }
+            if !help_key(app, code) && overlay_switch(app, code, tx) {
+                help_follow(app);
             }
             return;
         }
@@ -5220,17 +5226,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 .to_string(),
             );
         }
-        KeyCode::Char('?') => {
-            app.help = !app.help;
-            if app.help {
-                // Opened on the keys of the tab in view. Not clamped against
-                // `help_cap`, which is the last frame's window and goes stale
-                // across a close or a resize: the renderer grows a window that
-                // reaches the last row back from it, and scroll_help starts
-                // from the clamped row.
-                app.help_off = help_section(app);
-            }
-        }
+        KeyCode::Char('?') => help_open(app),
         KeyCode::Esc if app.tab == Tab::Clients && app.client_narrowed() => {
             app.client_clear();
             app.note("clients: search and filter cleared");
@@ -5503,24 +5499,31 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     }
 }
 
-/// Scroll the help overlay by `delta` lines. The unit is a line of
-/// `ui::help::rows()`, where a heading counts as one, because that is the unit
-/// the renderer measured: clamping over the key rows alone would stop short by
-/// the heading lines and leave the last sections unreachable.
-fn scroll_help(app: &mut App, delta: i16) {
-    let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
-    let cap = app.help_cap.get().max(1);
-    let max = total.saturating_sub(cap);
-    // A section near the end opens past `max`; the window on screen starts at
-    // `max`, so the first key moves from there rather than spending itself on
-    // the gap.
-    let base = app.help_off.min(max);
-    let next = if delta >= 0 {
-        base.saturating_add(delta as u16)
-    } else {
-        base.saturating_sub(delta.unsigned_abs())
-    };
-    app.help_off = next.min(max);
+/// Move the help selection by `delta` selectable rows, headings skipped, and
+/// stop on the first and the last one.
+fn help_move(app: &mut App, delta: i16) {
+    let rows = routwatch::ui::help::selectable_rows(app);
+    let mut at = (app.help_off as usize).min(rows.len().saturating_sub(1));
+    // Start where the screen shows the selection: on this row or the next one
+    // it can take.
+    if let Some(i) = (at..rows.len())
+        .find(|i| rows[*i])
+        .or_else(|| (0..at).rev().find(|i| rows[*i]))
+    {
+        at = i;
+    }
+    for _ in 0..delta.unsigned_abs() {
+        let next = if delta > 0 {
+            (at + 1..rows.len()).find(|i| rows[*i])
+        } else {
+            (0..at).rev().find(|i| rows[*i])
+        };
+        match next {
+            Some(n) => at = n,
+            None => break,
+        }
+    }
+    app.help_off = at as u16;
 }
 
 /// Letters are matched case-insensitively: `v` must do what `V` does, like the
@@ -6465,9 +6468,23 @@ mod key_tests {
         assert!(!app.events_open, "Esc closed the feed");
     }
 
-    /// The overlay's window is a contract between the renderer and the keys: the
-    /// renderer records how many lines fit, and the keys move the window by that
-    /// many, so `j` must not leak to the selection behind it.
+    /// The `n`th key row after row `at` of the All keys list (headings are
+    /// skipped), and where the list's last key row is.
+    fn key_row_after(at: u16, n: usize) -> u16 {
+        let rows = routwatch::ui::help::rows();
+        let keys: Vec<u16> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, routwatch::ui::help::HelpRow::Key(_)))
+            .map(|(i, _)| i as u16)
+            .collect();
+        let from = keys.iter().position(|k| *k >= at).unwrap_or(0);
+        keys[(from + n).min(keys.len() - 1)]
+    }
+
+    /// The help's selection is a contract between the renderer and the keys:
+    /// the renderer records how many rows one page shows, and the keys move the
+    /// selection by that many, so `j` must not leak to the selection behind it.
     #[test]
     fn the_help_overlay_owns_j_and_k_while_it_is_open() {
         let (tx, _rx) = channel();
@@ -6475,27 +6492,38 @@ mod key_tests {
         app.client_sel = 2;
         app.dash_sel = 2;
 
-        let base = routwatch::ui::help::section_row(Tab::Dashboard);
+        let base = routwatch::ui::help::section_row(Tab::Dashboard) + 1;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(app.help, "? must open the help");
-        assert_eq!(app.help_off, base, "a fresh open lands on the tab's keys");
+        assert_eq!(
+            app.help_off, base,
+            "a fresh open lands on the tab's first key"
+        );
 
         app.help_cap.set(10);
         handle_key(&mut app, key(KeyCode::Char('j')), &tx);
-        assert_eq!(app.help_off, base + 1, "j must scroll the help");
+        assert_eq!(app.help_off, key_row_after(base, 1), "j must move the help");
         handle_key(&mut app, key(KeyCode::Down), &tx);
-        assert_eq!(app.help_off, base + 2, "Down must scroll the help");
+        assert_eq!(
+            app.help_off,
+            key_row_after(base, 2),
+            "Down must move the help"
+        );
         handle_key(&mut app, key(KeyCode::PageDown), &tx);
-        assert_eq!(app.help_off, base + 12, "PgDn pages by the window height");
+        assert_eq!(
+            app.help_off,
+            key_row_after(base, 12),
+            "PgDn moves by the rows one page shows"
+        );
         handle_key(&mut app, key(KeyCode::Char('k')), &tx);
-        assert_eq!(app.help_off, base + 11);
+        assert_eq!(app.help_off, key_row_after(base, 11));
         handle_key(&mut app, key(KeyCode::PageUp), &tx);
-        assert_eq!(app.help_off, base + 1);
+        assert_eq!(app.help_off, key_row_after(base, 1));
         assert_eq!(app.client_sel, 2, "j must not move the selection");
         assert_eq!(app.dash_sel, 2, "j must not move the dashboard cursor");
 
         // `?` closes it, and the next open lands on the current tab again,
-        // wherever the last one was scrolled to.
+        // wherever the last one was moved to.
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(!app.help);
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
@@ -6507,58 +6535,76 @@ mod key_tests {
         // Every tab has a section, Signal included, and `?` opens on it.
         app.tab = Tab::Signal;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
-        assert_eq!(app.help_off, routwatch::ui::help::section_row(Tab::Signal));
+        assert_eq!(
+            app.help_off,
+            routwatch::ui::help::section_row(Tab::Signal) + 1
+        );
     }
 
-    /// `?` opens on the section of the tab in view, and a section that sits
-    /// in the last window still answers the first scroll key.
+    /// `?` opens on the section of the tab in view, its heading at the top of
+    /// the window, and a section in the last window still answers the first
+    /// move key.
     #[test]
     fn the_help_opens_on_the_current_tab() {
         let (tx, _rx) = channel();
         let mut app = bare_app();
         app.tab = Tab::Bands;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
-        assert_eq!(app.help_off, routwatch::ui::help::section_row(Tab::Bands));
+        assert_eq!(
+            app.help_off,
+            routwatch::ui::help::section_row(Tab::Bands) + 1
+        );
+        let frame = routwatch::ui::render_to_string(&app, 80, 30);
+        let first = frame.lines().nth(4).unwrap_or_default();
+        assert!(
+            first.starts_with(" BANDS "),
+            "the section heads the window: {first}"
+        );
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
 
         app.tab = Tab::Align;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
-        let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
-        // A section near the end of the list opens past the last window.
-        app.help_off = total - 1;
-        // One frame records the window the renderer drew.
+        let last = key_row_after(0, usize::MAX / 2);
+        app.help_off = last;
         let _ = routwatch::ui::render_to_string(&app, 100, 30);
-        let cap = app.help_cap.get();
-        assert!(cap < total, "the list needs a window at 100x30");
         handle_key(&mut app, key(KeyCode::Char('k')), &tx);
-        assert_eq!(app.help_off, total - cap - 1, "k moves the drawn window");
+        assert_eq!(app.help_off, prev_key_row(last), "k moves one key up");
     }
 
-    /// The window stops on the last line, so no key press is dead and the last
-    /// section is reachable at any height.
+    /// The key row before row `at`.
+    fn prev_key_row(at: u16) -> u16 {
+        let rows = routwatch::ui::help::rows();
+        (0..at)
+            .rev()
+            .find(|i| matches!(rows[*i as usize], routwatch::ui::help::HelpRow::Key(_)))
+            .unwrap_or(at)
+    }
+
+    /// The selection stops on the last key row and on the first, so no key
+    /// press is dead and the last section is reachable at any height.
     #[test]
     fn the_help_window_stops_on_the_last_row() {
         let (tx, _rx) = channel();
         let mut app = bare_app();
-        let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
+        let last = key_row_after(0, usize::MAX / 2);
         app.help_cap.set(16);
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
 
         for _ in 0..40 {
             handle_key(&mut app, key(KeyCode::PageDown), &tx);
         }
-        assert_eq!(
-            app.help_off,
-            total - 16,
-            "the last page must stop on the last line"
-        );
+        assert_eq!(app.help_off, last, "the last page stops on the last row");
         handle_key(&mut app, key(KeyCode::Char('k')), &tx);
-        assert_eq!(app.help_off, total - 17);
+        assert_eq!(app.help_off, prev_key_row(last));
 
         for _ in 0..40 {
             handle_key(&mut app, key(KeyCode::PageUp), &tx);
         }
-        assert_eq!(app.help_off, 0, "the top is a floor, not an underflow");
+        assert_eq!(
+            app.help_off,
+            key_row_after(0, 0),
+            "the top is the first key, not an underflow"
+        );
     }
 
     /// The first frame leaves before the startup reads: the boot draw sits above

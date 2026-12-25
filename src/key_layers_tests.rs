@@ -783,7 +783,7 @@ fn unseen(a: &App) -> String {
             (a.net.topo.detail, a.net.topo.reread, a.net.attempts_view),
             (a.net.topo.iface, a.net.topo.segment),
             (a.client_sel, a.dash_sel, a.dns_preset, a.sms.cursor),
-            (a.band_cursor, a.help_off, a.radio_details_off),
+            (a.band_cursor, a.help_off, a.help_part, a.radio_details_off),
             (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
             a.replay_paused,
         )
