@@ -4316,6 +4316,53 @@ fn replay_pace(app: &mut App, frames: &[record::RecordFrame]) {
     app.replay_cells = true;
 }
 
+/// What a key did to a replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayKey {
+    /// End the replay.
+    Quit,
+    /// Show the next frame now.
+    Step,
+    /// The screen changed: draw it.
+    Draw,
+    /// Nothing to draw.
+    Nothing,
+}
+
+/// The keys of a replay. There is no router and no worker behind it, so only
+/// the keys that read the recording answer.
+fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
+    // The overlay is routed first, so its Esc closes it instead of ending the
+    // replay.
+    if radio_details_key(app, normalise_key(k.code)) {
+        return ReplayKey::Draw;
+    }
+    match k.code {
+        KeyCode::Char('q') | KeyCode::Esc => ReplayKey::Quit,
+        KeyCode::Char(' ') => {
+            app.replay_paused = !app.replay_paused;
+            ReplayKey::Nothing
+        }
+        KeyCode::Char('.') if app.replay_paused => ReplayKey::Step,
+        code => {
+            match code {
+                KeyCode::Tab => app.select_tab(app.tab.next()),
+                KeyCode::BackTab => app.select_tab(app.tab.prev()),
+                KeyCode::Char(d @ '0'..='9') => {
+                    if let Some(tab) = Tab::from_key(d) {
+                        app.select_tab(tab)
+                    }
+                }
+                KeyCode::Char('?') => app.help = !app.help,
+                _ => {
+                    network_key(app, code);
+                }
+            }
+            ReplayKey::Draw
+        }
+    }
+}
+
 /// Replay recorded frames into the same UI, with no router contact at all.
 fn run_replay(
     app: &mut App,
@@ -4336,7 +4383,7 @@ fn run_replay(
         Terminal::new(backend).map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
     let mut layers = ui::kitty::Layers::new(app.net.opt_in || app.bars.opt_in);
     let tick = Duration::from_millis((1000 / speed.max(1)).max(20));
-    let mut paused = false;
+    app.replay_paused = false;
     let mut quit = false;
     let mut idx = 0usize;
     let mut mask = routwatch::report::Redactor::new();
@@ -4365,7 +4412,7 @@ fn run_replay(
         }
 
         let mut held = Duration::ZERO;
-        while held < tick || paused {
+        while held < tick || app.replay_paused {
             if TERMINATED.load(std::sync::atomic::Ordering::SeqCst) {
                 quit = true;
                 break;
@@ -4384,46 +4431,23 @@ fn run_replay(
                     // sequence arrives in pieces, and only the library knows
                     // when one is complete.
                     Ok(true) => match event::read() {
-                        // The overlay is routed first, so its Esc closes it
-                        // instead of ending the replay.
-                        Ok(Event::Key(k))
-                            if k.kind == KeyEventKind::Press
-                                && radio_details_key(app, normalise_key(k.code)) =>
-                        {
-                            if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
-                                draw_failed = Some(e);
-                                quit = true;
-                                break;
-                            }
-                        }
-                        Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
-                            KeyCode::Char('q') | KeyCode::Esc => {
-                                quit = true;
-                                break;
-                            }
-                            KeyCode::Char(' ') => paused = !paused,
-                            KeyCode::Char('.') if paused => break,
-                            code => {
-                                match code {
-                                    KeyCode::Tab => app.select_tab(app.tab.next()),
-                                    KeyCode::BackTab => app.select_tab(app.tab.prev()),
-                                    KeyCode::Char(d @ '0'..='9') => {
-                                        if let Some(tab) = Tab::from_key(d) {
-                                            app.select_tab(tab)
-                                        }
-                                    }
-                                    KeyCode::Char('?') => app.help = !app.help,
-                                    _ => {
-                                        network_key(app, code);
-                                    }
-                                }
-                                if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
-                                    draw_failed = Some(e);
+                        Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
+                            match replay_key(app, k) {
+                                ReplayKey::Quit => {
                                     quit = true;
                                     break;
                                 }
+                                ReplayKey::Step => break,
+                                ReplayKey::Draw => {
+                                    if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
+                                        draw_failed = Some(e);
+                                        quit = true;
+                                        break;
+                                    }
+                                }
+                                ReplayKey::Nothing => {}
                             }
-                        },
+                        }
                         Ok(Event::Resize(..)) => {
                             if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
                                 draw_failed = Some(e);
