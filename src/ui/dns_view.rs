@@ -257,7 +257,7 @@ fn reading_hint(r: &DnsReading) -> Option<&'static str> {
         // The default target of Latency is the gateway, so a run on it alone
         // never judges the way out.
         DnsReading::None | DnsReading::LocalOnly => {
-            Some("set a target outside the LAN: tab 4, → Latency, u host, Enter twice")
+            Some("take one outside the LAN: tab 4, → Latency, u host, Enter twice")
         }
         DnsReading::FewOutside => Some("Enter on Latency (tab 4) takes more"),
         DnsReading::Outside { .. } => None,
@@ -313,7 +313,7 @@ fn verdict_rows(
             None => vec![text(counts(&r.new_names), t.warn)],
         };
         out.extend(folded("DNS new", new, width, t));
-        let network = match &v.network {
+        let mut network = match &v.network {
             DnsReading::Outside {
                 address,
                 median_ms,
@@ -331,10 +331,18 @@ fn verdict_rows(
             }
             other => vec![text(other.label(), t.warn)],
         };
-        out.extend(folded("network", network, width, t));
+        let mut below = Vec::new();
         if let Some(hint) = reading_hint(&v.network) {
-            out.extend(flow(text(hint, t.dim), width));
+            // Beside the label where it fits, else on rows of the full width.
+            let joined = format!(" · {hint}");
+            if LABEL_W + width_of(v.network.label()) + width_of(&joined) <= width {
+                network.push(text(joined, t.dim));
+            } else {
+                below = flow(text(hint, t.dim), width);
+            }
         }
+        out.extend(folded("network", network, width, t));
+        out.extend(below);
     }
     if resolver {
         out.extend(folded("resolver", resolver_value(s, t), width, t));
@@ -1470,7 +1478,7 @@ mod tests {
 
     #[test]
     fn a_missing_reading_names_the_keys_that_take_one() {
-        let hint = "set a target outside the LAN: tab 4, → Latency, u host, Enter twice";
+        let hint = "take one outside the LAN: tab 4, → Latency, u host, Enter twice";
         for (reading, want) in [
             (DnsReading::None, Some(hint)),
             (DnsReading::LocalOnly, Some(hint)),
@@ -1484,7 +1492,11 @@ mod tests {
         let frame = render_to_string(&in_state("done", false, None), 212, 68);
         assert!(frame.contains(hint));
         let frame = render_to_string(&in_state("judged", false, None), 200, 50);
-        assert!(!frame.contains("set a target"), "{frame}");
+        assert!(!frame.contains("take one"), "{frame}");
+        // The hint costs a common terminal no panel.
+        let frame = render_to_string(&in_state("done", false, None), 100, 28);
+        assert!(frame.contains(&format!("no network reading · {hint}")));
+        assert!(frame.contains("┌ RESOLVERS "), "{frame}");
     }
 
     /// RESULT stands beside the longest name, and the figures use the panel.
