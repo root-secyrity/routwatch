@@ -270,14 +270,14 @@ pub fn rows() -> Vec<HelpRow> {
         }),
         Heading("DNS (Tab 8)"),
         Key(KeyRow {
-            keys: "Enter / a",
-            short: "apply the preset",
-            full: "apply the chosen preset (then y)",
+            keys: "m / x / n",
+            short: "measure/stop/name",
+            full: "measure this host's DNS / stop / set the test name",
         }),
         Key(KeyRow {
-            keys: "d / z",
-            short: "type servers / DHCP",
-            full: "type servers / back to DHCP; the same pair answers on traffic",
+            keys: "a / d / z",
+            short: "apply/type/DHCP",
+            full: "apply the preset (or Enter) / type servers / DHCP; d z on traffic",
         }),
         Heading("ALIGN (Tab 10)"),
         Key(KeyRow {

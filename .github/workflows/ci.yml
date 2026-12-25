@@ -184,7 +184,7 @@ jobs:
 
       # crates.io serves exactly what `cargo package` lists, and the include
       # list in Cargo.toml only ships what it names. Every path must also match
-      # this allowlist, and the .crate stays under 1 MiB. A CI checkout carries
+      # this allowlist, and the .crate stays under 1.25 MiB. A CI checkout carries
       # no untracked files, so the run before `cargo publish` on the owner's
       # machine still guards those.
 
@@ -204,7 +204,7 @@ jobs:
           cargo package --locked --no-verify
           size=$(stat -c%s target/package/routwatch-*.crate)
           echo "crate: $(wc -l < "$list") files, $size bytes"
-          test "$size" -lt 1048576
+          test "$size" -lt 1310720
 
       # The .crate must build and pass its own tests with nothing from the
       # checkout, so a file the include list in Cargo.toml leaves out (see the

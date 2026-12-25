@@ -294,7 +294,7 @@ pub fn body(f: &mut Frame, area: Rect, app: &App) {
             crate::app::Tab::Clients => super::hosts_view::clients(f, area, app),
             crate::app::Tab::Sms => super::inbox_view::sms(f, area, app),
             crate::app::Tab::Device => super::device_view::device(f, area, app),
-            crate::app::Tab::Dns => dns_tab(f, area, app),
+            crate::app::Tab::Dns => crate::ui::dns_view::dns(f, area, app),
             crate::app::Tab::Signal => signal_body(f, area, app),
             crate::app::Tab::Align => align_body(f, area, app),
         },
@@ -5122,124 +5122,6 @@ fn push_word(out: &mut Vec<String>, line: &mut String, width: usize, word: &str)
         out.push(std::mem::take(line));
         push_word(out, line, width, word);
     }
-}
-
-// --------------------------------------------------------------------- dns
-
-pub fn dns_tab(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let current = app.snap.as_ref().and_then(|s| s.dns.as_ref());
-    let mut lines = Vec::new();
-    match current {
-        Some(d) => {
-            let manual = d.is_manual();
-            let mode = if manual {
-                "manual".to_string()
-            } else {
-                // A redacted frame names the router hidden everywhere, so the
-                // mode does not repeat its stand-in.
-                match &d.lan_ip {
-                    Some(lan) if !app.hide_router => format!("router as resolver ({lan})"),
-                    _ => "router as resolver".to_string(),
-                }
-            };
-            lines.push(Line::from(vec![
-                Span::styled(pad("current", 10), Style::default().fg(t.dim)),
-                Span::styled(
-                    pad(&mode, 32),
-                    Style::default().fg(if manual { t.accent } else { t.ok }),
-                ),
-                Span::styled(
-                    format!(
-                        "{} / {}",
-                        d.primary.clone().unwrap_or_else(|| "-".into()),
-                        d.secondary.clone().unwrap_or_else(|| "-".into())
-                    ),
-                    Style::default().fg(t.fg),
-                ),
-            ]));
-            if d.editable == Some(false) {
-                lines.push(Line::from(vec![
-                    Span::styled(pad("editable", 10), Style::default().fg(t.dim)),
-                    Span::styled(
-                        "no: this firmware has no LAN DHCP DNS setting",
-                        Style::default().fg(t.warn),
-                    ),
-                ]));
-            }
-        }
-        None => lines.push(Line::from(Span::styled(
-            "dhcp/settings unavailable on this firmware",
-            Style::default().fg(t.danger),
-        ))),
-    }
-    lines.push(Line::from(""));
-
-    for (i, (name, preset)) in crate::app::DNS_PRESETS.iter().enumerate() {
-        let selected = i == app.dns_preset;
-        let style = if selected {
-            Style::default()
-                .fg(active_text_colour(t))
-                .bg(t.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(t.fg)
-        };
-        let detail = match preset {
-            crate::app::DnsPreset::Automatic => {
-                "keep the servers the DHCP server hands out".to_string()
-            }
-            crate::app::DnsPreset::Servers(primary, secondary) => {
-                format!("{primary} / {secondary}")
-            }
-            crate::app::DnsPreset::Custom => {
-                "opens the prompt: type any two IPv4 servers".to_string()
-            }
-        };
-        lines.push(Line::from(Span::styled(
-            format!("{} {}", if selected { "▶" } else { " " }, pad(name, 44)),
-            style,
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("    {}", pad(&detail, 52)),
-            Style::default().fg(t.dim),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    let write_style = match &app.write {
-        crate::write::WriteState::Failed { .. } => Style::default().fg(t.danger),
-        crate::write::WriteState::Success { .. } => Style::default().fg(t.ok),
-        crate::write::WriteState::Idle => Style::default().fg(t.dim),
-        _ => Style::default().fg(t.warn),
-    };
-    // The box, not the terminal, decides this row: the refusal reason is longer
-    // than the panel at 80 columns and ratatui cut it dead at the border, mid
-    // word, with no sign that anything was missing. Cut it ourselves, one column
-    // short of the frame, so the ellipsis lands inside the box.
-    let inner_w = area.width.saturating_sub(2) as usize;
-    let room = inner_w.saturating_sub(10);
-    let verdict = if room == 0 {
-        String::new()
-    } else {
-        truncate(&app.write.label(), room)
-    };
-    lines.push(Line::from(vec![
-        Span::styled(pad("write", 10), Style::default().fg(t.dim)),
-        Span::styled(verdict, write_style),
-    ]));
-    lines.push(Line::from(Span::styled(
-        "every write is verified by reading dhcp/settings back",
-        Style::default().fg(t.dim),
-    )));
-
-    // The menu ends on its last line; the rows below stay unpainted.
-    let used = (lines.len() as u16).saturating_add(2).min(area.height);
-    let area = Rect {
-        height: used,
-        ..area
-    };
-    f.render_widget(Paragraph::new(lines).block(panel("DNS".into(), t)), area);
 }
 
 // ------------------------------------------------------------------ signal

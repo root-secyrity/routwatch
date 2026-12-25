@@ -70,7 +70,7 @@ the same themes and the same keys.
 | `5` | Clients | Wi-Fi and cable devices in one list with an inspector, search, filters, presence per read and the known hosts that are not connected |
 | `6` | SMS | the inbox, senders, storage and a reader that grows with the window |
 | `7` | Device | identity, connectivity, the capability of every endpoint, the freshness of each read and the read times of this session |
-| `8` | DNS | the servers the router advertises, presets and the guarded write row |
+| `8` | DNS | whether a delay comes from DNS or from the network, measured only on `m`: the verdict, this host's servers, where the time goes, a chart per group, and the router's own DNS setting with presets and the guarded write row |
 | `9` | Signal | four reading cards over one synchronized history, RF context, data integrity and radio events |
 | `0` | Align | an antenna alignment verdict beside its evidence, the SINR history, stability, the serving cell and the cells seen |
 

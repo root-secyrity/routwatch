@@ -152,7 +152,7 @@ fn hex_v6(s: &str) -> Option<Ipv6Addr> {
         .map(Ipv6Addr::from)
 }
 
-fn sane_iface(name: &str) -> bool {
+pub(super) fn sane_iface(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 15
         && !name.starts_with('.')
@@ -305,7 +305,7 @@ fn read_capped(path: &Path) -> Option<String> {
 }
 
 /// The text and whether the file was longer than [`READ_CAP`].
-fn read_counted(path: &Path) -> Option<(String, bool)> {
+pub(super) fn read_counted(path: &Path) -> Option<(String, bool)> {
     let mut s = String::new();
     let mut f = std::fs::File::open(path).ok()?.take(READ_CAP + 1);
     f.read_to_string(&mut s).ok()?;

@@ -86,7 +86,8 @@ struct Cli {
     allow_write: bool,
 
     /// Hide serial, IMEI, MACs, WAN IP and client names in every command that
-    /// prints router data, so the output can be pasted in a public issue
+    /// prints router data, and the servers and names of `dns --measure`, so
+    /// the output can be pasted in a public issue
     #[arg(long, global = true)]
     redact: bool,
 
@@ -277,6 +278,13 @@ enum Cmd {
         /// Send even when the device already holds these values
         #[arg(long)]
         force: bool,
+        /// Time the DNS server this host uses, without a router session. Queries
+        /// are sent only with this flag
+        #[arg(long, conflicts_with_all = ["set", "reset", "dry_run", "allow_write", "force"])]
+        measure: bool,
+        /// The domain name to measure with
+        #[arg(long, requires = "measure", default_value = routwatch::network::dns::DNS_TEST_NAME)]
+        name: String,
         /// Machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -782,6 +790,8 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             | Some(Cmd::Report { .. })
             // A ping runs on this machine and reads no router data.
             | Some(Cmd::Ping { .. })
+            // So does a DNS measurement; every other `dns` form logs in.
+            | Some(Cmd::Dns { measure: true, .. })
             // The flags that reach the router keep the strict loader.
             | Some(Cmd::Doctor { live: false, .. })
             | Some(Cmd::Capabilities { probe: false, .. })
@@ -808,7 +818,8 @@ fn run(cli: Cli) -> Result<(), ApiError> {
 
     match cli.cmd {
         None => {
-            let app = build_app(&cli, &cfg)?;
+            let mut app = build_app(&cli, &cfg)?;
+            app.dns.router = router_to_ask(cfg_path.exists(), &cfg.router.ip);
             let stdin_password = read_stdin_password(cli.password_stdin)?;
             let password = read_password(&cfg, stdin_password.as_deref())?;
             run_tui(app, cfg, password)
@@ -1721,8 +1732,24 @@ fn run(cli: Cli) -> Result<(), ApiError> {
             dry_run,
             allow_write,
             force,
+            measure,
+            name,
             json,
         }) => {
+            if measure {
+                use routwatch::network::dns;
+                let router = router_to_ask(cfg_path.exists(), &cfg.router.ip);
+                let list = dns::resolvers_from(std::path::Path::new("/"), router.ok());
+                let plan =
+                    dns::DnsPlanRun::new(list, router, &name, 53).map_err(ApiError::Usage)?;
+                let (text, answered) = measure_dns_cmd(&plan, dns::dns_gate(), json, cli.redact)?;
+                println!("{}", text.trim_end());
+                return if answered {
+                    Ok(())
+                } else {
+                    Err(ApiError::Network("the DNS server did not answer".into()))
+                };
+            }
             if reset && set.is_some() {
                 return Err(ApiError::Usage(
                     "--set and --reset contradict each other; pass one".into(),
@@ -2988,6 +3015,39 @@ fn sms_box(folder: &str) -> Result<u8, ApiError> {
     }
 }
 
+/// The router address a DNS measurement also asks, or why there is none.
+/// Without a config file the loader still answers a default address, which
+/// names no router the user has.
+fn router_to_ask(configured: bool, ip: &str) -> Result<std::net::IpAddr, &'static str> {
+    if !configured {
+        return Err("no config file names a router");
+    }
+    ip.parse()
+        .or_else(|_| ip.parse().map(|a: std::net::SocketAddr| a.ip()))
+        .map_err(|_| "the configured router is not an address")
+}
+
+/// Run one DNS measurement: the output, and whether the server answered at all.
+fn measure_dns_cmd(
+    plan: &routwatch::network::dns::DnsPlanRun,
+    gate: &routwatch::network::probe::ProbeSupervisor,
+    json: bool,
+    redact: bool,
+) -> Result<(String, bool), ApiError> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut report =
+        routwatch::network::dns::run_dns(plan, gate, &cancel).map_err(ApiError::Config)?;
+    if redact {
+        report = report.redacted();
+    }
+    let text = if json {
+        serde_json::to_string_pretty(&report).unwrap()
+    } else {
+        report.text()
+    };
+    Ok((text, report.answered()))
+}
+
 fn sms_list_cmd(
     cfg: &config::Config,
     stdin_password: bool,
@@ -3897,6 +3957,9 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         if app.net.drain() {
             app.mark_dirty()
         }
+        if app.drain_dns() || (app.tab == Tab::Dns && app.dns.refresh_list()) {
+            app.mark_dirty()
+        }
         // Host tables are re-read while the Network tab is open, so a route
         // or interface change shows within the period instead of keeping the
         // startup read. procfs reads are in-memory and capped.
@@ -3997,6 +4060,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
 
     app.net.cancel();
     app.net.cancel_trace();
+    app.dns.stop();
     // A session that ends while recording closes its file the way `*` does.
     app.stop_recording();
     drop(layers);
@@ -4056,6 +4120,33 @@ fn draw_session(
             .map_err(|e| ApiError::Config(format!("terminal: {e}")))?;
     }
     Ok(())
+}
+
+/// The keys only the DNS tab has, and the preset keys while the list is folded.
+fn dns_key(app: &mut App, code: KeyCode) -> bool {
+    if app.tab != Tab::Dns {
+        return false;
+    }
+    let preset = matches!(
+        code,
+        KeyCode::Down | KeyCode::Up | KeyCode::Enter | KeyCode::Char('j' | 'k' | 'a')
+    );
+    if preset && app.dns_setting_hidden() {
+        app.note("this router hides its DNS setting");
+        return true;
+    }
+    // A measurement starts only where its panels are on screen.
+    if app.view != View::Full || app.help || app.events_open {
+        return false;
+    }
+    match code {
+        KeyCode::Char('m') => app.begin_dns_measure(),
+        KeyCode::Char('x') if app.dns.stop() => app.note("DNS measurement stopped"),
+        KeyCode::Char('x') => app.note("no DNS measurement is running"),
+        KeyCode::Char('n') => app.open_input(InputKind::DnsTestName),
+        _ => return false,
+    }
+    true
 }
 
 /// Seconds between reads of this host's route and interface tables while
@@ -4612,6 +4703,15 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                                 app.note(e);
                             }
                         }
+                        InputKind::DnsTestName => {
+                            match routwatch::network::dns::check_test_name(&value) {
+                                Ok(name) => {
+                                    app.note(format!("test name {name} · m measures"));
+                                    app.dns.name = name;
+                                }
+                                Err(e) => app.note(e),
+                            }
+                        }
                         InputKind::ClientSearch => {
                             app.client_query = value.trim().to_string();
                         }
@@ -4874,7 +4974,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
     }
 
-    if network_key(app, code) {
+    if network_key(app, code) || dns_key(app, code) {
         return;
     }
     match code {
@@ -7879,6 +7979,216 @@ mod key_tests {
         }
     }
 
+    /// A DNS tab whose only server is `server`, with its own slot.
+    fn dns_app(server: &std::net::UdpSocket, tag: &str) -> App {
+        let root = std::env::temp_dir().join(format!("routwatch-tab-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), "nameserver 127.0.0.1\n").unwrap();
+        let mut app = bare_app();
+        app.select_tab(Tab::Dns);
+        app.dns.root = root;
+        app.dns.port = server.local_addr().unwrap().port();
+        app.dns.gate = routwatch::network::probe::ProbeSupervisor::new(1);
+        app
+    }
+
+    /// Answers every query of a loopback socket and counts them.
+    fn dns_responder() -> (
+        std::net::UdpSocket,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (server, seen) = (socket.try_clone().unwrap(), std::sync::Arc::default());
+        let count: std::sync::Arc<std::sync::atomic::AtomicUsize> = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 600];
+            while let Ok((n, from)) = server.recv_from(&mut buf) {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                buf[2..4].copy_from_slice(&[0x81, 0x80]);
+                let _ = server.send_to(&buf[..n], from);
+            }
+        });
+        (socket, seen)
+    }
+
+    fn typed(app: &mut App, keys: &str) {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        for c in keys.chars() {
+            handle_key(app, key(KeyCode::Char(c)), &tx);
+        }
+    }
+
+    #[test]
+    fn dns_tab_sends_nothing_before_m() {
+        let (socket, seen) = dns_responder();
+        let sent = || seen.load(std::sync::atomic::Ordering::SeqCst);
+        let mut app = dns_app(&socket, "m");
+        app.select_tab(Tab::Traffic);
+        typed(&mut app, "8rn");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(app.dns.refresh_list());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!app.drain_dns());
+        assert_eq!(sent(), 0, "opening, waiting and refreshing send nothing");
+
+        typed(&mut app, "m");
+        typed(&mut app, "1");
+        let since = std::time::Instant::now();
+        while !app.drain_dns() {
+            assert!(since.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The warm-up, two groups of ten and the software question. The tab
+        // was left meanwhile, and the run went on.
+        assert_eq!(sent(), 22);
+        let (report, at) = app.dns.report.as_ref().expect("a finished run");
+        assert_eq!(report.repeated.answers, 10);
+        assert!(*at >= report.new_names.queries[9].at_unix_ms.unwrap());
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    #[test]
+    fn dns_tab_x_stops_the_run_and_keeps_the_last_result() {
+        // Bound and mute, so the run waits for its first answer.
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut app = dns_app(&socket, "x");
+        typed(&mut app, "x");
+        assert_eq!(app.live_notice(), Some("no DNS measurement is running"));
+        let old = routwatch::network::dns::run_dns(
+            &routwatch::network::dns::DnsPlanRun::new(
+                routwatch::network::dns::resolvers_from(&app.dns.root, None),
+                Err("none"),
+                "example.com",
+                1,
+            )
+            .unwrap(),
+            &routwatch::network::probe::ProbeSupervisor::new(1),
+            &std::sync::atomic::AtomicBool::new(true),
+        )
+        .unwrap();
+        app.dns.report = Some((old.clone(), 7));
+        typed(&mut app, "m");
+        assert!(app.dns.seconds().is_some());
+        typed(&mut app, "x");
+        assert_eq!(app.live_notice(), Some("DNS measurement stopped"));
+        assert!(app.dns.seconds().is_none() && !app.drain_dns());
+        assert_eq!(app.dns.report, Some((old, 7)));
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    #[test]
+    fn dns_tab_and_the_speed_test_exclude_each_other() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut app = dns_app(&socket, "speed");
+        for (running, confirm) in [(true, false), (false, true)] {
+            (app.speed_running, app.speed_confirm) = (running, confirm);
+            app.begin_dns_measure();
+            assert!(app.dns.seconds().is_none(), "{running} {confirm}");
+            assert!(app.live_notice().unwrap().contains("speed test is running"));
+        }
+        (app.speed_running, app.speed_confirm) = (false, false);
+        typed(&mut app, "m");
+        assert!(app.dns.seconds().is_some());
+        assert!(!app.begin_speed_test() && !app.speed_confirm);
+        assert!(app.live_notice().unwrap().contains("DNS measurement"));
+        typed(&mut app, "x");
+        // A stopped run whose slot is still held counts as well.
+        let held = loop {
+            if let Some(slot) = app.dns.gate.try_acquire() {
+                break slot;
+            }
+        };
+        assert!(!app.begin_speed_test());
+        drop(held);
+        assert!(app.begin_speed_test());
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    #[test]
+    fn dns_tab_measures_only_on_its_own_visible_panels() {
+        let (socket, seen) = dns_responder();
+        for setup in [
+            (|a: &mut App| a.select_tab(Tab::Traffic)) as fn(&mut App),
+            |a| a.help = true,
+            |a| a.events_open = true,
+            |a| a.view = View::Lite,
+            |a| a.net.preview = true,
+            |a| a.net.replay = Some(1),
+        ] {
+            let mut app = dns_app(&socket, "guard");
+            setup(&mut app);
+            typed(&mut app, "m");
+            assert!(app.dns.seconds().is_none());
+            let _ = std::fs::remove_dir_all(&app.dns.root);
+        }
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn dns_tab_says_that_the_router_hides_its_setting() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut app = dns_app(&socket, "hidden");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let keys = ['j', 'k', 'a'].map(KeyCode::Char);
+        let keys = keys
+            .into_iter()
+            .chain([KeyCode::Down, KeyCode::Up, KeyCode::Enter]);
+        for editable in [Some(false), Some(true), None] {
+            for code in keys.clone() {
+                app.snap = Some(routwatch::model::Snapshot {
+                    dns: Some(routwatch::model::DnsInfo {
+                        editable,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                (app.dns_preset, app.write, app.notice) = (1, WriteState::Idle, None);
+                handle_key(&mut app, key(code), &tx);
+                let untouched = app.dns_preset == 1 && matches!(app.write, WriteState::Idle);
+                let hidden = editable == Some(false);
+                assert_eq!(untouched, hidden, "{editable:?} {code:?}");
+                let said = app.live_notice() == Some("this router hides its DNS setting");
+                assert_eq!(said, hidden, "{editable:?} {code:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    #[test]
+    fn dns_tab_n_sets_the_name_of_this_session() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut app = dns_app(&socket, "name");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let enter = |app: &mut App, text: &str| {
+            typed(app, "n");
+            while app.input.as_ref().is_some_and(|i| !i.value.is_empty()) {
+                app.input_backspace();
+            }
+            typed(app, text);
+            handle_key(app, key(KeyCode::Enter), &tx);
+        };
+        enter(&mut app, "lab.example.");
+        assert_eq!(app.dns.name, "lab.example");
+        enter(&mut app, "bad..name");
+        assert_eq!(
+            app.dns.name, "lab.example",
+            "a refused name changes nothing"
+        );
+        assert!(app.live_notice().unwrap().contains("test name"));
+        assert!(app.dns.seconds().is_none(), "a name does not start a run");
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    /// The logout has a wait of its own, and no query may leave during it.
+    #[test]
+    fn dns_tab_run_ends_before_the_worker_is_told_to_stop() {
+        let src = include_str!("main.rs");
+        let tail = &src[src.find("fn run_tui(").unwrap()..];
+        let stop = tail.find("app.dns.stop();").expect("the run is stopped");
+        assert!(stop < tail.find("WorkerCmd::Stop(ack_tx)").unwrap());
+    }
+
     /// A replay session has no worker to send to, and its keys must not open a
     /// write either: every key the replay loop hands on, on every tab, leaves
     /// the write state idle.
@@ -8196,6 +8506,141 @@ mod cli_tests {
             }
             other => panic!("a missing usage fixture is an error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn dns_measure_takes_the_router_from_a_config_file() {
+        use super::router_to_ask;
+        let router = "192.168.8.1".parse().unwrap();
+        assert_eq!(router_to_ask(true, "192.168.8.1"), Ok(router));
+        assert_eq!(router_to_ask(true, "192.168.8.1:8080"), Ok(router));
+        assert_eq!(
+            router_to_ask(true, "homerouter.cpe"),
+            Err("the configured router is not an address")
+        );
+        assert_eq!(
+            router_to_ask(false, "192.168.8.1"),
+            Err("no config file names a router")
+        );
+    }
+
+    /// The tab and the command judge with one function: the same server gives
+    /// both the same verdict.
+    #[test]
+    fn dns_measure_and_the_tab_agree() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = socket.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 600];
+            while let Ok((n, from)) = server.recv_from(&mut buf) {
+                // Every name is denied, the test name too.
+                buf[2..4].copy_from_slice(&[0x81, 0x83]);
+                let _ = server.send_to(&buf[..n], from);
+            }
+        });
+        let root = std::env::temp_dir().join(format!("routwatch-agree-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), "nameserver 127.0.0.1\n").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut app = routwatch::app::App::new(
+            routwatch::theme::by_name("dark"),
+            routwatch::theme::GraphStyle::Braille,
+            routwatch::app::View::Full,
+            100,
+            2000,
+        );
+        app.select_tab(routwatch::app::Tab::Dns);
+        app.dns.root = root.clone();
+        app.dns.port = port;
+        app.dns.gate = routwatch::network::probe::ProbeSupervisor::new(1);
+        app.begin_dns_measure();
+        while !app.drain_dns() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let plan = routwatch::network::dns::DnsPlanRun::new(
+            routwatch::network::dns::resolvers_from(&root, None),
+            Err("none"),
+            "example.com",
+            port,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (json, _) = super::measure_dns_cmd(&plan, &app.dns.gate, true, true).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let (report, _) = app.dns.report.as_ref().unwrap();
+        let tab = serde_json::to_value(&report.verdict).unwrap();
+        for field in ["verdict", "confidence", "reason", "network"] {
+            assert_eq!(said["verdict"][field], tab[field], "{field}");
+        }
+        assert_eq!(tab["verdict"], "name_missing");
+        assert_eq!(tab["confidence"], "low");
+        let frame = routwatch::ui::render_to_string(&app, 120, 34);
+        let line = "the test name does not exist here";
+        assert!(frame.contains("the test name does not"), "{frame}");
+        assert!(report
+            .text()
+            .starts_with(&format!("verdict        {line} · LOW")));
+    }
+
+    /// The files, the run and the output together, against a loopback server.
+    #[test]
+    fn dns_measure_prints_the_report_and_says_who_answered() {
+        use routwatch::network::dns::{resolvers_from, DnsPlanRun};
+        let root = std::env::temp_dir().join(format!("routwatch-measure-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), "nameserver 127.0.0.1\n").unwrap();
+        let router = super::router_to_ask(true, "127.0.0.1");
+        let list = resolvers_from(&root, router.ok());
+        let _ = std::fs::remove_dir_all(&root);
+
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 600];
+            while let Ok((n, from)) = server.recv_from(&mut buf) {
+                // The question sent back as a reply without a record.
+                buf[2..4].copy_from_slice(&[0x81, 0x80]);
+                let _ = server.send_to(&buf[..n], from);
+            }
+        });
+        let plan = |port| {
+            let mut p = DnsPlanRun::new(list.clone(), router, "example.com", port).unwrap();
+            p.gap = std::time::Duration::from_millis(1);
+            p
+        };
+        let gate = routwatch::network::probe::ProbeSupervisor::new(1);
+        let run =
+            |port, json, redact| super::measure_dns_cmd(&plan(port), &gate, json, redact).unwrap();
+
+        let (json, answered) = run(port, true, false);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(answered);
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["verdict"]["verdict"], "figures_only");
+        assert_eq!(v["verdict"]["network"]["state"], "none");
+        assert_eq!(v["resolvers"]["servers"][0]["address"], "127.0.0.1");
+        assert_eq!(v["resolvers"]["servers"][0]["kind"], "local");
+        assert_eq!(v["warm_up"]["outcome"], "reply");
+        assert_eq!(v["repeated"]["answers"], 10);
+        assert!(v["repeated"]["stats"]["median_ms"].is_number());
+        assert_eq!(v["router_skipped"], "the router is the resolver in use");
+
+        for json in [true, false] {
+            let (text, answered) = run(port, json, true);
+            assert!(answered);
+            for word in ["127.0.0.1", "example"] {
+                assert!(!text.contains(word), "{word} in {text}");
+            }
+            assert!(
+                text.contains("(address 1)") && text.contains("(name)"),
+                "{text}"
+            );
+        }
+
+        // Port 1 has no listener: the report still prints, with the failure in it.
+        let (text, answered) = run(1, false, false);
+        assert!(!answered);
+        assert!(text.contains("0 of 10 answered, 10 port closed"), "{text}");
     }
 
     /// `sms list` and `sms read` print through these two functions, so the

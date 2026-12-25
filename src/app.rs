@@ -111,7 +111,7 @@ impl Tab {
             Tab::Clients => "j/k · / search · f filter · s sort · c copy mac · e report",
             Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
             Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
-            Tab::Dns => "j/k choose · Enter apply · d type · D auto · e report",
+            Tab::Dns => "m measure · x stop · n test name · j/k choose · Enter apply · d type · D auto · e report",
             Tab::Signal => "v view · d details · e report",
             Tab::Align => "h scale · d details · r refresh · P pause",
         }
@@ -663,6 +663,8 @@ pub enum InputKind {
     Target,
     PingHost,
     Dns,
+    /// The name the DNS measurement asks for.
+    DnsTestName,
     /// Type the word that unlocks the restart. Never a keystroke.
     RestartConfirm,
     /// Narrow the Clients list by name, IP or MAC.
@@ -967,6 +969,7 @@ pub struct App {
     // --- M4 ---
     pub input: Option<Input>,
     pub net: crate::network::view::NetworkView,
+    pub dns: crate::network::dns::DnsSession,
     pub bars: crate::ui::kitty::SpacedBars,
     pub ping: Option<PingOutcome>,
     /// Owner of the TUI ping run.
@@ -1220,6 +1223,7 @@ impl App {
             input: None,
             ping: None,
             net: Default::default(),
+            dns: Default::default(),
             bars: Default::default(),
             ping_runs: crate::network::RunLedger::default(),
             client_sort: SortKey::Name,
@@ -2982,6 +2986,10 @@ impl App {
             self.note("a speed test is already running");
             return false;
         }
+        if self.dns.busy() {
+            self.note("a DNS measurement is running: x on the DNS tab stops it");
+            return false;
+        }
         // Monitoring jobs pause for the test (`monitor_pause`); a manual run
         // or the router ping has to finish first.
         if self.net.used() > self.net.monitoring() {
@@ -3704,6 +3712,7 @@ impl App {
                     .unwrap_or_default();
                 ("dns primary,secondary", format!("{p},{s}"))
             }
+            InputKind::DnsTestName => ("dns test name", self.dns.name.clone()),
             InputKind::RestartConfirm => ("type REBOOT to restart the router", String::new()),
             InputKind::ClientSearch => ("search name, IP or MAC", self.client_query.clone()),
         };
@@ -3735,6 +3744,37 @@ impl App {
         let (primary, secondary) = parse_dns_pair(raw)?;
         self.write = WriteState::Confirming(WriteIntent::SetDns { primary, secondary });
         Ok(())
+    }
+
+    /// `m` on the DNS tab. Every refusal is a note, and nothing was sent then.
+    pub fn begin_dns_measure(&mut self) {
+        let started = if self.net.preview || self.net.replay.is_some() {
+            Err("a preview or replay never measures DNS".to_string())
+        } else if self.speed_running || self.speed_confirm {
+            Err("a speed test is running: measure DNS after it".to_string())
+        } else {
+            self.dns.start()
+        };
+        match started {
+            Ok(()) => self.note("measuring DNS · x stops"),
+            Err(why) => self.note(why),
+        }
+    }
+
+    /// Take the result of a DNS run that ended; true when the screen changed.
+    pub fn drain_dns(&mut self) -> bool {
+        match self.dns.drain(crate::network::unix_ms_now()) {
+            None => return false,
+            Some(Ok(())) => self.note("DNS measured"),
+            Some(Err(why)) => self.note(why),
+        }
+        true
+    }
+
+    /// Folds the preset list ([`DnsInfo::editable`](crate::model::DnsInfo)).
+    pub fn dns_setting_hidden(&self) -> bool {
+        let dns = self.snap.as_ref().and_then(|s| s.dns.as_ref());
+        dns.and_then(|d| d.editable) == Some(false)
     }
 
     pub fn dns_preset_move(&mut self, delta: isize) {

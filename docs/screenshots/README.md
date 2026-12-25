@@ -31,6 +31,10 @@ namespaces, with nothing routed to the outside:
 - **The saved state** (the month ledger, the budget, the saved speed tests) was created
   in a private home directory for the capture.
 
+`08-dns` is newer than the other frames: it comes from the development tree after 0.14.0, with
+the same Kitty setup, in a namespace that holds only a loopback interface. The mock router and
+a small DNS server at `192.0.2.53` answer there, and the lookup times are delays that server adds.
+
 The DNS tab lists the public resolver presets that ship in routwatch; they are part of
 the program, not of any network. Every frame was read back with OCR and checked for
 addresses outside the ranges above.
@@ -63,7 +67,7 @@ addresses outside the ranges above.
 | `05-clients` | Clients (5) |
 | `06-sms` | SMS (6) with a message open in the reader |
 | `07-device` | Device (7) |
-| `08-dns` | DNS (8) |
+| `08-dns` | DNS (8) after one measurement, with no outside Latency target, so nothing is judged |
 | `09-signal` | Signal (9) |
 | `10-align` | Align (0) |
 
