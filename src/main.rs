@@ -3944,6 +3944,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     app.load_guard();
     let mut guard_at = std::time::Instant::now();
     let mut host_at: Option<std::time::Instant> = None;
+    let mut draw_failed: Option<ApiError> = None;
     app.mark_dirty();
 
     while !app.quit {
@@ -4007,7 +4008,12 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         // has to tick. Drawing on every pass repainted identical cells at the
         // poll rate for no reason.
         if frame_due(&app, painted.elapsed()) {
-            draw_session(&mut terminal, &app, &mut layers)?;
+            // A failed draw leaves through the same exit as a hangup, so the
+            // ledger is saved and the worker logs out on the way.
+            if let Err(e) = draw_session(&mut terminal, &app, &mut layers) {
+                draw_failed = Some(e);
+                break;
+            }
             app.mark_drawn();
             painted = std::time::Instant::now();
         }
@@ -4078,9 +4084,14 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(0);
     let _ = tx.send(WorkerCmd::Stop(ack_tx));
     let _ = ack_rx.recv_timeout(Duration::from_secs(3));
-    drop(terminal);
+    release_terminal(terminal);
     drop(_restore);
-    println!(
+    if let Some(e) = draw_failed.filter(|_| !screen_gone()) {
+        return Err(e);
+    }
+    // Not `println!`, for the reason given at the end of `run_replay`.
+    let _ = writeln!(
+        std::io::stdout(),
         "routwatch: session closed (last sample {}s old)",
         app.age().map(|a| a.as_secs()).unwrap_or(0)
     );
@@ -4102,11 +4113,30 @@ fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame>
         .collect()
 }
 
+/// Hands the screen back without the terminal library's drop. ratatui-core
+/// 0.1.2 (measured 2026-12-25) shows the cursor from `Drop` and reports a
+/// failure with `eprintln!`,
+/// which panics when stderr is the terminal that hung up. A terminal whose
+/// cursor cannot be shown is left to the process exit instead.
+fn release_terminal(mut terminal: Terminal<CrosstermBackend<std::io::Stdout>>) {
+    if terminal.show_cursor().is_err() {
+        std::mem::forget(terminal);
+    }
+}
+
+/// Whether the descriptor the screen writes to has hung up or closed. A draw
+/// that failed on a screen still there is the session's own error and is
+/// reported; one that failed on a gone screen is a hangup.
+fn screen_gone() -> bool {
+    poll_fd(libc::STDOUT_FILENO, 0, Duration::ZERO) == InputWait::Gone
+}
+
 fn draw_session(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &App,
     layers: &mut ui::kitty::Layers,
 ) -> Result<(), ApiError> {
+    hold_pre_draw_window();
     layers.prepare(app);
     terminal
         .draw(|f| {
@@ -4311,6 +4341,8 @@ fn run_replay(
     let mut idx = 0usize;
     let mut mask = routwatch::report::Redactor::new();
     let mut targets = routwatch::network::radio::TargetMask::default();
+    // A failed draw ends the replay the way `q` does; see `run_tui`.
+    let mut draw_failed: Option<ApiError> = None;
 
     while idx < frames.len() && !quit {
         let frame = &frames[idx];
@@ -4327,7 +4359,10 @@ fn run_replay(
         };
         app.net.replay_frame(frame.at, masked.as_ref().or(data));
         app.on_snapshot(snapshot, 0);
-        draw_session(&mut terminal, app, &mut layers)?;
+        if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
+            draw_failed = Some(e);
+            break;
+        }
 
         let mut held = Duration::ZERO;
         while held < tick || paused {
@@ -4355,7 +4390,11 @@ fn run_replay(
                             if k.kind == KeyEventKind::Press
                                 && radio_details_key(app, normalise_key(k.code)) =>
                         {
-                            draw_session(&mut terminal, app, &mut layers)?
+                            if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
+                                draw_failed = Some(e);
+                                quit = true;
+                                break;
+                            }
                         }
                         Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
                             KeyCode::Char('q') | KeyCode::Esc => {
@@ -4378,10 +4417,20 @@ fn run_replay(
                                         network_key(app, code);
                                     }
                                 }
-                                draw_session(&mut terminal, app, &mut layers)?;
+                                if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
+                                    draw_failed = Some(e);
+                                    quit = true;
+                                    break;
+                                }
                             }
                         },
-                        Ok(Event::Resize(..)) => draw_session(&mut terminal, app, &mut layers)?,
+                        Ok(Event::Resize(..)) => {
+                            if let Err(e) = draw_session(&mut terminal, app, &mut layers) {
+                                draw_failed = Some(e);
+                                quit = true;
+                                break;
+                            }
+                        }
                         Ok(_) => {}
                         Err(_) => {
                             quit = true;
@@ -4408,8 +4457,11 @@ fn run_replay(
     }
 
     drop(layers);
-    drop(terminal);
+    release_terminal(terminal);
     drop(_restore);
+    if let Some(e) = draw_failed.filter(|_| !screen_gone()) {
+        return Err(e);
+    }
     // Not `println!`: a replay that ended because its terminal went away has
     // nowhere to print, and a write error there must not turn a clean exit
     // into a panic. A pty returns `EIO` rather than `EPIPE`, so the signal
@@ -4479,10 +4531,36 @@ fn hold_race_window() {
 #[cfg(not(debug_assertions))]
 fn hold_race_window() {}
 
+/// Holds the moment between the decision to draw and the draw open, so a test
+/// can hang up inside it. The hold writes a marker first: the test hangs up
+/// when it reads the marker, so the hangup lands inside the hold on every run.
+/// A release build has no such window.
+#[cfg(debug_assertions)]
+fn hold_pre_draw_window() {
+    const PRE_DRAW_MARK: &[u8] = b"\x1b_routwatch-pre-draw\x1b\\";
+    if let Some(ms) = std::env::var("ROUTWATCH_PRE_DRAW_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(PRE_DRAW_MARK);
+        let _ = out.flush();
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn hold_pre_draw_window() {}
+
 /// One `poll(2)` on the screen's input, with the interest the caller needs.
 fn poll_stdin(events: libc::c_short, timeout: Duration) -> InputWait {
+    poll_fd(libc::STDIN_FILENO, events, timeout)
+}
+
+/// One `poll(2)` on `fd`.
+fn poll_fd(fd: libc::c_int, events: libc::c_short, timeout: Duration) -> InputWait {
     let mut p = libc::pollfd {
-        fd: libc::STDIN_FILENO,
+        fd,
         events,
         revents: 0,
     };
