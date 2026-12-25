@@ -1126,16 +1126,33 @@ fn dns_hidden_setting_says_so_and_leaves_the_bar() {
 
 #[test]
 fn no_request_from_the_help() {
-    // Opening, scrolling and closing the help sends nothing, on every tab.
+    // Opening, moving in, switching the sections of and closing the help sends
+    // nothing, on every tab, and a measurement that runs goes on: Esc closes
+    // the help and leaves a running speed test alone.
     for tab in Tab::ALL {
         let (tx, rx) = channel();
         let mut a = rich();
         a.extras = None;
         a.select_tab(tab);
-        for k in [ch('?'), ch('j'), key(KeyCode::PageDown), ch('k'), ch('?')] {
+        a.speed_running = true;
+        for k in [
+            ch('?'),
+            ch('j'),
+            key(KeyCode::Right),
+            key(KeyCode::PageDown),
+            key(KeyCode::Left),
+            ch('k'),
+            key(KeyCode::Esc),
+        ] {
             press(&mut a, &tx, k);
         }
+        assert!(!a.help, "{tab:?}");
         assert_eq!(sent(&rx), Vec::<String>::new(), "{tab:?}");
+        assert!(a.speed_running, "{tab:?}");
+        assert!(
+            !a.speed_cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "{tab:?}: the help stopped the speed test"
+        );
     }
     // The same switch with and without a window open sends the same commands.
     for open in ["none", "help", "feed"] {

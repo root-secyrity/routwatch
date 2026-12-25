@@ -414,6 +414,20 @@ pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
 /// A heading of the `?` list and the rows under it.
 pub type Section = (&'static str, Vec<&'static KeyEntry>);
 
+/// The keys of the page in view, as the help's This page lists them: the rows
+/// that answer there on the screen in the full view, the page's own first, in
+/// the order of the status bar.
+pub fn page_rows(a: &App) -> Vec<&'static KeyEntry> {
+    let mut rows: Vec<&'static KeyEntry> = KEY_TABLE
+        .iter()
+        .filter(|e| {
+            e.scope.on_a_tab() && !e.full.is_empty() && live_in(e, a, KeyLayer::Base, View::Full)
+        })
+        .collect();
+    rows.sort_by_key(|e| std::cmp::Reverse(e.scope.bar_rank()));
+    rows
+}
+
 /// A heading of the `?` list split into what the help draws on the title
 /// colour and the dim tag after it: `BANDS (Tab 2)` is `BANDS` and `2`,
 /// `SETTINGS (overlay)` is `SETTINGS` and `overlay`.
@@ -645,6 +659,11 @@ fn ctrl_quits(a: &App) -> bool {
 fn typed_text(a: &App) -> bool {
     a.input.as_ref().is_some_and(|i| !i.value.is_empty())
 }
+/// This page is offered where the page's keys answer: the full view of a
+/// live session.
+pub fn help_has_page(a: &App) -> bool {
+    a.view == View::Full && !replaying(a)
+}
 fn on_bands(a: &App) -> bool {
     a.tab == Tab::Bands
 }
@@ -725,7 +744,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- the screen, any view ---
     row(SWITCH, "0..9 / Tab", Global, "", "switch section", "jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense")
         .in_replay(),
-    row(&[Key('?')], "?", Global, "? help", "this help", "open this help on the keys of the section in view")
+    row(&[Key('?')], "?", Global, "? help", "this help", "open this help on the page in view; All keys lists every key")
         .tail(3)
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
@@ -925,6 +944,8 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
         .in_replay(),
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Help]), "←/→ section", "This page / All keys", "switch between This page and All keys")
+        .when(help_has_page),
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
         .in_replay(),
     // --- event feed ---

@@ -191,7 +191,49 @@ pub fn help_selectable(blocks: &[HelpBlock]) -> Vec<bool> {
 
 /// The blocks of the section on screen.
 fn section_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
-    blocks_for(app.net.replay.is_some())
+    if on_page(app) {
+        page_blocks(app)
+    } else {
+        blocks_for(app.net.replay.is_some())
+    }
+}
+
+/// Whether This page is on screen: chosen, and offered where the help is.
+fn on_page(app: &crate::app::App) -> bool {
+    app.help_part == crate::app::HelpPart::Page && crate::keys::help_has_page(app)
+}
+
+/// This page: what the page answers, then its keys, which start a column.
+pub fn page_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
+    let id = crate::help_pages::page_id(app);
+    let help = crate::help_pages::page_help(id);
+    let block = |title: &str, items: Vec<HelpItem>| HelpBlock {
+        title: title.to_string(),
+        tag: String::new(),
+        framed: true,
+        new_column: false,
+        items,
+    };
+    let answer = block(
+        "WHAT THIS PAGE ANSWERS",
+        vec![HelpItem::Text {
+            text: help.answer.to_string(),
+            dim: false,
+        }],
+    );
+    let mut keys = block(
+        "KEYS HERE",
+        crate::keys::page_rows(app)
+            .into_iter()
+            .map(|e| HelpItem::Key {
+                keys: e.keys,
+                short: e.short,
+                full: e.full,
+            })
+            .collect(),
+    );
+    keys.new_column = true;
+    vec![answer, keys]
 }
 
 /// The rows of the section on screen, headings included: what `help_off`
@@ -202,7 +244,9 @@ pub fn selectable_rows(app: &crate::app::App) -> Vec<bool> {
 
 /// The line under the top line: what works where the help was opened.
 fn note(app: &crate::app::App) -> String {
-    if app.net.replay.is_some() {
+    if on_page(app) {
+        String::new()
+    } else if app.net.replay.is_some() {
         " a replay answers only the keys below".to_string()
     } else if app.view != crate::app::View::Full {
         format!(
@@ -223,6 +267,8 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &crate::app::App, frame_h: u1
         ascii: app.graph.is_ascii(),
         roomy: frame_h >= ROOMY,
         note: note(app),
+        page: on_page(app).then(|| crate::help_pages::you_are_on(crate::help_pages::page_id(app))),
+        offers_page: crate::keys::help_has_page(app),
         sel: app.help_off,
         top: &app.help_top,
         cap: &app.help_cap,
@@ -247,6 +293,8 @@ pub fn draw(
         ascii: false,
         roomy: area.height >= ROOMY,
         note: footer(allow_write).to_string(),
+        page: None,
+        offers_page: false,
         sel: off,
         top: &top,
         cap,
@@ -260,6 +308,10 @@ struct Screen<'a> {
     ascii: bool,
     roomy: bool,
     note: String,
+    /// Where This page is, when it is on screen.
+    page: Option<String>,
+    /// Whether This page is offered beside All keys.
+    offers_page: bool,
     sel: u16,
     top: &'a Cell<u16>,
     cap: &'a Cell<u16>,
@@ -277,7 +329,7 @@ impl Screen<'_> {
         }
         let mut lines: Vec<Line> = vec![self.top_line(area.width)];
         // The note wraps rather than being cut; a short frame keeps its rows.
-        if area.height >= 4 {
+        if area.height >= 4 && !self.note.is_empty() {
             let room = area.width.saturating_sub(1).max(1) as usize;
             let mut note = wrap_words(self.note.trim_start(), room);
             note.truncate(if area.height >= 12 { 2 } else { 1 });
@@ -320,14 +372,33 @@ impl Screen<'_> {
         if 5 + version.chars().count() + 12 <= width as usize {
             spans.push(Span::styled(version, Style::default().fg(t.dim)));
         }
+        let on = Style::default()
+            .fg(t.inverse)
+            .bg(t.title)
+            .add_modifier(Modifier::BOLD);
+        let off = Style::default().fg(t.accent);
         spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            " All keys ".to_string(),
-            Style::default()
-                .fg(t.inverse)
-                .bg(t.title)
-                .add_modifier(Modifier::BOLD),
-        ));
+        if self.offers_page {
+            let style = if self.page.is_some() { on } else { off };
+            spans.push(Span::styled(" This page ".to_string(), style));
+            spans.push(Span::raw(" "));
+        }
+        let style = if self.page.is_some() { off } else { on };
+        spans.push(Span::styled(" All keys ".to_string(), style));
+        // Where the reader is, at the right end when it fits.
+        if let Some(place) = &self.page {
+            let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            let text = format!("you are on {place} ");
+            let room = (width as usize).saturating_sub(used);
+            if text.chars().count() + 2 <= room {
+                spans.push(Span::raw(" ".repeat(room - text.chars().count())));
+                spans.push(Span::styled(
+                    "you are on ".to_string(),
+                    Style::default().fg(t.dim),
+                ));
+                spans.push(Span::styled(format!("{place} "), Style::default().fg(t.fg)));
+            }
+        }
         Line::from(spans)
     }
 

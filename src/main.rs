@@ -4984,18 +4984,38 @@ fn help_section(app: &App) -> u16 {
     routwatch::ui::help::section_row_in(&rows, app.tab) + 1
 }
 
-/// `?` from the screen: the help opens on the tab in view, its heading at the
-/// top of the window.
+/// `?` from the screen: This page where its keys answer, else All keys on the
+/// tab in view, its heading at the top of the window.
 fn help_open(app: &mut App) {
+    use routwatch::app::HelpPart;
     app.help = true;
-    app.help_part = routwatch::app::HelpPart::Keys;
+    app.help_part = if routwatch::keys::help_has_page(app) {
+        HelpPart::Page
+    } else {
+        HelpPart::Keys
+    };
     help_follow(app);
 }
 
-/// The help follows a tab switch: the new tab's rows, from their heading.
+/// The help follows a tab switch or a change of section: This page from its
+/// first row, All keys from the tab's heading.
 fn help_follow(app: &mut App) {
-    app.help_off = help_section(app);
-    app.help_top.set(routwatch::ui::help::TOP_OF_SECTION);
+    use routwatch::app::HelpPart;
+    if !routwatch::keys::help_has_page(app) {
+        app.help_part = HelpPart::Keys;
+    }
+    app.help_off = match app.help_part {
+        HelpPart::Page => {
+            let rows = routwatch::ui::help::selectable_rows(app);
+            rows.iter().position(|s| *s).unwrap_or(0) as u16
+        }
+        HelpPart::Keys => help_section(app),
+    };
+    // This page starts at its answer; All keys at the tab's heading.
+    app.help_top.set(match app.help_part {
+        HelpPart::Page => 0,
+        HelpPart::Keys => routwatch::ui::help::TOP_OF_SECTION,
+    });
 }
 
 /// The keys the help screen owns; false for a key it leaves to the tab switch.
@@ -5007,6 +5027,14 @@ fn help_key(app: &mut App, code: KeyCode) -> bool {
         KeyCode::PageDown => help_move(app, page),
         KeyCode::PageUp => help_move(app, -page),
         KeyCode::Char('?') | KeyCode::Esc => app.help = false,
+        KeyCode::Left | KeyCode::Right if routwatch::keys::help_has_page(app) => {
+            use routwatch::app::HelpPart;
+            app.help_part = match app.help_part {
+                HelpPart::Page => HelpPart::Keys,
+                HelpPart::Keys => HelpPart::Page,
+            };
+            help_follow(app);
+        }
         _ => return false,
     }
     true
@@ -6468,6 +6496,59 @@ mod key_tests {
         assert!(!app.events_open, "Esc closed the feed");
     }
 
+    /// `?` opens This page in the full view; `→` moves to All keys.
+    fn open_all_keys(app: &mut App, tx: &std::sync::mpsc::Sender<WorkerCmd>) {
+        handle_key(app, key(KeyCode::Char('?')), tx);
+        assert_eq!(app.help_part, routwatch::app::HelpPart::Page);
+        handle_key(app, key(KeyCode::Right), tx);
+        assert_eq!(app.help_part, routwatch::app::HelpPart::Keys);
+    }
+
+    /// Outside the full view and in a replay `?` opens All keys and says what
+    /// works there; This page is not offered, so `←` and `→` do nothing. In the
+    /// full view `?` opens This page.
+    #[test]
+    fn help_opens_on_all_keys_outside_the_full_view() {
+        use routwatch::app::HelpPart;
+        let (tx, _rx) = channel();
+        for view in [View::Gauges, View::Lite, View::Dense] {
+            let mut app = bare_app();
+            app.view = view;
+            handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+            assert_eq!(app.help_part, HelpPart::Keys, "{view:?}");
+            let frame = routwatch::ui::render_to_string(&app, 100, 30);
+            assert!(
+                frame.contains(&format!("{} view: only GLOBAL KEYS work here", view.name())),
+                "{view:?}\n{frame}"
+            );
+            assert!(!frame.contains("This page"), "{view:?}\n{frame}");
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+            assert_eq!(app.help_part, HelpPart::Keys, "{view:?}: → did something");
+        }
+        let mut app = bare_app();
+        app.net.replay = Some(Default::default());
+        assert_eq!(
+            super::replay_key(&mut app, key(KeyCode::Char('?'))),
+            super::ReplayKey::Draw
+        );
+        assert!(app.help);
+        assert_eq!(app.help_part, HelpPart::Keys);
+        let frame = routwatch::ui::render_to_string(&app, 100, 30);
+        assert!(
+            frame.contains("a replay answers only the keys below"),
+            "{frame}"
+        );
+        super::replay_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.help_part, HelpPart::Keys, "← in a replay");
+        let mut app = bare_app();
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        assert_eq!(
+            app.help_part,
+            HelpPart::Page,
+            "the full view opens This page"
+        );
+    }
+
     /// The `n`th key row after row `at` of the All keys list (headings are
     /// skipped), and where the list's last key row is.
     fn key_row_after(at: u16, n: usize) -> u16 {
@@ -6493,7 +6574,7 @@ mod key_tests {
         app.dash_sel = 2;
 
         let base = routwatch::ui::help::section_row(Tab::Dashboard) + 1;
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
         assert!(app.help, "? must open the help");
         assert_eq!(
             app.help_off, base,
@@ -6526,7 +6607,7 @@ mod key_tests {
         // wherever the last one was moved to.
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert!(!app.help);
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
         assert!(app.help);
         assert_eq!(app.help_off, base);
         handle_key(&mut app, key(KeyCode::Esc), &tx);
@@ -6534,7 +6615,7 @@ mod key_tests {
 
         // Every tab has a section, Signal included, and `?` opens on it.
         app.tab = Tab::Signal;
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
         assert_eq!(
             app.help_off,
             routwatch::ui::help::section_row(Tab::Signal) + 1
@@ -6549,7 +6630,7 @@ mod key_tests {
         let (tx, _rx) = channel();
         let mut app = bare_app();
         app.tab = Tab::Bands;
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
         assert_eq!(
             app.help_off,
             routwatch::ui::help::section_row(Tab::Bands) + 1
@@ -6563,7 +6644,7 @@ mod key_tests {
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
 
         app.tab = Tab::Align;
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
         let last = key_row_after(0, usize::MAX / 2);
         app.help_off = last;
         let _ = routwatch::ui::render_to_string(&app, 100, 30);
@@ -6588,7 +6669,7 @@ mod key_tests {
         let mut app = bare_app();
         let last = key_row_after(0, usize::MAX / 2);
         app.help_cap.set(16);
-        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        open_all_keys(&mut app, &tx);
 
         for _ in 0..40 {
             handle_key(&mut app, key(KeyCode::PageDown), &tx);

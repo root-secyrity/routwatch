@@ -4764,7 +4764,7 @@ mod tests {
             "quit (logs out)",
             "a text field too",
             "0 is the tenth",
-            "on the keys of the section in view",
+            "on the page in view",
         ] {
             assert!(text.contains(needle), "help lost {needle:?}\n{text}");
         }

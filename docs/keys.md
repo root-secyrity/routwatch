@@ -27,7 +27,7 @@ to paste here.
 | `q` | every window; replay too | quit (logs out); a letter in a text field, refused while a write is in flight |
 | `Ctrl+C` | every window; replay too | quit from any window, a text field too; during a write it says why it waits |
 | `0..9 / Tab` | any view; replay too | jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense |
-| `?` | any view; replay too | open this help on the keys of the section in view |
+| `?` | any view; replay too | open this help on the page in view; All keys lists every key |
 | `i` | any view | open the event feed: the session log, newest first |
 | `p` | any view | ping a host from this machine, not through the router (SMS keeps p for its pages) |
 | `e` | any view | write a Markdown report of the last sample (SMS and Device keep e for their extras) |
@@ -251,6 +251,7 @@ to paste here.
 |---|---|---|
 | `j k / ↑ ↓` | help; replay too | move the selected row; the window follows it |
 | `PgUp / PgDn` | help; replay too | move the selection one window |
+| `← →` | help | switch between This page and All keys |
 | `? / Esc` | help; replay too | close the help |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 

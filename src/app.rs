@@ -151,6 +151,8 @@ impl Tab {
 /// The sections of the help screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpPart {
+    /// What the page in view answers and its keys.
+    Page,
     /// Every key, grouped by where it answers.
     Keys,
 }
