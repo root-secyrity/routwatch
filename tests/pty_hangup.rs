@@ -135,6 +135,36 @@ impl PtyChild {
         out
     }
 
+    /// Types the keys in one write, so the child reads them together.
+    fn press(&mut self, keys: &[u8]) {
+        let fd = self.master.expect("the terminal is still open");
+        let n = unsafe { libc::write(fd, keys.as_ptr().cast(), keys.len()) };
+        assert_eq!(
+            n,
+            keys.len() as isize,
+            "writing the keys failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    /// Resizes the terminal as a window does: the ioctl signals the child.
+    fn resize(&mut self, rows: u16, cols: u16) {
+        let fd = self.master.expect("the terminal is still open");
+        let ws = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let rc = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
+        assert_eq!(
+            rc,
+            0,
+            "resizing the terminal failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
     /// Requires the child to be gone within the window. On a timeout it is
     /// killed first and the test fails after, so the defect cannot hang CI.
     fn expect_gone(&mut self, what: &str) {
@@ -603,4 +633,104 @@ fn the_screen_loop_leaves_when_the_terminal_hangs_up() {
     child.wait_for_frame();
     child.hang_up();
     child.expect_gone("the screen loop");
+}
+
+/// Milliseconds a debug build waits between its own look at the terminal and the
+/// event library's poll. The hangup lands in there on every run; without the
+/// watchdog both loops then spin and ignore SIGTERM (crossterm 0.29, measured
+/// 2026-12-25). How often chance alone hits that window is unverified.
+const RACE_WINDOW: (&str, &str) = ("ROUTWATCH_RACE_WINDOW_MS", "200");
+
+#[test]
+fn the_replay_leaves_when_the_terminal_hangs_up_inside_the_window() {
+    let dir = Scratch::new("replay-window");
+    let rec = long_recording(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+            RACE_WINDOW,
+        ],
+    );
+    child.wait_for_frame();
+    child.hang_up();
+    child.expect_gone("the replay loop with the hangup inside the window");
+}
+
+#[test]
+fn the_screen_loop_leaves_when_the_terminal_hangs_up_inside_the_window() {
+    let dir = Scratch::new("tui-window");
+    let cfg = offline_config(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["--config", cfg.to_str().expect("utf-8 path")],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+            RACE_WINDOW,
+        ],
+    );
+    child.wait_for_frame();
+    child.hang_up();
+    child.expect_gone("the screen loop with the hangup inside the window");
+}
+
+/// crossterm 0.29 (measured 2026-12-25) delivers the resize with no byte on the
+/// terminal, so the paused loop has to ask it even when `poll(2)` is quiet.
+#[test]
+fn a_resize_while_paused_redraws() {
+    let dir = Scratch::new("resize-paused");
+    let rec = long_recording(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    child.press(b" ");
+    child.wait_for_frame();
+    let before = child.drawn.load(Ordering::SeqCst);
+    child.resize(40, 100);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if child.drawn.load(Ordering::SeqCst) > before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("a paused replay did not redraw after a resize");
+}
+
+/// crossterm 0.29 (measured 2026-12-25) reads both bytes at once and keeps the
+/// second key, so nothing is left on the terminal to announce it.
+#[test]
+fn two_keys_in_one_write_both_arrive() {
+    let dir = Scratch::new("two-keys");
+    let rec = long_recording(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+        ],
+    );
+    child.wait_for_frame();
+    // `5` selects a tab and `q` ends the replay; only the second one can end
+    // it, so an exit proves both were handled.
+    child.press(b"5q");
+    child.expect_gone("the replay after two keys in one write");
 }
