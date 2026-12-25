@@ -681,8 +681,12 @@ const SWITCH: &[Chord] = &[
 const NET: &[Tab] = &[Tab::Network];
 const RADIO: &[Tab] = &[Tab::Bands, Tab::Signal, Tab::Align];
 const DNS_TABS: &[Tab] = &[Tab::Traffic, Tab::Dns];
-/// The pages that read one probe target: a run, a cursor and a time window.
+/// The pages that read one probe target: a run and a time window.
 const READERS: &[P] = &[P::Latency, P::Correlation, P::Diagnostics];
+/// The pages that draw a sample cursor over a chart.
+const CHARTS: &[P] = &[P::Latency, P::Correlation];
+/// The pages that list the targets `n` cycles through.
+const TARGETS: &[P] = &[P::Latency, P::Diagnostics];
 const PAGES_ALL: &[P] = &[
     P::Overview,
     P::Latency,
@@ -774,13 +778,13 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[ENTER], "Enter", Pages(READERS), "Enter start", "start a run", "start a probe run on the selected target")
         .when(idle),
     row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "x cancel", "cancel the runs", "cancel the running probe runs; says so when none runs"),
-    row(MOVE, "j k / ↑ ↓", Pages(READERS), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
+    row(MOVE, "j k / ↑ ↓", Pages(CHARTS), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
         .in_replay(),
-    row(&[Code(KeyCode::End)], "End", Pages(READERS), "End newest", "back to Live", "back to the newest sample")
+    row(&[Code(KeyCode::End)], "End", Pages(CHARTS), "End newest", "back to Live", "back to the newest sample")
         .in_replay(),
     row(&[Key('w')], "w", Pages(READERS), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
         .in_replay(),
-    row(&[Key('n')], "n", Pages(READERS), "n target", "next target", "next target with the same protocol")
+    row(&[Key('n')], "n", Pages(TARGETS), "n target", "next target", "next target with the same protocol")
         .in_replay(),
     row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
         .in_replay(),

@@ -95,10 +95,10 @@ to paste here.
 |---|---|---|
 | `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
-| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
-| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
+| `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
+| `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
+| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Latency; replay too | mode of the next Enter: manual, periodic, continuous |
@@ -151,10 +151,9 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
-| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
-| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
+| `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
+| `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Correlation; replay too | next metric lane in focus |
@@ -167,10 +166,8 @@ to paste here.
 |---|---|---|
 | `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
-| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
-| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
+| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `a` | Network Diagnostics; replay too | swap the activity and the attempts list where both do not fit |
