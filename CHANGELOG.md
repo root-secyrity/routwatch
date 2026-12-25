@@ -40,6 +40,12 @@ carries it.
   `replay` could keep a core busy and ignore SIGTERM when the hangup came just before the
   event library read the input. They now leave as on any closed terminal, with the logout and
   the usage ledger. A session whose stdin is not the terminal is not covered.
+- **A closed terminal ends the session with exit code 0**: the live screen and `replay`
+  exited 101 when their window closed, because the closing line and the terminal library's
+  cursor restore wrote to the terminal that had gone. A draw that fails because the window
+  closed also leaves through the ordinary exit now, so the logout and the last ledger write
+  still happen; a draw that fails on a terminal that is still there is reported as an error
+  after that exit.
 
 ## 0.14.0
 
