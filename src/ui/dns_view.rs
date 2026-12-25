@@ -1525,7 +1525,9 @@ mod tests {
             for key in ["j/k choose", "Enter apply"] {
                 assert_eq!(status.contains(key), shown, "{editable:?} {status}");
             }
-            assert!(status.contains("n test name · ") && status.contains("d type"));
+            assert!(status.contains("n test name"));
+            // A hidden setting takes the edit keys off the line with the list.
+            assert_eq!(status.contains("d type"), shown, "{editable:?} {status}");
         }
     }
 

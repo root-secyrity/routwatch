@@ -99,22 +99,7 @@ impl Tab {
     /// The keys that belong to this section, drawn in the status bar so every
     /// tab says what it accepts without a help overlay.
     pub fn hints(&self) -> &'static str {
-        match self {
-            Tab::Dashboard => {
-                "j/k · enter open · s sort · f filter · v view · r refresh · P pause · e report"
-            }
-            Tab::Bands => {
-                "space tick · s save · a apply · u undo · j/k · n preset · x del · m mode · o nr · d details · e report"
-            }
-            Tab::Traffic => "d edit DNS · D auto DNS · b reset budget · e report",
-            Tab::Network => "p ping host · T speed test · c Classic · e report",
-            Tab::Clients => "j/k · / search · f filter · s sort · c copy mac · e report",
-            Tab::Sms => "j/k · Enter open · space mark · a all · d delete · m read · n page · R inbox",
-            Tab::Device => "x dump json · b restart · W renew · R extras · f/F wifi",
-            Tab::Dns => "m measure · x stop · n test name · j/k choose · Enter apply · d type · D auto · e report",
-            Tab::Signal => "v view · d details · e report",
-            Tab::Align => "h scale · d details · r refresh · P pause",
-        }
+        crate::keys::tab_hints(*self)
     }
 
     /// The keys the read-only radio details accept, drawn in place of the
@@ -1015,6 +1000,10 @@ pub struct App {
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
     pub settings_open: bool,
+    /// The merge preset `x` asked about: `y` deletes it, `n` or Esc keeps it.
+    pub preset_delete: Option<usize>,
+    /// A replay waits on this frame until space is pressed again.
+    pub replay_paused: bool,
     /// Where `w` writes the settings (set by the CLI, never guessed here).
     pub config_path: Option<std::path::PathBuf>,
     // --- speed test ---
@@ -1248,6 +1237,8 @@ impl App {
             events_paused: false,
             events_back: 0,
             settings_open: false,
+            preset_delete: None,
+            replay_paused: false,
             config_path: None,
             speed_cfg: crate::config::Speedtest::default(),
             speed_running: false,
@@ -3196,39 +3187,9 @@ impl App {
     /// handler accepts, as the approved designs list them. Classic keeps the
     /// tab's own line.
     pub fn network_hints(&self) -> &'static str {
-        use crate::network::view::{NetworkPage as P, TopoView};
-        if self.net.classic {
-            return Tab::Network.hints();
-        }
         match self.net.page_kind() {
-            Some(P::Overview) => {
-                "←/→ sub-page · Enter start latency run · p ping host · T speed test · c classic"
-            }
-            Some(P::Latency) => {
-                "Enter start · x cancel · u host · o protocol · n target · j/k sample · End newest · w window · m mode · f full range"
-            }
-            Some(P::Speed) => "T speed test · Esc cancel · j/k saved test · </> inspect interval",
-            Some(P::Topology) => match self.net.topo.view {
-                // Each line names only keys `ui::topology::topo_key` accepts:
-                // a hinted key with no handler of its own falls through to the
-                // global reader, which answers with something else entirely.
-                TopoView::Map => {
-                    "←/→ sub-page · </> layer · ↑/↓ node · Enter inspector · Space expand · Backspace parent · b legend · z view"
-                }
-                TopoView::Host => {
-                    "←/→ sub-page · ↑/↓ interface · Enter exact counters · r re-read host · b legend · z view"
-                }
-                TopoView::Path => {
-                    "←/→ sub-page · </> segment · n destination · g tracepath · x cancel · b legend · z view"
-                }
-            },
-            Some(P::Correlation) => {
-                "↑/↓ j/k cursor · </> event · w window · m lanes · f filter · End newest"
-            }
-            Some(P::Diagnostics) => {
-                "n next target · Enter run selected · x cancel · a attempts · u add host · o protocol"
-            }
-            None => Tab::Network.hints(),
+            Some(page) if !self.net.classic => crate::keys::page_hints(page, self.net.topo.view),
+            _ => Tab::Network.hints(),
         }
     }
 

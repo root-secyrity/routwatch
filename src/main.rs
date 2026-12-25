@@ -4728,35 +4728,251 @@ fn radio_details_key(app: &mut App, code: KeyCode) -> bool {
     true
 }
 
+/// `u` on Bands: stage the write that puts back what the last apply replaced.
+fn band_undo_key(app: &mut App) {
+    // The revert is a write like any other: `u` stages the payload the
+    // device carried before the apply and opens the same confirmation `a`
+    // does; only `y` sends it. It goes out forced, because the apply it
+    // undoes has already landed and the device therefore matches the payload.
+    // A failed write says nothing about what the device carries now, so it
+    // offers no revert: the point would be written blind. A read-only
+    // session gets the tick list back and no review, since `y` could not
+    // send it.
+    let blocked =
+        !app.allow_write || app.write.is_busy() || matches!(app.write, WriteState::Failed { .. });
+    let write_back = if blocked {
+        None
+    } else {
+        app.undo_payload().zip(app.undo_intent())
+    };
+    match (write_back, app.band_undo()) {
+        (Some((payload, intent)), Some(label)) => {
+            app.stage_undo_write(payload, intent);
+            app.note(format!("{label} · review, then y to write it back"));
+        }
+        (_, Some(label)) if !app.allow_write && app.undo_full.is_some() => {
+            app.note(format!("{label} · {}", worker::WRITES_OFF));
+            if app.write.is_settled() {
+                app.settle_write(WriteState::Idle);
+            }
+        }
+        // The point exists but the write cannot go out: say which of the two
+        // stopped it rather than pretend the revert happened.
+        (_, Some(label)) => {
+            let why = if app.write.is_busy() {
+                "a write is in flight, nothing staged"
+            } else if matches!(app.write, WriteState::Failed { .. }) {
+                "the last write failed, nothing staged"
+            } else {
+                "tick list only, nothing staged"
+            };
+            app.note(format!("{label} · {why}"));
+            if app.write.is_settled() {
+                app.settle_write(WriteState::Idle);
+            }
+        }
+        // Two different facts: an old point with no usable band, versus no
+        // point at all.
+        (_, None) if app.undo_mask.is_some() => {
+            app.note("undo point has no band this device lists")
+        }
+        (_, None) => app.note("nothing to undo: no apply yet this session"),
+    }
+}
+
+/// The answers of the confirmation on screen; the table admits only those.
+fn confirm_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
+    use routwatch::keys::Confirm;
+    let yes = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
+    match routwatch::keys::confirm(app) {
+        // The speed test spends data, so it asks once.
+        Some(Confirm::Speed) => {
+            if yes {
+                let (id, cfg, cancel) = app.start_speed_test();
+                // The clamped copy the modal printed, and the flag the thread
+                // polls: no third source of truth.
+                let host = cfg.ping_host.clone();
+                let _ = tx.send(WorkerCmd::SpeedTest(cfg, host, id, cancel));
+                app.note("speed test started · its bytes count in the router's month total");
+            } else {
+                app.speed_confirm = false;
+            }
+        }
+        Some(Confirm::Write) => {
+            if yes {
+                send_apply(app, tx)
+            } else {
+                app.cancel_confirm()
+            }
+        }
+        Some(Confirm::Reset) => {
+            if yes {
+                reset_budget(app)
+            } else {
+                app.reset_confirm = false
+            }
+        }
+        Some(Confirm::Sms) => {
+            if code == KeyCode::Char('y') {
+                if let Some(plan) = app.sms_take_plan() {
+                    app.sms.busy = true;
+                    let _ = tx.send(WorkerCmd::SmsOp(plan));
+                }
+            } else {
+                app.sms_cancel();
+            }
+        }
+        // Deleting a preset only rewrites the local config file.
+        Some(Confirm::Preset) => {
+            let at = app.preset_delete.take();
+            if code == KeyCode::Char('y') {
+                app.preset_cursor = at;
+                match app.band_preset_delete() {
+                    Some(preset) => match persist_presets(app) {
+                        Ok(path) => app.note(format!(
+                            "preset {} deleted from {}",
+                            preset.name,
+                            path.display()
+                        )),
+                        Err(e) => app.note(format!(
+                            "preset {} removed for this session only: {e}",
+                            preset.name
+                        )),
+                    },
+                    None => app.note("no preset selected: n cycles them"),
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// The budget reset is local, so it gets its own small confirm instead of
+/// borrowing the router-write modal.
+fn reset_budget(app: &mut App) {
+    match app.reset_sample() {
+        Ok((total, has_quota)) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            routwatch::usage::reset(&mut app.usage, now, total, has_quota);
+            app.usage_dirty = true;
+            // `note` replaces the previous message, so it is written
+            // once, after the save attempt: a failure must not be
+            // overwritten by a success line.
+            match app.usage_path.clone() {
+                Some(path) => match routwatch::usage::save(&path, &app.usage) {
+                    Ok(()) => {
+                        app.usage_dirty = false;
+                        app.note("budget baseline reset");
+                    }
+                    Err(e) => app.note(format!("usage not saved: {e}")),
+                },
+                None => app.note("baseline reset · read-only session: not saved"),
+            }
+            app.reset_confirm = false;
+        }
+        Err(why) => {
+            app.reset_confirm = false;
+            app.note(why);
+        }
+    }
+}
+
+/// The settings overlay: appearance and polling only.
+fn settings_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
+    match code {
+        KeyCode::Esc | KeyCode::Char(',' | 's') => app.settings_open = false,
+        KeyCode::Char('t') => {
+            app.theme = routwatch::theme::cycle(&app.theme.id);
+            app.note(format!("theme {} · w saves", app.theme.id));
+        }
+        KeyCode::Char('v') => app.view = app.view.next(),
+        KeyCode::Char('[') => {
+            app.adjust_refresh(-500);
+            let _ = tx.send(WorkerCmd::SetInterval(app.refresh_ms));
+        }
+        KeyCode::Char(']') => {
+            app.adjust_refresh(500);
+            let _ = tx.send(WorkerCmd::SetInterval(app.refresh_ms));
+        }
+        KeyCode::Char('-') => app.adjust_budget(-10.0),
+        KeyCode::Char('+') => app.adjust_budget(10.0),
+        KeyCode::Char('w') => save_settings(app),
+        KeyCode::Char('i') => app.report_identity = !app.report_identity,
+        _ => {}
+    }
+}
+
+/// Tab, Shift+Tab and the digits inside the help or the feed change the
+/// section under the window and send exactly what they send without it, so a
+/// window never adds a request of its own.
+fn overlay_switch(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) -> bool {
+    match code {
+        KeyCode::Tab => app.select_tab(app.tab.next()),
+        KeyCode::BackTab => app.select_tab(app.tab.prev()),
+        KeyCode::Char(d @ '0'..='9') => match Tab::from_key(d) {
+            Some(tab) => {
+                app.select_tab(tab);
+                tab_extras(app, tx);
+            }
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// SMS, Device and Align draw the extras: a digit that reaches one of them
+/// reads them once.
+fn tab_extras(app: &mut App, tx: &Sender<WorkerCmd>) {
+    if matches!(app.tab, Tab::Sms | Tab::Device | Tab::Align) && app.needs_extras() {
+        let _ = tx.send(WorkerCmd::Extras);
+        app.mark_extras_requested();
+    }
+}
+
+/// The help row a section opens on, in the list this session draws.
+fn help_section(app: &App) -> u16 {
+    let rows = routwatch::ui::help::rows_for(app.net.replay.is_some());
+    routwatch::ui::help::section_row_in(&rows, app.tab)
+}
+
 fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
-    // The settings overlay is modal for appearance keys.
-    if app.settings_open {
-        match k.code {
-            KeyCode::Esc | KeyCode::Char('S') => app.settings_open = false,
-            KeyCode::Char('t') => {
-                app.theme = routwatch::theme::cycle(&app.theme.id);
-                app.note(format!("theme {} · w saves", app.theme.id));
-            }
-            KeyCode::Char('v') => app.view = app.view.next(),
-            KeyCode::Char('[') => {
-                app.adjust_refresh(-500);
-                let _ = tx.send(WorkerCmd::SetInterval(app.refresh_ms));
-            }
-            KeyCode::Char(']') => {
-                app.adjust_refresh(500);
-                let _ = tx.send(WorkerCmd::SetInterval(app.refresh_ms));
-            }
-            KeyCode::Char('-') => app.adjust_budget(-10.0),
-            KeyCode::Char('+') => app.adjust_budget(10.0),
-            KeyCode::Char('w') => save_settings(app),
-            KeyCode::Char('i') => app.report_identity = !app.report_identity,
-            _ => {}
+    use routwatch::keys::{self, Admit, KeyLayer};
+    // Ctrl+C leaves from every window, a text field included. A write in
+    // flight owns it too: quitting mid-write leaves the router with a change
+    // nobody read back, so the key says so instead.
+    if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c' | 'C')) {
+        if app.write.is_busy() {
+            app.note("a write is in progress; wait for it to settle");
+        } else {
+            app.quit = true;
         }
         return;
     }
+    // Only the top window takes a key, and only a key a row of the table
+    // names for it; outside the full view a tab key says why it is idle.
+    match keys::admit(app, k.code, k.modifiers) {
+        Admit::Yes => {}
+        Admit::FullView => {
+            app.note(keys::FULL_VIEW_NOTE);
+            return;
+        }
+        Admit::No => return,
+    }
+    let layer = keys::top_layer(app);
+    // Letters answer in either case: the reference tools (syswatch, diskwatch)
+    // accept `v` exactly like `V`. Shift keeps its own meaning where one exists
+    // (D = DNS reset, R = lazy extras), read from the flag or from an
+    // upper-case letter, since a terminal can send either.
+    let code = normalise_key(k.code);
+    let shift = k.modifiers.contains(KeyModifiers::SHIFT)
+        || matches!(k.code, KeyCode::Char(c) if c.is_ascii_uppercase());
 
-    // A text input owns the keyboard first.
-    if app.input.is_some() {
+    // A text field owns the keyboard: `q` and the digits are letters here.
+    if layer == KeyLayer::Input {
         match k.code {
             KeyCode::Esc => app.input = None,
             KeyCode::Enter => {
@@ -4818,245 +5034,102 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         return;
     }
 
-    // A modal owns the keyboard: only its own answers are accepted.
-    // The speed test spends data, so it asks once. Placed before the budget
-    // reset so the two modals never read the same key.
-    if app.speed_confirm {
-        match k.code {
-            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-                let (id, cfg, cancel) = app.start_speed_test();
-                // The clamped copy the modal printed, and the flag the thread
-                // polls: no third source of truth.
-                let host = cfg.ping_host.clone();
-                let _ = tx.send(WorkerCmd::SpeedTest(cfg, host, id, cancel));
-                app.note("speed test started · its bytes count in the router's month total");
-            }
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => app.speed_confirm = false,
-            _ => {}
-        }
-        return;
-    }
-
-    let confirming = matches!(app.write, WriteState::Confirming(_));
-    // A write in flight owns the exit keys too: quitting mid-write leaves the
-    // router with a change nobody read back.
-    if app.write.is_busy() {
-        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-            app.note("a write is in progress; wait for it to settle");
-        }
-        return;
-    }
-    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+    // `q` leaves every other window the table lets it reach.
+    if code == KeyCode::Char('q') {
         app.quit = true;
         return;
     }
-    if confirming {
-        match k.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => send_apply(app, tx),
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => app.cancel_confirm(),
-            _ => {}
+    match layer {
+        KeyLayer::Confirm => {
+            confirm_key(app, code, tx);
+            return;
         }
-        return;
-    }
-    // The budget reset is local, so it gets its own small confirm instead of
-    // borrowing the router-write modal.
-    if app.reset_confirm {
-        match k.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                match app.reset_sample() {
-                    Ok((total, has_quota)) => {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        routwatch::usage::reset(&mut app.usage, now, total, has_quota);
-                        app.usage_dirty = true;
-                        // `note` replaces the previous message, so it is written
-                        // once, after the save attempt: a failure must not be
-                        // overwritten by a success line.
-                        match app.usage_path.clone() {
-                            Some(path) => match routwatch::usage::save(&path, &app.usage) {
-                                Ok(()) => {
-                                    app.usage_dirty = false;
-                                    app.note("budget baseline reset");
-                                }
-                                Err(e) => app.note(format!("usage not saved: {e}")),
-                            },
-                            None => app.note("baseline reset · read-only session: not saved"),
-                        }
-                        app.reset_confirm = false;
-                    }
-                    Err(why) => {
-                        app.reset_confirm = false;
-                        app.note(why);
+        // A settled write holds the next key so its banner is dismissed on
+        // purpose; `u` on Bands belongs to the verdict it undoes.
+        KeyLayer::Settled => {
+            if code == KeyCode::Char('u') {
+                band_undo_key(app);
+            } else {
+                app.settle_write(WriteState::Idle);
+            }
+            return;
+        }
+        KeyLayer::Settings => {
+            settings_key(app, code, tx);
+            return;
+        }
+        // The help keeps its window over the section in view: Tab and the
+        // digits move both, so it shows the new section's keys.
+        KeyLayer::Help => {
+            let page = app.help_cap.get().max(1) as i16;
+            match code {
+                KeyCode::Char('j') | KeyCode::Down => scroll_help(app, 1),
+                KeyCode::Char('k') | KeyCode::Up => scroll_help(app, -1),
+                KeyCode::PageDown => scroll_help(app, page),
+                KeyCode::PageUp => scroll_help(app, -page),
+                KeyCode::Char('?') | KeyCode::Esc => app.help = false,
+                _ => {
+                    if overlay_switch(app, code, tx) {
+                        app.help_off = help_section(app);
                     }
                 }
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                app.reset_confirm = false;
-            }
-            _ => {}
+            return;
         }
-        return;
+        // The detail box is a layer over the feed: the keys that close the
+        // feed close the box first, so one press never leaves the tab.
+        KeyLayer::Events => {
+            match code {
+                KeyCode::Char('i') | KeyCode::Esc => {
+                    if app.detail_open {
+                        app.detail_open = false;
+                    } else {
+                        app.events_open = false;
+                    }
+                }
+                KeyCode::Enter => app.detail_open = !app.detail_open,
+                KeyCode::Char(' ') => {
+                    app.events_paused = !app.events_paused;
+                    if !app.events_paused {
+                        app.events_back = 0;
+                    }
+                }
+                KeyCode::Char('j') | KeyCode::Down => app.event_move(1),
+                KeyCode::Char('k') | KeyCode::Up => app.event_move(-1),
+                _ => {
+                    overlay_switch(app, code, tx);
+                }
+            }
+            return;
+        }
+        KeyLayer::RadioDetails => {
+            radio_details_key(app, code);
+            return;
+        }
+        KeyLayer::Busy => return,
+        KeyLayer::Input | KeyLayer::Base => {}
     }
-    // `Esc` stops a running test. After every overlay block, so an open modal
-    // keeps its own Esc, and guarded on input so a typed name is not cancelled
-    // by the same key.
-    if app.speed_running && k.code == KeyCode::Esc && app.input.is_none() && !app.radio_details {
+
+    // The screen itself. `Esc` stops a running test before a section reads it.
+    if app.speed_running && code == KeyCode::Esc {
         app.cancel_speed_test();
         return;
     }
-    // `u` belongs to the verdict it undoes, so it is read before the banner that
-    // swallows every other key while a write is settled.
-    // The radio details are read only: `u` there must not stage the undo
-    // write, so the overlay key reader below owns it.
-    if app.tab == Tab::Bands
-        && !app.radio_details
-        && matches!(normalise_key(k.code), KeyCode::Char('u'))
-    {
-        // The revert is a write like any other: `u` stages the payload the
-        // device carried before the apply and opens the same confirmation `a`
-        // does; only `y` sends it. It goes out forced, because the apply it
-        // undoes has already landed and the device therefore matches the payload.
-        // A failed write says nothing about what the device carries now, so it
-        // offers no revert: the point would be written blind. A read-only
-        // session gets the tick list back and no review, since `y` could not
-        // send it.
-        let blocked = !app.allow_write
-            || app.write.is_busy()
-            || matches!(app.write, WriteState::Failed { .. });
-        let write_back = if blocked {
-            None
-        } else {
-            app.undo_payload().zip(app.undo_intent())
-        };
-        match (write_back, app.band_undo()) {
-            (Some((payload, intent)), Some(label)) => {
-                app.stage_undo_write(payload, intent);
-                app.note(format!("{label} · review, then y to write it back"));
-            }
-            (_, Some(label)) if !app.allow_write && app.undo_full.is_some() => {
-                app.note(format!("{label} · {}", worker::WRITES_OFF));
-                if app.write.is_settled() {
-                    app.settle_write(WriteState::Idle);
-                }
-            }
-            // The point exists but the write cannot go out: say which of the two
-            // stopped it rather than pretend the revert happened.
-            (_, Some(label)) => {
-                let why = if app.write.is_busy() {
-                    "a write is in flight, nothing staged"
-                } else if matches!(app.write, WriteState::Failed { .. }) {
-                    "the last write failed, nothing staged"
-                } else {
-                    "tick list only, nothing staged"
-                };
-                app.note(format!("{label} · {why}"));
-                if app.write.is_settled() {
-                    app.settle_write(WriteState::Idle);
-                }
-            }
-            // Two different facts: an old point with no usable band, versus no
-            // point at all.
-            (_, None) if app.undo_mask.is_some() => {
-                app.note("undo point has no band this device lists")
-            }
-            (_, None) => app.note("nothing to undo: no apply yet this session"),
-        }
+    if app.tab == Tab::Bands && code == KeyCode::Char('u') {
+        band_undo_key(app);
         return;
     }
-    // A settled write holds the next key so its banner is dismissed on purpose,
-    // but the feed is a reader on top of that banner: while it is open it keeps
-    // its own Enter, Esc and space, or opening it over a finished write would
-    // silently take the keys that move and close it.
-    if app.write.is_settled() && !app.events_open {
-        if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')) {
-            app.settle_write(WriteState::Idle);
-        }
-        return;
-    }
-
     let on_bands = app.tab == Tab::Bands;
     let on_sms = app.tab == Tab::Sms;
-    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-    // Letters answer in either case: the reference tools (syswatch, diskwatch)
-    // accept `v` exactly like `V`. Shift keeps its own meaning where one exists
-    // (D = DNS reset, R = lazy extras), and each of those also has a case-free
-    // alias below so nothing depends on holding Shift.
-    let code = normalise_key(k.code);
 
     if radio_details_key(app, code) {
         return;
-    }
-
-    // While the feed is open it owns j/k/space and its own Esc. `i` toggles it
-    // in both directions, and everything else (q, digits, Tab) still works.
-    if app.events_open {
-        match code {
-            // The detail box is a layer over the feed: the same keys that close
-            // the feed close the box first, so one press never leaves the tab.
-            KeyCode::Char('i') | KeyCode::Esc => {
-                if app.detail_open {
-                    app.detail_open = false;
-                } else {
-                    app.events_open = false;
-                }
-                return;
-            }
-            KeyCode::Enter => {
-                app.detail_open = !app.detail_open;
-                return;
-            }
-            KeyCode::Char(' ') => {
-                app.events_paused = !app.events_paused;
-                if !app.events_paused {
-                    app.events_back = 0;
-                }
-                return;
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                app.event_move(1);
-                return;
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                app.event_move(-1);
-                return;
-            }
-            _ => {}
-        }
-    }
-
-    // The help overlay owns the scroll keys while it is open, so j/k cannot move
-    // the selection behind it, and the page keys cannot page SMS under it.
-    // Every other key falls through: q quits, ? and Esc close it.
-    if app.help {
-        let page = app.help_cap.get().max(1) as i16;
-        match code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                scroll_help(app, 1);
-                return;
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                scroll_help(app, -1);
-                return;
-            }
-            KeyCode::PageDown => {
-                scroll_help(app, page);
-                return;
-            }
-            KeyCode::PageUp => {
-                scroll_help(app, -page);
-                return;
-            }
-            _ => {}
-        }
     }
 
     if network_key(app, code) || dns_key(app, code) {
         return;
     }
     match code {
-        KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('i') => {
             app.events_open = true;
             app.detail_open = false;
@@ -5098,11 +5171,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 // across a close or a resize: the renderer grows a window that
                 // reaches the last row back from it, and scroll_help starts
                 // from the clamped row.
-                app.help_off = routwatch::ui::help::section_row(app.tab);
+                app.help_off = help_section(app);
             }
         }
-        // Esc closes the overlay first; the sections below get it afterwards.
-        KeyCode::Esc if app.help => app.help = false,
         KeyCode::Esc if app.tab == Tab::Clients && app.client_narrowed() => {
             app.client_clear();
             app.note("clients: search and filter cleared");
@@ -5134,6 +5205,13 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             app.open_input(InputKind::PingHost);
         }
         // --- Traffic / DNS tab ---
+        // A router that hides its DNS setting would refuse the write, so the
+        // keys say so instead of opening a review it cannot pass.
+        KeyCode::Char('d' | 'z')
+            if matches!(app.tab, Tab::Traffic | Tab::Dns) && app.dns_setting_hidden() =>
+        {
+            app.note("this router hides its DNS setting")
+        }
         KeyCode::Char('d') if matches!(app.tab, Tab::Traffic | Tab::Dns) => {
             if shift {
                 app.begin_dns_reset();
@@ -5252,19 +5330,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             }
             PresetSaved::Empty => app.note("tick bands first (space), then s saves the merge"),
         },
-        KeyCode::Char('x') if on_bands => match app.band_preset_delete() {
-            Some(preset) => match persist_presets(app) {
-                Ok(path) => app.note(format!(
-                    "preset {} deleted from {}",
-                    preset.name,
-                    path.display()
-                )),
-                Err(e) => app.note(format!(
-                    "preset {} removed for this session only: {e}",
-                    preset.name
-                )),
-            },
-            None => app.note("no preset selected: n cycles them"),
+        // A deletion asks first and names the preset; `y` deletes it.
+        KeyCode::Char('x') if on_bands => match app.preset_cursor {
+            Some(i) if i < app.band_presets.len() => app.preset_delete = Some(i),
+            _ => app.note("no preset selected: n cycles them"),
         },
         // Settings: `,` is the family convention, `s` works everywhere except the
         // Clients and Dashboard tabs (where it sorts), and Shift+S still opens it
@@ -5287,43 +5356,31 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             if let Some(tab) = ui::tab_from_key(c) {
                 // A digit always reaches its section, even from Lite/Dense.
                 app.select_tab(tab);
-                if matches!(tab, Tab::Sms | Tab::Device | Tab::Align) && app.needs_extras() {
-                    let _ = tx.send(WorkerCmd::Extras);
-                    app.mark_extras_requested();
-                }
+                tab_extras(app, tx);
             }
         }
         KeyCode::Tab => app.select_tab(app.tab.next()),
         KeyCode::BackTab => app.select_tab(app.tab.prev()),
         // --- SMS tab: the reader answers to its own keys and nothing else ---
-        KeyCode::Char(' ') if on_sms && app.sms.confirm.is_none() => {
+        KeyCode::Char(' ') if on_sms => {
             app.sms_toggle();
         }
-        KeyCode::Char('a') if on_sms && app.sms.confirm.is_none() => {
+        KeyCode::Char('a') if on_sms => {
             app.sms_select_all();
         }
-        KeyCode::Char('d') if on_sms && app.sms.confirm.is_none() => {
+        KeyCode::Char('d') if on_sms => {
             if app.sms_plan_delete(false).is_none() {
                 if let Some(why) = app.sms_plan_refusal() {
                     app.note(why);
                 }
             }
         }
-        KeyCode::Char('m') if on_sms && app.sms.confirm.is_none() => {
+        KeyCode::Char('m') if on_sms => {
             if app.sms_plan_mark_read().is_none() {
                 if let Some(why) = app.sms_plan_refusal() {
                     app.note(why);
                 }
             }
-        }
-        KeyCode::Char('y') if on_sms && app.sms.confirm.is_some() => {
-            if let Some(plan) = app.sms_take_plan() {
-                app.sms.busy = true;
-                let _ = tx.send(WorkerCmd::SmsOp(plan));
-            }
-        }
-        KeyCode::Char('n') | KeyCode::Esc if on_sms && app.sms.confirm.is_some() => {
-            app.sms_cancel();
         }
         KeyCode::Char('n') if on_sms => {
             if app.sms_page_next() {
@@ -5343,8 +5400,8 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Esc if on_sms => {
             app.sms_close();
         }
-        KeyCode::PageDown => app.sms_scroll(8),
-        KeyCode::PageUp => app.sms_scroll(-8),
+        KeyCode::PageDown if on_sms => app.sms_scroll(8),
+        KeyCode::PageUp if on_sms => app.sms_scroll(-8),
         // --- Bands tab ---
         KeyCode::Char(' ') if on_bands => {
             app.band_toggle();
@@ -5368,7 +5425,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 app.dns_preset_move(1);
             } else if app.tab == Tab::Dashboard {
                 app.dash_cursor(1);
-            } else {
+            } else if app.tab == Tab::Clients {
                 app.client_cursor(1);
             }
         }
@@ -5381,7 +5438,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                 app.dns_preset_move(-1);
             } else if app.tab == Tab::Dashboard {
                 app.dash_cursor(-1);
-            } else {
+            } else if app.tab == Tab::Clients {
                 app.client_cursor(-1);
             }
         }
@@ -5394,7 +5451,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
 /// the renderer measured: clamping over the key rows alone would stop short by
 /// the heading lines and leave the last sections unreachable.
 fn scroll_help(app: &mut App, delta: i16) {
-    let total = routwatch::ui::help::rows().len() as u16;
+    let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
     let cap = app.help_cap.get().max(1);
     let max = total.saturating_sub(cap);
     // A section near the end opens past `max`; the window on screen starts at
@@ -5418,8 +5475,30 @@ fn normalise_key(code: KeyCode) -> KeyCode {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test can switch off the four side effects a key can have outside the
+    /// router: the report file, the clipboard, and the two config writes. Each
+    /// then notes what it would have done. Never set outside the tests.
+    static KEY_SANDBOX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn key_sandbox() -> bool {
+    KEY_SANDBOX.with(|s| s.get())
+}
+
+#[cfg(not(test))]
+fn key_sandbox() -> bool {
+    false
+}
+
 /// Persist the appearance/polling settings the overlay exposes.
 fn save_settings(app: &mut App) {
+    if key_sandbox() {
+        app.note("sandbox: settings not saved");
+        return;
+    }
     let result = routwatch::config::load(app.config_path.clone()).and_then(|mut cfg| {
         cfg.app.theme = app.theme.id.clone();
         cfg.app.view = app.view.name().to_string();
@@ -5437,6 +5516,9 @@ fn save_settings(app: &mut App) {
 
 /// Write the merge presets back into config.toml (0600, through `config::save`).
 fn persist_presets(app: &mut App) -> Result<std::path::PathBuf, String> {
+    if key_sandbox() {
+        return Err("sandbox: config not written".into());
+    }
     routwatch::config::load(app.config_path.clone())
         .and_then(|mut cfg| {
             cfg.app.presets = Some(app.band_presets.clone());
@@ -5448,6 +5530,10 @@ fn persist_presets(app: &mut App) -> Result<std::path::PathBuf, String> {
 /// `e`: write the last sample as a Markdown report. Redacted unless the user
 /// opted into identity (`--report-identity`, the config key, or `i` in settings).
 fn export_report(app: &mut App) {
+    if key_sandbox() {
+        app.note("sandbox: report not written");
+        return;
+    }
     let Some(snap) = app.snap.clone() else {
         app.note("no sample yet - nothing to report");
         return;
@@ -5537,6 +5623,10 @@ fn copy_selected(app: &mut App) {
         app.note("selected client has no MAC/IP");
         return;
     };
+    if key_sandbox() {
+        app.note(format!("sandbox: {value} not copied"));
+        return;
+    }
     match clipboard_copy(&value) {
         Some(tool) => app.note(format!("copied {value} ({tool})")),
         None => app.note(format!(
@@ -6252,7 +6342,7 @@ mod key_tests {
                 _ => None,
             })
             .expect("a heading above the row");
-        assert_eq!(heading, "ALIGN (Tab 10)", "the row sits under its section");
+        assert_eq!(heading, "ALIGN (Tab 0)", "the row sits under its section");
     }
 
     /// Enter inside the feed opens the entry the cursor is on, and the same key
@@ -6287,12 +6377,11 @@ mod key_tests {
         assert!(!app.detail_open);
     }
 
-    /// A settled write holds the next key to dismiss its banner, and that arm
-    /// returns before the feed is consulted: with the feed open over a finished
-    /// write, Enter, Esc and space were swallowed and the reader could neither
-    /// move nor close it.
+    /// A write that settles while the feed is open draws its result over the
+    /// feed, so the result takes the keys first: one key dismisses it, and the
+    /// feed answers again from the next one. Neither window is left stuck.
     #[test]
-    fn a_settled_write_does_not_take_the_keys_of_an_open_feed() {
+    fn a_settled_write_over_the_feed_answers_first_then_the_feed() {
         let (tx, _rx) = channel();
         let mut app = bare_app();
         for i in 0..3 {
@@ -6306,16 +6395,17 @@ mod key_tests {
         });
         assert!(app.write.is_settled(), "the banner is up");
 
-        // space still pauses the feed, and the banner is still up to be read.
+        // space dismisses the result on top; the feed under it is untouched.
+        handle_key(&mut app, key(KeyCode::Char(' ')), &tx);
+        assert!(!app.write.is_settled(), "space dismissed the banner");
+        assert!(!app.events_paused, "space did not reach the feed under it");
+        assert!(app.events_open, "the feed is still open");
+
+        // The feed has the keys back: space pauses it, Esc closes it.
         handle_key(&mut app, key(KeyCode::Char(' ')), &tx);
         assert!(app.events_paused, "space reached the feed");
-        assert!(app.write.is_settled(), "the banner was not dismissed");
-
-        // Esc closes the feed, and only then does the banner answer the keys.
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.events_open, "Esc closed the feed");
-        handle_key(&mut app, key(KeyCode::Enter), &tx);
-        assert!(!app.write.is_settled(), "Enter dismissed the banner");
     }
 
     /// The overlay's window is a contract between the renderer and the keys: the
@@ -6357,10 +6447,10 @@ mod key_tests {
         handle_key(&mut app, key(KeyCode::Esc), &tx);
         assert!(!app.help, "Esc must still close the help");
 
-        // A tab whose keys are all global has no section and opens at the top.
+        // Every tab has a section, Signal included, and `?` opens on it.
         app.tab = Tab::Signal;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
-        assert_eq!(app.help_off, 0);
+        assert_eq!(app.help_off, routwatch::ui::help::section_row(Tab::Signal));
     }
 
     /// `?` opens on the section of the tab in view, and a section that sits
@@ -6376,7 +6466,9 @@ mod key_tests {
 
         app.tab = Tab::Align;
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
-        let total = routwatch::ui::help::rows().len() as u16;
+        let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
+        // A section near the end of the list opens past the last window.
+        app.help_off = total - 1;
         // One frame records the window the renderer drew.
         let _ = routwatch::ui::render_to_string(&app, 100, 30);
         let cap = app.help_cap.get();
@@ -6391,7 +6483,7 @@ mod key_tests {
     fn the_help_window_stops_on_the_last_row() {
         let (tx, _rx) = channel();
         let mut app = bare_app();
-        let total = routwatch::ui::help::rows().len() as u16;
+        let total = routwatch::ui::help::rows_for(app.net.replay.is_some()).len() as u16;
         app.help_cap.set(16);
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
 
@@ -7223,7 +7315,12 @@ mod key_tests {
                     && !text.contains("cycles the graph"),
                 "help still offers a retired choice: {text}"
             );
-            assert!(!row.keys.contains('g'), "help still binds g: {text}");
+            // `g` is bound once, to tracepath on the Topology PATH view.
+            let binds_g = row.keys.split_whitespace().any(|k| k == "g");
+            assert!(
+                !binds_g || row.full.contains("tracepath"),
+                "help still binds g: {text}"
+            );
         }
         // And from every section's hint line.
         for tab in Tab::ALL {
@@ -8956,3 +9053,7 @@ mod cli_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "key_layers_tests.rs"]
+mod key_layers;

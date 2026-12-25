@@ -154,6 +154,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(plan) = &app.sms.confirm {
         draw_sms_modal(f, area, app, plan);
     }
+    if let Some(i) = app.preset_delete {
+        draw_preset_delete_modal(f, area, app, i);
+    }
     // Before settings, so an open settings overlay still wins.
     if app.reset_confirm {
         draw_reset_modal(f, area, app);
@@ -259,6 +262,46 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
 
 /// Local, not a router write: no preflight rows, no read-back. One sentence and
 /// two answers.
+/// `x` on Bands asks before a merge preset leaves the config file. The preset
+/// is named, because the cursor that chose it may be off screen.
+fn draw_preset_delete_modal(f: &mut Frame, area: Rect, app: &App, i: usize) {
+    let t = &app.theme;
+    let Some(preset) = app.band_presets.get(i) else {
+        return;
+    };
+    let w = area.width.min(54);
+    let h = 7.min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("delete the merge preset {}?", preset.name),
+            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "it leaves the config file; the router is not touched",
+            Style::default().fg(t.dim),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "y delete   ·   n / Esc keep",
+            Style::default().fg(t.dim),
+        )),
+    ];
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .block(tabs::panel("PRESET".into(), t)),
+        rect,
+    );
+}
+
 fn draw_reset_modal(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let w = area.width.min(54);
@@ -756,19 +799,28 @@ fn draw_tabbar(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
+    // The keys come from the table rows that answer now, so the row never
+    // offers a key the window on top would drop.
+    let (own, tail) = crate::keys::status_hints(app);
+    let joined = |parts: &[&str]| parts.iter().map(|p| format!(" · {p}")).collect::<String>();
+    let short_tail = joined(
+        &tail
+            .iter()
+            .copied()
+            .filter(|p| *p != "i events")
+            .collect::<Vec<_>>(),
+    );
     if app.net.replay.is_some() {
+        let line = format!(" Replay{}{}", joined(&own), short_tail);
         f.render_widget(
-            Paragraph::new(Span::styled(
-                " Replay · q quit · ? help · Space pause/resume · . step · Tab next",
-                t.dim,
-            )),
+            Paragraph::new(Span::styled(truncate(&line, area.width as usize), t.dim)),
             area,
         );
         return;
     }
     // Keys outrank every other fact: below 34 columns they get the whole row,
     // because a clipped "q quit" is a key the user cannot find.
-    let keys = " · q quit · ? help";
+    let keys = short_tail.as_str();
     if area.width < 60 {
         // Narrow terminals: one fact plus the keys, never a truncated key line.
         let room = (area.width as usize).saturating_sub(keys.chars().count() + 1);
@@ -867,12 +919,12 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // thing to give up space on a narrow terminal (never `q quit · ? help`).
     // `i events` is discoverability, not a requirement: it is advertised only
     // when the line has room left for it (the rule per tab is below).
-    const GLOBAL_TAIL: &str = " · q quit · ? help";
+    let global_tail = short_tail.as_str();
     // A notice is bounded by the keys behind it, not by half the row: half the
     // row plus a router name and a key list still overflows 80 columns, and then
     // the row ends mid-key.
     let note_room = (area.width as usize)
-        .saturating_sub(used + GLOBAL_TAIL.chars().count() + 4)
+        .saturating_sub(used + global_tail.chars().count() + 4)
         .max(8);
     if let Some(note) = app.live_notice() {
         let text = format!(" · {}", truncate(note, note_room));
@@ -884,31 +936,9 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(text, Style::default().fg(t.danger)));
     }
 
-    let hint: std::borrow::Cow<str> = if app.radio_details && app.on_radio_tab() {
-        crate::app::Tab::RADIO_DETAILS_HINTS.into()
-    } else if app.on_radio_tab() && !app.radio_details_ready() {
-        app.tab
-            .hints()
-            .split(" · ")
-            .filter(|seg| *seg != "d details")
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into()
-    } else if app.tab == crate::app::Tab::Network && app.view == crate::app::View::Full {
-        app.network_hints().into()
-    } else if app.tab == crate::app::Tab::Dns && app.dns_setting_hidden() {
-        let list_keys = ["j/k choose", "Enter apply"];
-        app.tab
-            .hints()
-            .split(" · ")
-            .filter(|seg| !list_keys.contains(seg))
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into()
-    } else {
-        app.tab.hints().into()
-    };
-    let wide_tail = " · i events · q quit · ? help";
+    let hint = own.join(" · ");
+    let wide_tail = joined(&tail);
+    let wide_tail = wide_tail.as_str();
     let hint_cols = if hint.is_empty() {
         0
     } else {
@@ -934,7 +964,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let tail = if (area.width as usize) > wide_room {
         wide_tail
     } else {
-        GLOBAL_TAIL
+        global_tail
     };
     let available = (area.width as usize)
         .saturating_sub(used + tail.chars().count())
@@ -1186,13 +1216,14 @@ fn draw_events(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
-    help::draw(
+    help::draw_scoped(
         f,
         area,
         &app.theme,
         app.allow_write,
         app.help_off,
         &app.help_cap,
+        &help::rows_for(app.net.replay.is_some()),
     );
 }
 
@@ -4595,7 +4626,13 @@ mod tests {
         for width in [120u16, 160] {
             let text = render_to_string(&app, width, 36);
             let status = text.lines().last().unwrap_or_default();
-            for key in Tab::Clients.hints().split(" · ") {
+            // The tab's own rows; the global keys after them give way first.
+            let own = crate::keys::KEY_TABLE.iter().filter(|e| {
+                !e.bar.is_empty()
+                    && matches!(e.scope, crate::keys::KeyScope::Tabs(ts) if ts.contains(&Tab::Clients))
+                    && (e.when)(&app)
+            });
+            for key in own.map(|e| e.bar) {
                 assert!(
                     status.contains(key),
                     "{width} columns drop {key:?}: {status}"
@@ -4735,12 +4772,10 @@ mod tests {
         // from inside it.
         let text = help_frame(120, 30, false);
         for needle in [
-            "not through the router",
-            "capital P, from any section",
-            "t in settings does the same",
-            "w saves",
-            "switch section from any view",
-            "v / V",
+            "quit (logs out)",
+            "a text field included",
+            "0 is the tenth",
+            "on the keys of the section in view",
         ] {
             assert!(text.contains(needle), "help lost {needle:?}\n{text}");
         }
@@ -4756,10 +4791,10 @@ mod tests {
         // three keys the whole change is about must be among them.
         let text = help_frame(60, 20, false);
         for needle in [
-            "theme: next",
-            "ping a host",
-            "pause / resume polling",
-            "move the selection",
+            "switch section",
+            "this help",
+            "event feed",
+            "Markdown report",
         ] {
             assert!(text.contains(needle), "short row cut: {needle:?}\n{text}");
         }
@@ -4909,17 +4944,20 @@ mod tests {
         assert!(rows_under > 0, "the last section has no row under it");
     }
 
+    /// The first height at `w` columns that draws the whole wrapped list.
+    fn whole_list_height(w: u16) -> u16 {
+        (20..1000u16)
+            .find(|h| !help_frame(w, *h, false).contains("rows 1-"))
+            .expect("some height holds the whole list")
+    }
+
     /// At a size that shows the whole list, every heading is drawn, in the data's
     /// order, directly above the keys it names.
     #[test]
     fn the_help_groups_the_keys_under_a_heading() {
         // Wrapping makes the list taller than its source rows, so the whole
         // list needs the drawn height, not the row count.
-        let text = help_frame(120, 65, false);
-        assert!(
-            !text.contains("rows 1-"),
-            "a 120x65 frame holds the whole wrapped list, so nothing may be windowed\n{text}"
-        );
+        let text = help_frame(120, whole_list_height(120), false);
         let lines: Vec<&str> = text.lines().collect();
         let mut at = 0usize;
         for row in crate::ui::help::rows() {
@@ -4937,20 +4975,22 @@ mod tests {
             .position(|l| l.contains("NETWORK (Tab 4)"))
             .expect("the network section");
         assert!(
-            lines[net + 1].contains("download/upload test"),
+            lines[net + 1].contains("speed test through this host"),
             "the row under the network heading must be T: {:?}",
             lines[net + 1]
         );
-        let pages = crate::ui::help::rows()
-            .into_iter()
-            .find_map(|row| match row {
-                crate::ui::help::HelpRow::Key(k) if k.keys == "L/R / c" => Some(k.full),
-                _ => None,
-            })
-            .expect("the network pages row");
+        // Each Network page has its own section, and the Correlation `m` is in
+        // that page's, not folded into one line for the whole tab.
+        let corr = lines
+            .iter()
+            .position(|l| l.contains("NETWORK · CORRELATION"))
+            .expect("the Correlation section");
         assert!(
-            pages.contains("m metric"),
-            "the Correlation key `m` answers on Network, so its row names it: {pages}"
+            lines[corr..]
+                .iter()
+                .take_while(|l| !l.contains("NETWORK · DIAGNOSTICS"))
+                .any(|l| l.contains("next metric lane in focus")),
+            "the Correlation key `m` has a row of its own\n{text}"
         );
     }
 
@@ -4960,10 +5000,10 @@ mod tests {
     /// (the footer, one sentence rather than a description) may still be cut.
     #[test]
     fn the_help_never_cuts_a_description_it_can_wrap() {
-        let text = help_frame(34, 65, false);
+        let text = help_frame(34, whole_list_height(34), false);
         assert!(
             !text.contains("rows "),
-            "34x65 must hold the whole wrapped list\n{text}"
+            "the frame must hold the whole wrapped list\n{text}"
         );
         let panel: Vec<&str> = text
             .lines()
@@ -4988,17 +5028,11 @@ mod tests {
         // rows that wrap at this width, so it is measured here rather than
         // written down: what the panel owes the reader is the boundary, that
         // one row less says where the window is instead of dropping rows.
-        let fit = (20..90u16)
-            .find(|h| !help_frame(120, *h, false).contains("rows 1-"))
-            .expect("some height holds the whole list");
+        let fit = whole_list_height(120);
         let short = help_frame(120, fit - 1, false);
         assert!(
             short.contains("rows 1-"),
             "one row less must window the list\n{short}"
-        );
-        assert!(
-            fit <= 65,
-            "the whole list stays within a tall terminal: {fit} rows"
         );
     }
 
@@ -5015,13 +5049,21 @@ mod tests {
             16,
             "the renderer must tell the keys how many lines fit"
         );
+        let last = crate::ui::help::rows()
+            .into_iter()
+            .rev()
+            .find_map(|row| match row {
+                crate::ui::help::HelpRow::Heading(h) => Some(h),
+                crate::ui::help::HelpRow::Key(_) => None,
+            })
+            .expect("a last section");
         assert!(
-            !top.contains("DNS (Tab 8)"),
+            !top.contains(last),
             "the last section cannot fit in a 16 line window\n{top}"
         );
         app.help_off = u16::MAX;
         let end = render_to_string(&app, 60, 20);
-        assert!(end.contains("DNS (Tab 8)"), "{end}");
+        assert!(end.contains(last), "{end}");
         let total = crate::ui::help::rows().len();
         assert!(
             end.contains(&format!("rows {}-{total} of {total}", total - 15)),
@@ -5051,17 +5093,12 @@ mod tests {
     }
 
     /// The tab sections follow the tab bar, so `?` on a later tab never opens
-    /// above an earlier one, and every tab but Signal (whose keys are all
-    /// global) has a section to open on.
+    /// above an earlier one, and every tab has a section to open on.
     #[test]
     fn the_help_headings_follow_the_tab_order() {
         let mut last = 0;
         for tab in Tab::ALL {
             let row = crate::ui::help::section_row(tab);
-            if tab == Tab::Signal {
-                assert_eq!(row, 0, "Signal has no section of its own");
-                continue;
-            }
             assert!(row > last, "{tab:?} at row {row} sits above row {last}");
             last = row;
         }

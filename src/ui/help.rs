@@ -69,232 +69,42 @@ pub enum HelpRow {
 }
 
 /// The whole key list, in the order it is shown, with the section headings that
-/// group it. Global keys come first: a user who is lost needs `t`, `p`, `P` and
-/// `?` before anything else.
+/// group it, built from [`crate::keys::KEY_TABLE`]. Global keys come first: a
+/// user who is lost needs `q`, `?` and the section keys before anything else.
 ///
-/// The list is grouped under a heading per section. How
-/// many terminal lines that needs depends on the width, because a description is
-/// wrapped rather than cut, so the widest panel draws some rows on two lines. A
-/// terminal shorter than the drawn list scrolls.
+/// How many terminal lines that needs depends on the width, because a
+/// description is wrapped rather than cut, so the widest panel draws some rows
+/// on two lines. A terminal shorter than the drawn list scrolls.
 pub fn rows() -> Vec<HelpRow> {
-    use HelpRow::{Heading, Key};
-    vec![
-        Heading("GLOBAL KEYS"),
-        Key(KeyRow {
-            keys: "0..9 / Tab",
-            short: "switch section",
-            full: "switch section from any view",
-        }),
-        Key(KeyRow {
-            keys: "j k / ↑ ↓",
-            short: "move the selection",
-            full: "move the selection",
-        }),
-        Key(KeyRow {
-            keys: "t",
-            short: "theme: next",
-            full: "theme: next of the nine; t in settings does the same",
-        }),
-        Key(KeyRow {
-            keys: "p",
-            short: "ping a host",
-            full: "ping a host from this machine, not through the router",
-        }),
-        Key(KeyRow {
-            keys: "P",
-            short: "pause / resume polling",
-            full: "pause / resume polling (capital P, from any section)",
-        }),
-        Key(KeyRow {
-            keys: "S / ,",
-            short: "settings overlay",
-            full: "settings: theme, view, refresh, budget, identity; w saves",
-        }),
-        Key(KeyRow {
-            keys: "[ / ]",
-            short: "refresh period ±0.5 s",
-            full: "refresh period in 0.5 s steps, from any view",
-        }),
-        Key(KeyRow {
-            keys: "v / V",
-            short: "view: full/gauges/lite/dense",
-            full: "cycle the view: full -> gauges -> lite -> dense",
-        }),
-        Key(KeyRow {
-            keys: "l / L",
-            short: "lite on / off",
-            full: "toggle lite and return to the view you came from",
-        }),
-        Key(KeyRow {
-            keys: "i",
-            short: "event feed",
-            full: "event feed: j/k reads back, space pauses, Esc closes",
-        }),
-        Key(KeyRow {
-            keys: "d",
-            short: "radio details, read only",
-            full: "radio details on Align, Signal, Bands, full view, read only",
-        }),
-        Key(KeyRow {
-            keys: "r",
-            short: "refresh now",
-            full: "refresh now; Shift+r reads the extras on SMS/Device",
-        }),
-        Key(KeyRow {
-            keys: "e",
-            short: "report · SMS/Device: extras",
-            full: "write a Markdown report; on SMS/Device e reads the extras instead",
-        }),
-        Key(KeyRow {
-            keys: "?",
-            short: "this help",
-            full: "this help",
-        }),
-        Key(KeyRow {
-            keys: "q / Ctrl+C",
-            short: "quit",
-            full: "quit (logs out)",
-        }),
-        Heading("SETTINGS (overlay)"),
-        Key(KeyRow {
-            keys: "- / +",
-            short: "budget ±10 GiB",
-            full: "traffic budget in 10 GiB steps, inside settings",
-        }),
-        Key(KeyRow {
-            keys: "w",
-            short: "save the settings",
-            full: "save the settings to the config file",
-        }),
-        Key(KeyRow {
-            keys: "i",
-            short: "report identity",
-            full: "include the device identity in the report the next time one is written",
-        }),
-        Heading("DASHBOARD (Tab 1)"),
-        Key(KeyRow {
-            keys: "Enter / s / f",
-            short: "open · sort · filter",
-            full: "move the clients table: Enter opens the row, s sorts, f filters; j k move",
-        }),
-        Heading("BANDS (Tab 2)"),
-        Key(KeyRow {
-            keys: "space",
-            short: "tick a band",
-            full: "tick a band; in the event feed it pauses",
-        }),
-        Key(KeyRow {
-            keys: "a / y",
-            short: "apply, then y",
-            full: "apply the ticked merge; y confirms, n or Esc cancels",
-        }),
-        Key(KeyRow {
-            keys: "u / y",
-            short: "undo, then y",
-            full: "restore the mask the last apply replaced; y writes it back, n or Esc keeps it unsent",
-        }),
-        Key(KeyRow {
-            keys: "n / s / x",
-            short: "preset next/save/del",
-            full: "next merge preset / save the ticked merge / delete it",
-        }),
-        Key(KeyRow {
-            keys: "m / o",
-            short: "mode / NR option",
-            full: "network mode / NR option",
-        }),
-        Heading("TRAFFIC (Tab 3)"),
-        Key(KeyRow {
-            keys: "b",
-            short: "reset budget",
-            full: "reset the budget baseline (asks first; the day table stays)",
-        }),
-        Heading("NETWORK (Tab 4)"),
-        Key(KeyRow {
-            keys: "T",
-            short: "speed test",
-            full: "download/upload test through this host; it spends data",
-        }),
-        Key(KeyRow {
-            keys: "L/R / c",
-            short: "pages / Classic",
-            full: "pages, c Classic, n o u target, Enter/x run, m mode/m metric, * rec, Up/Down pin, End live, w f range, < > step, z b g Topology",
-        }),
-        Heading("CLIENTS (Tab 5)"),
-        Key(KeyRow {
-            keys: "s c / f Esc",
-            short: "sort, copy, find",
-            full: "sort name/ip/band/time, copy MAC, / search, f filter, Esc clear",
-        }),
-        Heading("SMS (Tab 6)"),
-        Key(KeyRow {
-            keys: "Enter",
-            short: "open a message",
-            full: "open the message under the cursor in the wrapped reader; Esc closes it. Opening never marks it read",
-        }),
-        Key(KeyRow {
-            keys: "space",
-            short: "mark / unmark",
-            full: "mark or unmark the row under the cursor; a marks every row and clears them again, and the mark count sits in the panel title",
-        }),
-        Key(KeyRow {
-            keys: "n / p",
-            short: "next / prev page",
-            full: "next / previous inbox page (20 rows a page, refused when there is no more)",
-        }),
-        Key(KeyRow {
-            keys: "d",
-            short: "delete, then y",
-            full: "delete the marked rows (or the one under the cursor); asks y first, needs a writable build, and reports every index that failed",
-        }),
-        Key(KeyRow {
-            keys: "m",
-            short: "mark read, then y",
-            full: "mark the open message read on the device; only by this key, never by opening it",
-        }),
-        Heading("DEVICE (Tab 7)"),
-        Key(KeyRow {
-            keys: "x / b",
-            short: "dump / restart",
-            full: "dump the endpoints to JSON / restart (type REBOOT)",
-        }),
-        Key(KeyRow {
-            keys: "W",
-            short: "renew the WAN address",
-            full: "renew: the data connection drops for a few seconds and the ISP may keep the lease",
-        }),
-        Key(KeyRow {
-            keys: "f / F",
-            short: "Wi-Fi radio 1 / 2 on or off",
-            full: "switch the first / second Wi-Fi radio, then y; the radio list is read back to verify",
-        }),
-        Heading("DNS (Tab 8)"),
-        Key(KeyRow {
-            keys: "m / x / n",
-            short: "measure/stop/name",
-            full: "measure this host's DNS / stop / set the test name",
-        }),
-        Key(KeyRow {
-            keys: "a / d / z",
-            short: "apply/type/DHCP",
-            full: "apply the preset (or Enter) / type servers / DHCP; d z on traffic",
-        }),
-        Heading("ALIGN (Tab 10)"),
-        Key(KeyRow {
-            keys: "h",
-            short: "strip scale: window / fixed",
-            full: "draw the strip against the window's own two reads or the whole SINR range",
-        }),
-    ]
+    rows_for(false)
+}
+
+/// The list a session draws: a replay lists only the keys a replay answers to.
+pub fn rows_for(replay: bool) -> Vec<HelpRow> {
+    let mut out = Vec::new();
+    for (head, entries) in crate::keys::table_rows(replay) {
+        out.push(HelpRow::Heading(head));
+        out.extend(entries.iter().map(|e| {
+            HelpRow::Key(KeyRow {
+                keys: e.keys,
+                short: e.short,
+                full: e.full,
+            })
+        }));
+    }
+    out
 }
 
 /// The row of `tab`'s heading, where `?` opens the help: the heading that
-/// starts with the tab's title in capitals. A tab with no keys of its own has
-/// no heading and opens at the top, on the global keys.
+/// starts with the tab's title in capitals, or the top when it has none.
 pub fn section_row(tab: crate::app::Tab) -> u16 {
+    section_row_in(&rows(), tab)
+}
+
+/// [`section_row`] in a given list.
+pub fn section_row_in(rows: &[HelpRow], tab: crate::app::Tab) -> u16 {
     let title = tab.title().to_ascii_uppercase();
-    rows()
-        .iter()
+    rows.iter()
         .position(|row| matches!(row, HelpRow::Heading(h) if h.starts_with(&title)))
         .map_or(0, |i| i as u16)
 }
@@ -332,7 +142,19 @@ pub fn draw(
     off: u16,
     cap: &Cell<u16>,
 ) {
-    let all = rows();
+    draw_scoped(f, area, theme, allow_write, off, cap, &rows());
+}
+
+/// [`draw`] over a given list, the replay's or the live session's.
+pub fn draw_scoped(
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    allow_write: bool,
+    off: u16,
+    cap: &Cell<u16>,
+    all: &[HelpRow],
+) {
     let w = area
         .width
         .saturating_sub(6)
@@ -538,15 +360,14 @@ mod tests {
 
     #[test]
     fn a_wrapped_row_continues_under_the_description_column() {
-        // The row the owner's screenshot cut: its description runs past one line,
-        // so the rest is drawn under the description column and the whole text is
-        // still there, with no ellipsis.
+        // A description that runs past one line is drawn on, under the
+        // description column, and the whole text is still there, with no ellipsis.
         let theme = Theme::get("terminal");
         let key_w = 12u16;
         let row = key_rows()
             .into_iter()
-            .find(|r| r.keys == "d" && r.full.len() > WIDE)
-            .expect("the delete row is longer than one description line");
+            .find(|r| r.full.len() > WIDE)
+            .expect("a row longer than one description line");
         let lines = row_lines(&row, key_w, WIDE, true, &theme);
         assert!(lines.len() > 1, "the row must wrap, not cut");
         let mut drawn = Vec::new();

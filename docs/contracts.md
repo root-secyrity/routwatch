@@ -53,7 +53,7 @@ unattended.
 | The event feed wraps an entry rather than clipping it at the border | `the_feed_wraps_a_long_entry_instead_of_clipping_it` | `src/ui/mod.rs` |
 | The feed keeps its footer when an entry wraps | `the_feed_keeps_its_footer_when_an_entry_wraps` | `src/ui/mod.rs` |
 | The detail box prints the whole message of one entry | `the_detail_box_prints_the_whole_message` | `src/ui/mod.rs` |
-| A settled write leaves the open feed its keys | `a_settled_write_does_not_take_the_keys_of_an_open_feed` | `src/main.rs` |
+| A settled write drawn over the feed answers first, then the feed has its keys back | `a_settled_write_over_the_feed_answers_first_then_the_feed` | `src/main.rs` |
 | A redacted recording hides every probe detail, typed target and address | `redaction_hides_every_detail` | `src/network/radio.rs` |
 | A replay starts no probe | `a_replay_starts_no_probe` | `tests/pty_hangup.rs` |
 | The CLI speed test keeps its JSON fields and runs no ping | `speedtest_json_keeps_its_fields_against_a_local_server` | `tests/cli.rs` |
