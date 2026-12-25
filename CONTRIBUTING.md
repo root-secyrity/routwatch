@@ -86,7 +86,10 @@ one `#[ignore]`d live test, `src/worker.rs` two wall-clock scheduler runs and th
 active endurance soak, `src/record.rs` the recording endurance run, and
 `src/ui/topology.rs` the review frame writer and the frame timings
 (`cargo test --lib -- --ignored <name>` runs one), and `tests/live_probe.rs`
-carries nine, so the CLI figure excludes them.
+carries nine, so the CLI figure excludes them. A release build (`cargo test --release`, which
+the Arch recipes run in `check()`) also skips the two pre-draw hangup tests in
+`tests/pty_hangup.rs`, whose window exists in debug builds only: 1597 pass there and 18 are
+ignored.
 
 One test suite at a time: two concurrent runs share the `target/` directory and the
 data home a suite settles on, which is why `scripts/gate-isolation.sh` says so at

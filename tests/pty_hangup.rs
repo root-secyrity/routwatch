@@ -955,6 +955,10 @@ fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
 /// logs out, and the samples taken since the last periodic save reach the
 /// ledger.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "the pre-draw window exists in debug builds only"
+)]
 fn a_hangup_just_before_a_draw_logs_out_and_saves_the_ledger() {
     let dir = Scratch::new("pre-draw");
     let stub = RouterStub::start();
@@ -1002,6 +1006,10 @@ fn a_hangup_just_before_a_draw_logs_out_and_saves_the_ledger() {
 
 /// The same hangup in a replay, after a frame has been drawn.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "the pre-draw window exists in debug builds only"
+)]
 fn a_hangup_just_before_a_replay_draw_exits_cleanly() {
     let dir = Scratch::new("replay-pre-draw");
     let rec = long_recording(dir.path());

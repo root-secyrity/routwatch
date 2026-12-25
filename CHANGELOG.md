@@ -4,15 +4,23 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
-## Unreleased
+## 0.15.0
+
+**DNS Intelligence: the DNS tab and `dns --measure` tell a slow resolver from a slow network,
+with corrected DNS writes and a clean exit when the terminal closes**
+
+This release carries four merged pull requests: #144 (Phase V, the DNS tab and
+`dns --measure`), #141 (the `DnsStatus` flag in a DNS write), #143 (a session that kept a core
+busy after its terminal closed) and #145 (exit code 0, the logout and the ledger when the
+terminal closes), plus #142 (clippy 1.101) and the release preparation listed under Fixed.
 
 ### Added
 
-- **`dns --measure` times the DNS server this host uses**: ten queries for one name, ten for
+- **`dns --measure` times the DNS server this host uses (#144)**: ten queries for one name, ten for
   random names and, when a config file names it, ten to the router, with the known servers and
   the server's software. It opens no router session, sends nothing without the flag, and
   prints text or `--json`. `--redact` hides its servers and names.
-- **The DNS tab says whether a delay comes from DNS or from the network**: `m` measures, `x`
+- **The DNS tab says whether a delay comes from DNS or from the network (#144)**: `m` measures, `x`
   stops and `n` sets the test name. The verdict compares new names with an outside Latency
   target, names its confidence and its reason, and says nothing about the network without such
   a target: it then names the keys that set one. The tab draws where the time goes, a chart
@@ -21,31 +29,36 @@ carries it.
 
 ### Changed
 
-- **The DNS tab keeps its presets in the ROUTER DNS panel**, one row each. Where the firmware
+- **The DNS tab keeps its presets in the ROUTER DNS panel (#144)**, one row each. Where the firmware
   hides the setting the list is folded, the status line leaves its keys out, and `j`, `k`,
   `Enter` and `a` say so.
+- **The published crate's size limit is 1.25 MiB (#144)**: the CI guard on the `.crate` moved
+  from 1 MiB for the DNS feature. It is a CI setting, not a change in what the binary does.
 
 ### Fixed
 
-- **A DNS write sends `DnsStatus` with the servers**: `0` for two typed servers and `1` for
+- **A DNS write sends `DnsStatus` with the servers (#141)**: `0` for two typed servers and `1` for
   a reset, as the H122-373 web UI does, instead of the value the router reported. A firmware
   that reads the flag could keep its own address. A router whose document has no `DnsStatus`
   gets none, and `dns --dry-run` prints the value in the body. This is unverified on a real
   device: the H122-373 hides the setting, and a write there is still refused before it is sent.
-- **A half-applied DNS write is sent again**: "already active" needs the two addresses and
+- **A half-applied DNS write is sent again (#141)**: "already active" needs the two addresses and
   `DnsStatus`. When the addresses land and the flag does not, the result is a success that
   warns the setting may not survive a restart.
-- **A self-closing DNS element is replaced in place**, so the body never names a field twice.
-- **A terminal that closes between two input reads ends the session**: the live screen and
+- **A self-closing DNS element is replaced in place (#141)**, so the body never names a field twice.
+- **A terminal that closes between two input reads ends the session (#143)**: the live screen and
   `replay` could keep a core busy and ignore SIGTERM when the hangup came just before the
   event library read the input. They now leave as on any closed terminal, with the logout and
   the usage ledger. A session whose stdin is not the terminal is not covered.
-- **A closed terminal ends the session with exit code 0**: the live screen and `replay`
+- **A closed terminal ends the session with exit code 0 (#145)**: the live screen and `replay`
   exited 101 when their window closed, because the closing line and the terminal library's
   cursor restore wrote to the terminal that had gone. A draw that fails because the window
   closed also leaves through the ordinary exit now, so the logout and the last ledger write
   still happen; a draw that fails on a terminal that is still there is reported as an error
   after that exit.
+- **`cargo test --release` passes again**, which is what the Arch recipes run in `check()`:
+  the two pre-draw hangup tests need a window that exists in debug builds only, so a release
+  build skips them and names the reason.
 
 ## 0.14.0
 
