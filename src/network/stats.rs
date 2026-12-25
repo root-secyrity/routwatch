@@ -58,7 +58,7 @@ pub fn jitter_ms(samples: &[NetworkSample]) -> Option<f64> {
             pairs += 1;
         }
     }
-    (pairs > 0).then(|| sum / pairs as f64)
+    (pairs > 0).then_some(sum / pairs as f64)
 }
 
 /// Counts and figures for one window. Every count is a number of attempts.
