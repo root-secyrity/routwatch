@@ -1014,10 +1014,10 @@ stated edges.
   lookup looks the same.
 - **The DNS verdict is provisional**: DNS is called slow above a median of 150 ms for new
   names and above twice the network, the network above 150 ms. The limits rest on one
-  measurement of one mobile network (2026-12-25), where new names had a median of 92 ms
-  behind a local resolver. `HIGH` needs 8 answers of 10 in both groups and the same verdict
-  at both quartiles; `LOW` always names its first reason, and under 5 answers nothing is
-  judged. RSRP and SINR stand beside the verdict and are never named as a cause.
+  measurement of one mobile network (2026-12-25). `HIGH` needs 8 answers of 10 in both
+  groups and the same verdict at both quartiles; `LOW` always names its first reason, and
+  under 5 answers nothing is judged. RSRP and SINR stand beside the verdict and are never
+  named as a cause.
 - **The network side of the verdict needs an outside target**: it is the median of 5 or more
   Latency replies from a public address, within 15 minutes of the run. The default Latency
   target is the gateway, which behind another router measures the local network only, so the

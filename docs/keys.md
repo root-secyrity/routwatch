@@ -72,7 +72,7 @@ there. On Bands `s` and `Shift+S` both save the ticked merge, so `,` is the way 
 | `b` | Traffic | reset the budget baseline (asks first; the day table and the router counters stay) |
 | `m` `x` | DNS | time the DNS server of this host (about 30 queries, sent only by this key) · stop the run and keep the last result; leaving the tab does not stop it, and it never overlaps a speed test |
 | `n` | DNS | type the domain name the measurement asks for, for this session |
-| `j` `k` `Enter` / `a` | DNS | choose a preset · apply it (then `y`); a router that hides its DNS setting has no preset list, and the keys say so |
+| `j` `k` `Enter` / `a` | DNS | choose a preset · apply it (then `y`); a router that hides its DNS setting has no preset list: the status line leaves these keys out, and pressing one says so |
 | `t` | everywhere | next colour theme (nine: eight palettes plus `auto`, which follows your desktop) |
 | `T` | Network | speed test through this host (asks first; spends data, and the run is saved locally) |
 | `s` `c` | Clients | sort by name/ip/band/time · copy the MAC (Wi-Fi and LAN rows alike) |
