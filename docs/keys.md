@@ -93,14 +93,14 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `Enter` | Network Latency, Diagnostics | start a probe run on the selected target |
+| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
-| `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
-| `End` | Network Latency, Correlation; replay too | back to the newest sample |
-| `w` | Network Latency, Correlation; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
-| `o` | Network Latency, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Diagnostics | type a new host to probe |
+| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
+| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
+| `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
+| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
+| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Latency; replay too | mode of the next Enter: manual, periodic, continuous |
 | `f` | Network Latency; replay too | scale to the largest reply instead of the robust range |
 
@@ -150,9 +150,13 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
-| `End` | Network Latency, Correlation; replay too | back to the newest sample |
-| `w` | Network Latency, Correlation; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
+| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
+| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
+| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
+| `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
+| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
+| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `m` | Network Correlation; replay too | next metric lane in focus |
 | `f` | Network Correlation; replay too | next event filter |
 | `< > PgUp/Dn` | Network Correlation; replay too | previous or next event; the window follows it |
@@ -161,11 +165,14 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `Enter` | Network Latency, Diagnostics | start a probe run on the selected target |
+| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
-| `n` | Network Latency, Diagnostics; replay too | next target with the same protocol |
-| `o` | Network Latency, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Diagnostics | type a new host to probe |
+| `j k / ↑ ↓` | Network Latency, Correlation, Diagnostics; replay too | move the cursor one sample; the chart pins there |
+| `End` | Network Latency, Correlation, Diagnostics; replay too | back to the newest sample |
+| `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
+| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
+| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
+| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
 | `a` | Network Diagnostics; replay too | swap the activity and the attempts list where both do not fit |
 
 ### CLIENTS (Tab 5)
@@ -309,3 +316,42 @@ to paste here.
 | `Esc` | replay | end the replay when no window is open |
 
 <!-- keys:end -->
+
+## Notes
+
+**Writes.** The write keys (`a` and `u` on Bands, `d`, `z`, `D`, `Enter` and `a` on Traffic and
+DNS, `b`, `W`, `f` and `F` on Device, `d` and `m` on SMS) are the only ones that change the
+router; `b` on Traffic only moves the local budget baseline, which is why it asks for a `y` but
+dials nothing, and `x` on Bands only edits the config file, after naming the preset. All of
+them stay off unless the TUI is started with `--allow-write`; without it nothing is sent. `f`,
+`F` and `W` on Device and `d` and `m` on SMS answer `writes are off: start with --allow-write`
+at the key, and `u` on Bands gives the tick list back with the same words. The others still
+open their prompt, so the review can be read, and the `y` (or the typed confirmation for `b`
+on Device) closes it with that answer. The router thread holds the same rule on its own, so a
+write command that reaches it from a session without the flag is refused there too. The rules
+that guard them are in the README's Safety list; what can go wrong during a write is in
+[limits.md](limits.md).
+
+**The event feed** is a window over the session log (up to 200 lines, newest at the top) and
+its selection is counted from the newest, so a line arriving while you read cannot slide the
+text out from under you; moving pauses the feed, because following would undo your scroll on
+the next poll. `Enter` opens the selected entry in a box of its own that prints the level, the
+age and the whole text.
+
+**The help** opens on the keys of the section in view, in the same order as the tab bar, and a
+long description wraps onto the next line. A section heading is drawn as a filled band rather
+than coloured text, because a terminal theme can give the heading colour and the key colour
+the same value.
+
+**Settings.** On Clients and on the dashboard's client table `s` sorts, so `S` (or `,`) is the
+way in; on Bands `s` and `S` both save the ticked merge, so `,` is the way in.
+
+**Replay.** `routwatch replay <file.rwr>` draws a recording frame by frame, with no router
+behind it. Only the rows marked "replay" answer there, through the same windows: with the help
+open, `j` `k` scroll it and `Esc` closes it, and `Esc` on the bare screen ends the replay. The
+keys that start or cancel a probe and every write key stay silent.
+
+The Kitty RGBA latency chart is a setting, not a key: `kitty_latency = true` under `[app]`.
+Without it, or outside a local Kitty window, the same chart draws as a Unicode line.
+
+Back: [README](../README.md) · [all docs](README.md)

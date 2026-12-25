@@ -681,10 +681,8 @@ const SWITCH: &[Chord] = &[
 const NET: &[Tab] = &[Tab::Network];
 const RADIO: &[Tab] = &[Tab::Bands, Tab::Signal, Tab::Align];
 const DNS_TABS: &[Tab] = &[Tab::Traffic, Tab::Dns];
-/// The pages that draw a sample cursor and a time window.
-const CURSOR: &[P] = &[P::Latency, P::Correlation];
-/// The pages that run probes against a chosen target.
-const PROBES: &[P] = &[P::Latency, P::Diagnostics];
+/// The pages that read one probe target: a run, a cursor and a time window.
+const READERS: &[P] = &[P::Latency, P::Correlation, P::Diagnostics];
 const PAGES_ALL: &[P] = &[
     P::Overview,
     P::Latency,
@@ -773,20 +771,20 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .quiet(),
     row(&[ENTER], "Enter", Pages(&[P::Overview]), "Enter start latency run", "start a latency run", "start the selected latency run")
         .when(idle),
-    row(&[ENTER], "Enter", Pages(PROBES), "Enter start", "start a run", "start a probe run on the selected target")
+    row(&[ENTER], "Enter", Pages(READERS), "Enter start", "start a run", "start a probe run on the selected target")
         .when(idle),
     row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "x cancel", "cancel the runs", "cancel the running probe runs; says so when none runs"),
-    row(MOVE, "j k / ↑ ↓", Pages(CURSOR), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
+    row(MOVE, "j k / ↑ ↓", Pages(READERS), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
         .in_replay(),
-    row(&[Code(KeyCode::End)], "End", Pages(CURSOR), "End newest", "back to Live", "back to the newest sample")
+    row(&[Code(KeyCode::End)], "End", Pages(READERS), "End newest", "back to Live", "back to the newest sample")
         .in_replay(),
-    row(&[Key('w')], "w", Pages(CURSOR), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
+    row(&[Key('w')], "w", Pages(READERS), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
         .in_replay(),
-    row(&[Key('n')], "n", Pages(PROBES), "n target", "next target", "next target with the same protocol")
+    row(&[Key('n')], "n", Pages(READERS), "n target", "next target", "next target with the same protocol")
         .in_replay(),
-    row(&[Key('o')], "o", Pages(PROBES), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
+    row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
         .in_replay(),
-    row(&[Key('u')], "u", Pages(PROBES), "u host", "type a host", "type a new host to probe")
+    row(&[Key('u')], "u", Pages(READERS), "u host", "type a host", "type a new host to probe")
         .when(not_replay),
     row(&[Key('m')], "m", Pages(&[P::Latency]), "m mode", "mode of the next run", "mode of the next Enter: manual, periodic, continuous")
         .in_replay(),
