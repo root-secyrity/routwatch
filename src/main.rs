@@ -3824,6 +3824,55 @@ fn install_stop_handler() {
     }
 }
 
+/// Set by the hangup watchdog. The descriptor it puts in place of a dead
+/// terminal is quiet, and quiet alone would read as "no key yet" for ever.
+static HUNG_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The far end of that descriptor. Dropping it would hang up the new input too.
+static QUIET_PEER: std::sync::OnceLock<std::os::unix::net::UnixStream> = std::sync::OnceLock::new();
+
+/// Ends a session whose terminal hangs up while the loop is inside the event
+/// library's poll. crossterm 0.29 (measured 2026-12-25) reads there until it has
+/// an event or `WouldBlock`, and a hung-up terminal answers every read with end
+/// of file, so that call never returns and no flag of ours is read again.
+///
+/// The thread waits for the hangup and gives the library a descriptor that
+/// answers `WouldBlock`. The loop then leaves by its ordinary exit, with the
+/// logout and the ledger that belong to it. `TERMINATED` stays with the stop
+/// handler, which takes a second setting for a loop that does not answer and
+/// ends the process on the spot.
+fn install_hangup_watchdog() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            // The wait is finite, so it is asked again.
+            while wait_for_hangup(Duration::MAX) != InputWait::Gone {}
+            // Before the swap, or a loop could find a quiet terminal in between.
+            HUNG_UP.store(true, std::sync::atomic::Ordering::SeqCst);
+            unwedge_input();
+        });
+    });
+}
+
+/// Puts an open, empty, non-blocking socket on the screen's input. The other
+/// descriptors of the terminal stay as they are. A session whose stdin is not
+/// the terminal is not covered: the library then reads a descriptor of its own.
+fn unwedge_input() {
+    let Ok((quiet, peer)) = std::os::unix::net::UnixStream::pair() else {
+        return;
+    };
+    if quiet.set_nonblocking(true).is_err() {
+        return;
+    }
+    if QUIET_PEER.set(peer).is_err() {
+        return;
+    }
+    // The library reads the number, so the swap is made on the number.
+    unsafe {
+        libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&quiet), libc::STDIN_FILENO);
+    }
+}
+
 fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), ApiError> {
     // The ledger lives beside the recordings, under the user's data dir. One
     // writer at a time: a second window runs read-only rather than racing.
@@ -3831,6 +3880,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     let (tx, rx) = worker::spawn(cfg, password, app.allow_write);
 
     install_stop_handler();
+    install_hangup_watchdog();
     install_restore_hook();
     enable_raw_mode().map_err(|e| ApiError::Config(format!("raw mode: {e}")))?;
     let _restore = RestoreOnDrop(Some(restore_terminal));
@@ -3968,7 +4018,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
         // first can never learn that its window is gone.
         let mut gone = false;
         let mut pass = drain_events(&mut app, &tx, || match wait_for_input(Duration::ZERO) {
-            InputWait::Ready | InputWait::TimedOut => match event::poll(Duration::ZERO) {
+            InputWait::Ready | InputWait::TimedOut => match poll_events(Duration::ZERO) {
                 Ok(true) => Some(event::read()),
                 Ok(false) => None,
                 // A poll error on the input means the terminal is gone, not
@@ -4244,6 +4294,7 @@ fn run_replay(
     redact: bool,
 ) -> Result<(), ApiError> {
     install_stop_handler();
+    install_hangup_watchdog();
     install_restore_hook();
     enable_raw_mode().map_err(|e| ApiError::Config(format!("raw mode: {e}")))?;
     let _restore = RestoreOnDrop(Some(restore_terminal));
@@ -4293,7 +4344,7 @@ fn run_replay(
                     quit = true;
                     break;
                 }
-                InputWait::Ready | InputWait::TimedOut => match event::poll(Duration::ZERO) {
+                InputWait::Ready | InputWait::TimedOut => match poll_events(Duration::ZERO) {
                     // Readable bytes are not always a whole event: an escape
                     // sequence arrives in pieces, and only the library knows
                     // when one is complete.
@@ -4395,9 +4446,44 @@ enum InputWait {
 /// `poll(2)` on the descriptor the screen reads from: it is the only wait that
 /// reports a hangup instead of blocking forever on it.
 fn wait_for_input(timeout: Duration) -> InputWait {
+    if HUNG_UP.load(std::sync::atomic::Ordering::SeqCst) {
+        return InputWait::Gone;
+    }
+    poll_stdin(libc::POLLIN, timeout)
+}
+
+/// `event::poll`, behind the window a test can hold open.
+fn poll_events(timeout: Duration) -> std::io::Result<bool> {
+    hold_race_window();
+    event::poll(timeout)
+}
+
+/// Waits for a hangup only. `poll(2)` reports `POLLHUP`, `POLLERR` and
+/// `POLLNVAL` unasked, so without `POLLIN` a key does not wake this wait.
+fn wait_for_hangup(timeout: Duration) -> InputWait {
+    poll_stdin(0, timeout)
+}
+
+/// Holds the window between the loop's own wait and the library's poll open, so
+/// a test can place a hangup inside it. A release build has no such window.
+#[cfg(debug_assertions)]
+fn hold_race_window() {
+    if let Some(ms) = std::env::var("ROUTWATCH_RACE_WINDOW_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn hold_race_window() {}
+
+/// One `poll(2)` on the screen's input, with the interest the caller needs.
+fn poll_stdin(events: libc::c_short, timeout: Duration) -> InputWait {
     let mut p = libc::pollfd {
         fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
     let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);

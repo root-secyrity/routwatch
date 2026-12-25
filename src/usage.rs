@@ -256,7 +256,7 @@ impl BudgetVerdict {
 
     /// `counted` over the budget, uncapped; None when no budget is set.
     pub fn fraction(&self) -> Option<f64> {
-        (self.budget > 0).then(|| self.counted as f64 / self.budget as f64)
+        (self.budget > 0).then_some(self.counted as f64 / self.budget as f64)
     }
 
     /// Spent: the whole budget is used, at exactly 100% too. A zero budget is
