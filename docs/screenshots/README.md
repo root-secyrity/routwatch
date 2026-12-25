@@ -1,8 +1,8 @@
 # Screenshots
 
-Every frame here is the real routwatch 0.14.0 binary (built from this tree, release
-profile) drawn by Kitty 0.51.1 in a private headless Weston compositor. Kitty ran with no
-user configuration: JetBrainsMono Nerd Font Mono at 11 points, a 9x20 pixel cell, no
+Every frame here but `08-dns` is the real routwatch 0.14.0 binary (built from this tree,
+release profile) drawn by Kitty 0.51.1 in a private headless Weston compositor. Kitty ran
+with no user configuration: JetBrainsMono Nerd Font Mono at 11 points, a 9x20 pixel cell, no
 padding, an opaque `#0B0F15` background and the default `terminal` theme, so the colours
 are routwatch's own over Kitty's default palette. A frame of 160 columns is 1440 pixels
 wide.
@@ -31,8 +31,9 @@ namespaces, with nothing routed to the outside:
 - **The saved state** (the month ledger, the budget, the saved speed tests) was created
   in a private home directory for the capture.
 
-`08-dns` is newer than the other frames: it comes from the development tree after 0.14.0, with
-the same Kitty setup, in a namespace that holds only a loopback interface. The mock router and
+`08-dns` is newer than the other frames: it comes from the development tree that became 0.15.0,
+before the version number moved, so its header still reads v0.14.0. It was taken with the
+same Kitty setup, in a namespace that holds only a loopback interface. The mock router and
 a small DNS server at `192.0.2.53` answer there, and the lookup times are delays that server adds.
 
 The DNS tab lists the public resolver presets that ship in routwatch; they are part of
