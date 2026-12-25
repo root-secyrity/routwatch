@@ -4,6 +4,15 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## Unreleased
+
+### Fixed
+
+- **A terminal that closes between two input reads ends the session**: the live screen and
+  `replay` could keep a core busy and ignore SIGTERM when the hangup came just before the
+  event library read the input. They now leave as on any closed terminal, with the logout and
+  the usage ledger. A session whose stdin is not the terminal is not covered.
+
 ## 0.14.0
 
 **Adaptive operations tabs, one chart engine with router reads that never turn a gap into zero,
