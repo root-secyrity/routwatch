@@ -4115,9 +4115,9 @@ fn redacted_frames(frames: Vec<record::RecordFrame>) -> Vec<record::RecordFrame>
 
 /// Hands the screen back without the terminal library's drop. ratatui-core
 /// 0.1.2 (measured 2026-12-25) shows the cursor from `Drop` and reports a
-/// failure with `eprintln!`,
-/// which panics when stderr is the terminal that hung up. A terminal whose
-/// cursor cannot be shown is left to the process exit instead.
+/// failure with `eprintln!`, which panics when stderr is the terminal that
+/// hung up. A terminal whose cursor cannot be shown is left to the process
+/// exit instead.
 fn release_terminal(mut terminal: Terminal<CrosstermBackend<std::io::Stdout>>) {
     if terminal.show_cursor().is_err() {
         std::mem::forget(terminal);

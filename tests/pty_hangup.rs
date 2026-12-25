@@ -774,6 +774,7 @@ fn two_keys_in_one_write_both_arrive() {
     child.press(b"5q");
     child.expect_clean_exit("the replay after two keys in one write");
 }
+
 // ------------------------------------------------------- the pre-draw window
 
 /// Milliseconds a debug build holds between deciding to draw and drawing. The
