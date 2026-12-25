@@ -5534,8 +5534,8 @@ fn normalise_key(code: KeyCode) -> KeyCode {
 
 #[cfg(test)]
 thread_local! {
-    /// A test can switch off the four side effects a key can have outside the
-    /// router: the report file, the clipboard, and the two config writes. Each
+    /// A test can switch off the side effects a key can have outside the
+    /// router: the report file, the clipboard and the config writes. Each
     /// then notes what it would have done. Never set outside the tests.
     static KEY_SANDBOX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

@@ -69,7 +69,7 @@ fn status_row(a: &App, w: u16, h: u16) -> String {
     frame.lines().last().unwrap_or_default().to_string()
 }
 
-// --- K1: nothing behind the help or the event feed ---
+// --- nothing behind the help or the event feed ---
 
 #[test]
 fn k1_keys_behind_the_help_and_the_feed_do_nothing() {
@@ -105,7 +105,7 @@ fn k1_keys_behind_the_help_and_the_feed_do_nothing() {
     }
 }
 
-// --- K2: tab keys need the full view ---
+// --- tab keys need the full view ---
 
 #[test]
 fn k2_tab_keys_answer_only_in_the_full_view() {
@@ -132,7 +132,7 @@ fn k2_tab_keys_answer_only_in_the_full_view() {
     }
 }
 
-// --- K3: Esc closes the top window before it stops a speed test ---
+// --- Esc closes the top window before it stops a speed test ---
 
 #[test]
 fn k3_esc_closes_the_help_and_the_feed_before_the_test() {
@@ -159,7 +159,7 @@ fn k3_esc_closes_the_help_and_the_feed_before_the_test() {
     }
 }
 
-// --- K5: the settings overlay ---
+// --- the settings overlay ---
 
 #[test]
 fn k5_settings_close_quit_and_take_letters_in_either_case() {
@@ -191,7 +191,7 @@ fn k5_settings_close_quit_and_take_letters_in_either_case() {
     assert!(a.settings_open, "none of them closes the overlay");
 }
 
-// --- K6: Ctrl+C quits from every window ---
+// --- Ctrl+C quits from every window ---
 
 #[test]
 fn k6_ctrl_c_quits_from_settings_confirms_and_fields() {
@@ -222,7 +222,7 @@ fn k6_ctrl_c_quits_from_settings_confirms_and_fields() {
     assert!(!a.quit, "q is a letter in a text field");
 }
 
-// --- K7: the bar outside the full view names keys that answer ---
+// --- the bar outside the full view names keys that answer ---
 
 #[test]
 fn k7_the_bar_outside_the_full_view_names_no_tab_key() {
@@ -242,7 +242,7 @@ fn k7_the_bar_outside_the_full_view_names_no_tab_key() {
     }
 }
 
-// --- K8: radio details name only their own keys ---
+// --- radio details name only their own keys ---
 
 #[test]
 fn k8_radio_details_bar_names_only_keys_that_answer() {
@@ -259,7 +259,7 @@ fn k8_radio_details_bar_names_only_keys_that_answer() {
     assert!(!a.help && !a.events_open, "neither opens over the details");
 }
 
-// --- K9: j/k move a list only where one is drawn ---
+// --- j/k move a list only where one is drawn ---
 
 #[test]
 fn k9_j_and_k_leave_the_clients_cursor_alone_off_its_tab() {
@@ -277,7 +277,7 @@ fn k9_j_and_k_leave_the_clients_cursor_alone_off_its_tab() {
     assert_eq!(a.client_sel, 1, "Clients keeps its own j");
 }
 
-// --- decision 8: a preset is deleted only after y ---
+// --- a preset is deleted only after y ---
 
 #[test]
 fn preset_delete_asks_and_names_the_preset() {
@@ -313,7 +313,7 @@ fn preset_delete_asks_and_names_the_preset() {
     );
 }
 
-// --- K4: a replay uses the same windows ---
+// --- a replay uses the same windows ---
 
 /// A replay session: the recording is the only source, and no probe runs.
 fn replay_app() -> App {
@@ -392,9 +392,9 @@ fn all_chords() -> Vec<KeyEvent> {
     out
 }
 
-/// A session with something behind every key: an inbox, two Wi-Fi radios, a
-/// log, probe samples on two targets, saved speed tests and the intervals of
-/// a run. Synthetic addresses only.
+/// A session with something behind every key: an inbox, Wi-Fi radios, a
+/// log, probe samples on more than one target, saved speed tests and the
+/// intervals of a run. Synthetic addresses only.
 fn rich() -> App {
     use routwatch::network::{
         MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
@@ -907,7 +907,7 @@ const NEEDS_A_THREAD: &[&str] = &["x"];
 /// Forward: every row has an effect in some context where it is active, and
 /// so does every chord of it. A row can be a no-op in one state (End when the
 /// chart is already live), so one context is not the test. The table is
-/// split in three so the thirds run on separate test threads.
+/// split so the parts run on separate test threads.
 #[test]
 fn table_forward_every_row_acts_first_third() {
     forward(0, 3);
@@ -1050,7 +1050,7 @@ fn status_every_key_on_the_bar_answers() {
     );
 }
 
-// --- decision 9 and 10: one name for the DNS reset, and a hidden setting ---
+// --- one name for the DNS reset, and a hidden setting ---
 
 #[test]
 fn dns_reset_is_z_on_the_bar_and_d_upper_resets() {
