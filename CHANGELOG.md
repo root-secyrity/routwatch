@@ -17,6 +17,10 @@ carries it.
   `DnsStatus`. When the addresses land and the flag does not, the result is a success that
   warns the setting may not survive a restart.
 - **A self-closing DNS element is replaced in place**, so the body never names a field twice.
+- **A terminal that closes between two input reads ends the session**: the live screen and
+  `replay` could keep a core busy and ignore SIGTERM when the hangup came just before the
+  event library read the input. They now leave as on any closed terminal, with the logout and
+  the usage ledger. A session whose stdin is not the terminal is not covered.
 
 ## 0.14.0
 
