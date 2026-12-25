@@ -3772,9 +3772,9 @@ static HUNG_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 static QUIET_PEER: std::sync::OnceLock<std::os::unix::net::UnixStream> = std::sync::OnceLock::new();
 
 /// Ends a session whose terminal hangs up while the loop is inside the event
-/// library's poll. crossterm 0.29 reads there until it has an event or
-/// `WouldBlock`, and a hung-up terminal answers every read with end of file, so
-/// that call never returns and no flag of ours is read again.
+/// library's poll. crossterm 0.29 (measured 2026-12-25) reads there until it has
+/// an event or `WouldBlock`, and a hung-up terminal answers every read with end
+/// of file, so that call never returns and no flag of ours is read again.
 ///
 /// The thread waits for the hangup and gives the library a descriptor that
 /// answers `WouldBlock`. The loop then leaves by its ordinary exit, with the

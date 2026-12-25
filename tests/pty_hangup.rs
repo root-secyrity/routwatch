@@ -681,8 +681,8 @@ fn the_screen_loop_leaves_when_the_terminal_hangs_up_inside_the_window() {
     child.expect_gone("the screen loop with the hangup inside the window");
 }
 
-/// The event library delivers the resize with no byte on the terminal, so the
-/// paused loop has to ask it even when `poll(2)` reports nothing.
+/// crossterm 0.29 (measured 2026-12-25) delivers the resize with no byte on the
+/// terminal, so the paused loop has to ask it even when `poll(2)` is quiet.
 #[test]
 fn a_resize_while_paused_redraws() {
     let dir = Scratch::new("resize-paused");
@@ -712,8 +712,8 @@ fn a_resize_while_paused_redraws() {
     panic!("a paused replay did not redraw after a resize");
 }
 
-/// The library reads both bytes at once and keeps the second key, so nothing is
-/// left on the terminal to announce it.
+/// crossterm 0.29 (measured 2026-12-25) reads both bytes at once and keeps the
+/// second key, so nothing is left on the terminal to announce it.
 #[test]
 fn two_keys_in_one_write_both_arrive() {
     let dir = Scratch::new("two-keys");
