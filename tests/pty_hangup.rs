@@ -4,17 +4,23 @@
 //! terminal never releases turns a closed window into a process that outlives
 //! its user at full speed on one core, and that process also ignores SIGTERM,
 //! because the loop never reaches the check that reads the flag the handler
-//! set. These two tests close the window from the outside and require the
+//! set. The tests below close the window from the outside and require the
 //! child to leave by itself.
 //!
-//! Nothing here talks to a router: the live arm points at 127.0.0.1 with
-//! nothing listening, because the screen loop runs whether the worker logged
-//! in or failed, and the loop is what is under test.
+//! Nothing here talks to a real router. Most live arms point at 127.0.0.1
+//! with nothing listening, because the screen loop runs whether the worker
+//! logged in or failed, and the loop is what is under test. The arm that
+//! checks the logout and the ledger talks to `RouterStub` on loopback.
+//!
+//! A closed window is an ordinary end of a session, so every arm that closes
+//! one also requires exit code 0.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::io::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -165,13 +171,14 @@ impl PtyChild {
         );
     }
 
-    /// Requires the child to be gone within the window. On a timeout it is
-    /// killed first and the test fails after, so the defect cannot hang CI.
-    fn expect_gone(&mut self, what: &str) {
+    /// Requires the child to be gone within the window and returns how it
+    /// ended. On a timeout it is killed first and the test fails after, so the
+    /// defect cannot hang CI.
+    fn expect_gone(&mut self, what: &str) -> ExitStatus {
         let deadline = Instant::now() + EXIT_WINDOW;
         while Instant::now() < deadline {
             match self.child.try_wait().expect("wait on the child") {
-                Some(_) => return,
+                Some(status) => return status,
                 None => std::thread::sleep(Duration::from_millis(50)),
             }
         }
@@ -190,6 +197,39 @@ impl PtyChild {
         panic!(
             "{what} outlived its terminal by {EXIT_WINDOW:?} (pid {pid}, state {state}) and had to be killed"
         );
+    }
+
+    /// A closed window is an ordinary end of the session, so it exits 0. A
+    /// panic on the way out exits 101 and a returned error exits with its own
+    /// code; both are failures here.
+    fn expect_clean_exit(&mut self, what: &str) {
+        let status = self.expect_gone(what);
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "{what} ended with {status} instead of a clean exit"
+        );
+    }
+
+    /// How many times the child has opened its pre-draw window so far.
+    fn pre_draw_marks(&self) -> usize {
+        let raw = self.screen.lock().expect("screen lock");
+        raw.windows(PRE_DRAW_MARK.len())
+            .filter(|w| *w == PRE_DRAW_MARK)
+            .count()
+    }
+
+    /// Waits until the child opens its pre-draw window `count` times in all.
+    fn wait_for_pre_draw(&self, count: usize) {
+        let deadline = Instant::now() + DRAW_WINDOW;
+        while self.pre_draw_marks() < count {
+            assert!(
+                Instant::now() < deadline,
+                "the child opened its pre-draw window {} of {count} times within {DRAW_WINDOW:?}",
+                self.pre_draw_marks()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -389,7 +429,7 @@ fn a_closed_terminal_ends_the_replay() {
     );
     child.wait_for_frame();
     child.hang_up();
-    child.expect_gone("the replay loop");
+    child.expect_clean_exit("the replay loop");
 }
 
 /// A replay draws recorded measurements and starts none. A `ping` first on
@@ -478,7 +518,7 @@ fn a_replay_starts_no_probe() {
     );
     child.wait_for_frame();
     child.hang_up();
-    child.expect_gone("the replay loop");
+    child.expect_clean_exit("the replay loop");
     assert!(!sentinel.exists(), "a replay must not start a probe");
 }
 
@@ -521,7 +561,7 @@ fn replayed_pace(dir: &Path, cfg: &Path, rec: &Path) -> String {
     child.wait_for_frame();
     let text = child.screen_text();
     child.hang_up();
-    child.expect_gone("the replay loop");
+    child.expect_clean_exit("the replay loop");
     let at = text
         .find("every")
         .expect("the Align evidence states a pace");
@@ -585,7 +625,7 @@ fn a_replay_never_writes_the_live_cell_catalog() {
     child.wait_for_frame();
     let text = child.screen_text();
     child.hang_up();
-    child.expect_gone("the replay loop");
+    child.expect_clean_exit("the replay loop");
 
     let at = text.rfind("CELLSSEEN").expect("the ledger is drawn");
     let ledger = &text[at..];
@@ -632,7 +672,7 @@ fn the_screen_loop_leaves_when_the_terminal_hangs_up() {
     );
     child.wait_for_frame();
     child.hang_up();
-    child.expect_gone("the screen loop");
+    child.expect_clean_exit("the screen loop");
 }
 
 /// Milliseconds a debug build waits between its own look at the terminal and the
@@ -658,7 +698,7 @@ fn the_replay_leaves_when_the_terminal_hangs_up_inside_the_window() {
     );
     child.wait_for_frame();
     child.hang_up();
-    child.expect_gone("the replay loop with the hangup inside the window");
+    child.expect_clean_exit("the replay loop with the hangup inside the window");
 }
 
 #[test]
@@ -678,7 +718,7 @@ fn the_screen_loop_leaves_when_the_terminal_hangs_up_inside_the_window() {
     );
     child.wait_for_frame();
     child.hang_up();
-    child.expect_gone("the screen loop with the hangup inside the window");
+    child.expect_clean_exit("the screen loop with the hangup inside the window");
 }
 
 /// crossterm 0.29 (measured 2026-12-25) delivers the resize with no byte on the
@@ -732,5 +772,251 @@ fn two_keys_in_one_write_both_arrive() {
     // `5` selects a tab and `q` ends the replay; only the second one can end
     // it, so an exit proves both were handled.
     child.press(b"5q");
-    child.expect_gone("the replay after two keys in one write");
+    child.expect_clean_exit("the replay after two keys in one write");
+}
+
+// ------------------------------------------------------- the pre-draw window
+
+/// Milliseconds a debug build holds between deciding to draw and drawing. The
+/// test hangs up when it reads the marker the hold writes first, so the hold
+/// only has to outlast the test's reaction: the drainer's 100 ms poll in
+/// `spawn_in_pty`, which `hang_up` waits for, and the close.
+const PRE_DRAW_WINDOW: (&str, &str) = ("ROUTWATCH_PRE_DRAW_MS", "1000");
+
+/// The marker the hold writes before it sleeps: an APC string, which a
+/// terminal swallows without drawing anything.
+const PRE_DRAW_MARK: &[u8] = b"\x1b_routwatch-pre-draw\x1b\\";
+
+/// A loopback router that answers the login handshake and the logout, and
+/// whose traffic counters grow on every read, so each snapshot moves the usage
+/// ledger. Any other path answers an empty document.
+struct RouterStub {
+    addr: String,
+    log: Arc<Mutex<Vec<(String, String)>>>,
+    traffic_reads: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RouterStub {
+    fn start() -> RouterStub {
+        const SES_DOC: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response><SesInfo>SessionID=stub-session</SesInfo><TokInfo>stub-token</TokInfo></response>";
+        const OK_DOC: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response>OK</response>";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stub");
+        let addr = listener.local_addr().expect("stub address").to_string();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let traffic_reads = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, reads, halt) = (
+            Arc::clone(&log),
+            Arc::clone(&traffic_reads),
+            Arc::clone(&stop),
+        );
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if halt.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = conn else { continue };
+                let Some((method, path)) = stub_request(&mut stream) else {
+                    continue;
+                };
+                let body = match path.as_str() {
+                    "/api/webserver/SesTokInfo" => SES_DOC.to_string(),
+                    "/api/user/login" | "/api/user/logout" => OK_DOC.to_string(),
+                    "/api/monitoring/traffic-statistics" => {
+                        // Both totals: a document without one of them is
+                        // a read the ledger skips.
+                        let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                        format!(
+                            "<response><TotalDownload>{}</TotalDownload><TotalUpload>{}</TotalUpload></response>",
+                            n * 1_000_000,
+                            n * 1_000
+                        )
+                    }
+                    _ => "<response/>".to_string(),
+                };
+                seen.lock().expect("stub log").push((method, path));
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        RouterStub {
+            addr,
+            log,
+            traffic_reads,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn traffic_reads(&self) -> u64 {
+        self.traffic_reads.load(Ordering::SeqCst)
+    }
+
+    fn posts(&self) -> Vec<String> {
+        let log = self.log.lock().expect("stub log");
+        log.iter()
+            .filter(|(m, _)| m == "POST")
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+}
+
+impl Drop for RouterStub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Unblocks `accept`; the thread then reads the flag and leaves.
+        let _ = TcpStream::connect(&self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Method and path of one request, with its body read off the socket so the
+/// client never sees its request cut short.
+fn stub_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let head_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+    let mut lines = head.lines();
+    let mut first = lines.next()?.split_whitespace();
+    let method = first.next()?.to_string();
+    let path = first.next()?.to_string();
+    let want: usize = lines
+        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+        .and_then(|l| l.split_once(':').and_then(|(_, v)| v.trim().parse().ok()))
+        .unwrap_or(0);
+    let mut body = raw.len() - head_end;
+    while body < want {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body += n;
+    }
+    Some((method, path))
+}
+
+/// A config for the stub: its loopback address, the fastest poll the worker
+/// takes, and the 0600 mode a live run requires of its config file.
+fn stub_config(dir: &Path, addr: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"[router]
+ip = "{addr}"
+username = "admin"
+
+[app]
+refresh_ms = 500
+timeout_ms = 1000
+theme = "terminal"
+view = "full"
+graph_style = "dots"
+budget_gb = 100
+"#
+        ),
+    )
+    .expect("write the config");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    path
+}
+
+/// Waits for `ready` to hold, or fails the test naming `what`.
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + DRAW_WINDOW;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what} within {DRAW_WINDOW:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A hangup that lands between the decision to draw and the draw makes the
+/// draw fail. The session still leaves through its ordinary exit: the worker
+/// logs out, and the samples taken since the last periodic save reach the
+/// ledger.
+#[test]
+fn a_hangup_just_before_a_draw_logs_out_and_saves_the_ledger() {
+    let dir = Scratch::new("pre-draw");
+    let stub = RouterStub::start();
+    let cfg = stub_config(dir.path(), &stub.addr);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+    let ledger = data.join("routwatch").join("usage.json");
+
+    let mut child = spawn_in_pty(
+        &["--config", cfg.to_str().expect("utf-8 path")],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+            PRE_DRAW_WINDOW,
+        ],
+    );
+    // The first sample is saved at once; later ones wait for the periodic
+    // save, so only the exit path can write them.
+    wait_until("the first ledger save", || {
+        routwatch::usage::load(&ledger).last_dl > 0
+    });
+    let saved = routwatch::usage::load(&ledger).last_dl;
+    // Two more reads: the one after the save has been handed to the screen
+    // before the second starts, and the next window opens after a pass that
+    // took it.
+    let reads = stub.traffic_reads();
+    wait_until("two more traffic reads", || {
+        stub.traffic_reads() >= reads + 2
+    });
+    child.wait_for_pre_draw(child.pre_draw_marks() + 1);
+    child.hang_up();
+    child.expect_clean_exit("the screen loop with the hangup before a draw");
+
+    assert!(
+        stub.posts().iter().any(|p| p == "/api/user/logout"),
+        "the worker never logged out: {:?}",
+        stub.posts()
+    );
+    let last = routwatch::usage::load(&ledger).last_dl;
+    assert!(
+        last > saved,
+        "the ledger kept {last}, the value of the first save, not a later sample"
+    );
+}
+
+/// The same hangup in a replay, after a frame has been drawn.
+#[test]
+fn a_hangup_just_before_a_replay_draw_exits_cleanly() {
+    let dir = Scratch::new("replay-pre-draw");
+    let rec = long_recording(dir.path());
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data home");
+
+    let mut child = spawn_in_pty(
+        &["replay", rec.to_str().expect("utf-8 path"), "--speed", "1"],
+        &[
+            ("XDG_DATA_HOME", data.to_str().expect("utf-8 path")),
+            ("XDG_CONFIG_HOME", dir.path().to_str().expect("utf-8 path")),
+            PRE_DRAW_WINDOW,
+        ],
+    );
+    child.wait_for_pre_draw(2);
+    child.hang_up();
+    child.expect_clean_exit("the replay with the hangup before a draw");
 }
