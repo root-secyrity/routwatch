@@ -177,8 +177,9 @@ pub struct KeyEntry {
     pub when: fn(&App) -> bool,
     /// The status bar text, empty when the row is not on the bar.
     pub bar: &'static str,
-    /// Kept at the end of the bar (`q quit`, `? help`).
-    pub tail: bool,
+    /// Kept at the end of the bar, in this order (0 = not in the tail): the
+    /// last thing on the bar to give up its room.
+    pub tail: u8,
     pub short: &'static str,
     /// Empty for a state of a key whose row is already listed.
     pub full: &'static str,
@@ -200,7 +201,7 @@ const fn row(
         scope,
         when: always,
         bar,
-        tail: false,
+        tail: 0,
         short,
         full,
         replay: false,
@@ -217,8 +218,8 @@ impl KeyEntry {
             ..self
         }
     }
-    const fn tail(self) -> Self {
-        KeyEntry { tail: true, ..self }
+    const fn tail(self, at: u8) -> Self {
+        KeyEntry { tail: at, ..self }
     }
     /// A second meaning of a listed key in another state: no help row.
     const fn quiet(self) -> Self {
@@ -386,18 +387,20 @@ pub fn needs_full_view(a: &App, code: KeyCode, mods: KeyModifiers) -> bool {
 /// The status bar: the bar texts of the rows that answer now, tab rows first,
 /// and the tail kept apart so it is the last thing to give up its room.
 pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
-    let rows: Vec<&KeyEntry> = active(a).filter(|e| !e.bar.is_empty()).collect();
+    let mut rows: Vec<&KeyEntry> = active(a).filter(|e| !e.bar.is_empty()).collect();
+    // The most specific rows lead: a Network page's keys before the keys the
+    // whole tab shares, and both before the global ones, so a narrow bar cuts
+    // the general keys first. The sort is stable, so table order holds within.
+    rows.sort_by_key(|e| std::cmp::Reverse(e.scope.rank()));
     let mut own: Vec<&'static str> = Vec::new();
-    for first in [true, false] {
-        for e in &rows {
-            let tab = !matches!(e.scope, KeyScope::Global | KeyScope::Anywhere);
-            if !e.tail && tab == first && !own.contains(&e.bar) {
-                own.push(e.bar);
-            }
+    for e in &rows {
+        if e.tail == 0 && !own.contains(&e.bar) {
+            own.push(e.bar);
         }
     }
-    let tail = rows.iter().filter(|e| e.tail).map(|e| e.bar).collect();
-    (own, tail)
+    let mut tail: Vec<&KeyEntry> = rows.iter().copied().filter(|e| e.tail > 0).collect();
+    tail.sort_by_key(|e| e.tail);
+    (own, tail.iter().map(|e| e.bar).collect())
 }
 
 /// A heading of the `?` list and the rows under it.
@@ -704,7 +707,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- every window ---
     row(&[Key('q')], "q", Anywhere, "q quit", "quit", "quit (logs out); typed as a letter in a text field, refused while a write is in flight")
         .when(quits)
-        .tail()
+        .tail(2)
         .in_replay(),
     row(&[Ctrl('c')], "Ctrl+C", Anywhere, "", "quit", "quit from any window, a text field included; while a write is in flight it says why it waits")
         .when(ctrl_quits)
@@ -713,10 +716,10 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(SWITCH, "0..9 / Tab", Global, "", "switch section", "jump to a section (0 is the tenth); Tab and Shift+Tab go to the next and previous; leaves gauges, lite and dense")
         .in_replay(),
     row(&[Key('?')], "?", Global, "? help", "this help", "open this help on the keys of the section in view")
-        .tail()
+        .tail(3)
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
-        .tail(),
+        .tail(1),
     row(&[Plain('p')], "p", Global, "p ping host", "ping a host", "ping a host from this machine, not through the router (SMS keeps p for its pages)")
         .when(not_sms),
     row(&[Key('e')], "e", Global, "e report", "Markdown report", "write a Markdown report of the last sample (SMS and Device keep e for their extras)")
