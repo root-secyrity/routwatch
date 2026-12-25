@@ -796,11 +796,6 @@ fn effect(c: &Ctx, k: KeyEvent) -> bool {
     effect_after(c, None, k)
 }
 
-thread_local! {
-    static STEADY: std::cell::RefCell<std::collections::HashMap<(String, Option<KeyCode>), bool>> =
-        Default::default();
-}
-
 /// The key that undoes a move, so a key that moves back has room to act.
 fn opposite(k: KeyEvent) -> Option<KeyEvent> {
     Some(match k.code {
@@ -814,28 +809,28 @@ fn opposite(k: KeyEvent) -> Option<KeyEvent> {
 
 /// [`effect`] after `pre` has been pressed in the same context.
 fn effect_after(c: &Ctx, pre: Option<KeyEvent>, k: KeyEvent) -> bool {
-    let mut a = build(c);
-    let _ = routwatch::ui::render_to_string(&a, c.size.0, c.size.1);
-    if let Some(p) = pre {
-        let (tx, _rx) = channel();
-        if c.replay {
-            replay_key(&mut a, p);
-        } else {
-            handle_key(&mut a, p, &tx);
-        }
-        a.quit = false;
-    }
-    let (tx, rx) = channel();
     let (w, h) = c.size;
-    let frame = routwatch::ui::render_to_string(&a, w, h);
-    // A screen that draws a clock or an animation differs between two
-    // frames with no key at all; its frame is no evidence either way. Asked
-    // once per context and press, then remembered.
-    let steady = STEADY.with(|m| {
-        *m.borrow_mut()
-            .entry((c.name.clone(), pre.map(|p| p.code)))
-            .or_insert_with(|| routwatch::ui::render_to_string(&a, w, h) == frame)
-    });
+    // A screen that draws a clock or the age of a read changes with time
+    // alone, so a frame that moved after the key is compared with a twin of
+    // the same context that got no key, drawn at the same moment.
+    let prepare = || {
+        let mut a = build(c);
+        let _ = routwatch::ui::render_to_string(&a, w, h);
+        if let Some(p) = pre {
+            let (tx, _rx) = channel();
+            if c.replay {
+                replay_key(&mut a, p);
+            } else {
+                handle_key(&mut a, p, &tx);
+            }
+            a.quit = false;
+        }
+        let _ = routwatch::ui::render_to_string(&a, w, h);
+        a
+    };
+    let mut a = prepare();
+    let before = timeless(&routwatch::ui::render_to_string(&a, w, h));
+    let (tx, rx) = channel();
     let note = a.notice.as_ref().map(|n| n.1);
     let state = unseen(&a);
     let step = if c.replay {
@@ -848,7 +843,35 @@ fn effect_after(c: &Ctx, pre: Option<KeyEvent>, k: KeyEvent) -> bool {
         || rx.try_recv().is_ok()
         || a.notice.as_ref().map(|n| n.1) != note
         || unseen(&a) != state
-        || (steady && routwatch::ui::render_to_string(&a, w, h) != frame)
+        || {
+            // A frame that moved is checked against the twin, built only then.
+            let after = timeless(&routwatch::ui::render_to_string(&a, w, h));
+            after != before && after != timeless(&routwatch::ui::render_to_string(&prepare(), w, h))
+        }
+}
+
+/// A frame without the age of the last read (`fresh 3 ms`, `last read 1 ms`),
+/// which two frames drawn a millisecond apart print differently. Spaces go too, since
+/// a wider number moves the padding after it.
+fn timeless(frame: &str) -> String {
+    let mut out = String::with_capacity(frame.len());
+    let mut rest = frame;
+    let next = |r: &str| {
+        ["fresh ", "last read "]
+            .iter()
+            .filter_map(|w| r.find(w).map(|at| (at, w.len())))
+            .min()
+    };
+    while let Some((at, len)) = next(rest) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + len..];
+        let tail = tail.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let tail = tail.trim_start_matches(' ');
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    }
+    out.push_str(rest);
+    out.retain(|c| c != ' ');
+    out
 }
 
 fn matching(a: &App, k: KeyEvent) -> Vec<&'static KeyEntry> {
