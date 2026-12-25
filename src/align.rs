@@ -270,7 +270,7 @@ fn reads_in(segment: &[AlignSample], now_ms: u64, skip_ms: u64) -> (usize, Optio
         (Some(first), Some(last)) => last.at_ms.saturating_sub(first.at_ms),
         _ => 0,
     };
-    (n, (n > 0).then(|| sum / n as f64), cover)
+    (n, (n > 0).then_some(sum / n as f64), cover)
 }
 
 /// The reads of a segment sorted by stamp that `in_window` places in the
