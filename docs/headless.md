@@ -318,11 +318,11 @@ need `--allow-write`, and `dns` and `restart` print the body with `--dry-run`:
 
 ```sh
 routwatch device --json                   # SIM, mobile-data switch, device fields
-routwatch privacy --json                  # remote management, DNS in use, admin surface
+routwatch privacy --json                  # remote management, DNS sources, firewall, admin surface
 routwatch privacy --save                  # baseline; later: privacy --diff
-routwatch dns                             # the servers in use
+routwatch dns                             # the servers the router advertises
 routwatch dns --set 1.1.1.1,9.9.9.9 --dry-run
-routwatch dns --reset --allow-write       # back to the DHCP servers
+routwatch dns --reset --allow-write       # the router answers DNS itself
 routwatch restart --dry-run
 routwatch ip renew --allow-write          # new WAN address, watched until it returns
 routwatch scan --set 1,3 --set 20,28 --dry-run   # see docs/bands.md

@@ -8,6 +8,15 @@ carries it.
 
 ### Fixed
 
+- **A DNS write sends `DnsStatus` with the servers**: `0` for two typed servers and `1` for
+  a reset, as the H122-373 web UI does, instead of the value the router reported. A firmware
+  that reads the flag could keep its own address. A router whose document has no `DnsStatus`
+  gets none, and `dns --dry-run` prints the value in the body. This is unverified on a real
+  device: the H122-373 hides the setting, and a write there is still refused before it is sent.
+- **A half-applied DNS write is sent again**: "already active" needs the two addresses and
+  `DnsStatus`. When the addresses land and the flag does not, the result is a success that
+  warns the setting may not survive a restart.
+- **A self-closing DNS element is replaced in place**, so the body never names a field twice.
 - **A terminal that closes between two input reads ends the session**: the live screen and
   `replay` could keep a core busy and ignore SIGTERM when the hangup came just before the
   event library read the input. They now leave as on any closed terminal, with the logout and

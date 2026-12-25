@@ -355,6 +355,12 @@ pub struct DhcpSettings {
     pub raw_inner: String,
 }
 
+/// `DnsStatus` for two typed servers, and for the router answering DNS itself. The
+/// H122-373 web UI sends this pair (`js/dhcp.js`, read 2026-12-24). That firmware hides
+/// the setting, so the effect of a write is unverified on a real device.
+pub(crate) const DNS_STATUS_MANUAL: &str = "0";
+pub(crate) const DNS_STATUS_ROUTER: &str = "1";
+
 impl DhcpSettings {
     /// Attach the source text so the write can echo it byte for byte.
     pub fn with_raw(mut self, inner: &str) -> Self {
@@ -362,12 +368,32 @@ impl DhcpSettings {
         self
     }
 
+    /// The `DnsStatus` a write of these two servers sends, or `None` when the device's
+    /// document has no such element: a firmware validates names, so it is never invented.
+    ///
+    /// The router's own address in both slots is the router answering DNS itself, however
+    /// it was typed. Any other pair is a typed one.
+    pub(crate) fn dns_status_for(&self, primary: &str, secondary: &str) -> Option<&'static str> {
+        let present = if self.raw_inner.trim().is_empty() {
+            self.dns_status.is_some()
+        } else {
+            whole_element(&self.raw_inner, "DnsStatus").is_some()
+        };
+        let own = self.dhcp_ip.as_deref().map(str::trim);
+        let router = own == Some(primary.trim()) && own == Some(secondary.trim());
+        present.then_some(if router {
+            DNS_STATUS_ROUTER
+        } else {
+            DNS_STATUS_MANUAL
+        })
+    }
+
     /// The whole document with the two DNS servers replaced.
     ///
-    /// The raw text is echoed and only the two element bodies change, so an element this
-    /// code does not model (the mock's `Domains`, or a field another firmware adds)
-    /// survives. `DnsStatus` is copied from the device, never invented. When no raw text
-    /// is available the eleven known fields are serialised instead.
+    /// The raw text is echoed and only the two addresses and `DnsStatus` change, so an
+    /// element this code does not model (the mock's `Domains`, or a field another firmware
+    /// adds) survives. `DnsStatus` follows the addresses (see `dns_status_for`). When no
+    /// raw text is available the known fields are serialised instead.
     pub fn body_with_dns(&self, primary: &str, secondary: &str) -> String {
         let inner = if self.raw_inner.trim().is_empty() {
             self.known_fields_inner()
@@ -376,11 +402,15 @@ impl DhcpSettings {
         };
         let inner = set_element(&inner, "PrimaryDns", primary);
         let inner = set_element(&inner, "SecondaryDns", secondary);
+        let inner = match self.dns_status_for(primary, secondary) {
+            Some(status) => set_element(&inner, "DnsStatus", status),
+            None => inner,
+        };
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><request>{inner}</request>")
     }
 
-    /// Fallback body for a document with no source text: the eleven fields this code
-    /// models, in the order the firmware reports them.
+    /// Fallback body for a document with no source text: the fields this code models, in
+    /// the order the firmware reports them, without `DnsStatus` when none was read.
     fn known_fields_inner(&self) -> String {
         fn el(name: &str, value: Option<&String>) -> String {
             format!(
@@ -395,7 +425,9 @@ impl DhcpSettings {
         inner.push_str(&el("DhcpStartIPAddress", self.start_ip.as_ref()));
         inner.push_str(&el("DhcpEndIPAddress", self.end_ip.as_ref()));
         inner.push_str(&el("DhcpLeaseTime", self.lease_time.as_ref()));
-        inner.push_str(&el("DnsStatus", self.dns_status.as_ref()));
+        if self.dns_status.is_some() {
+            inner.push_str(&el("DnsStatus", self.dns_status.as_ref()));
+        }
         inner.push_str(&el("PrimaryDns", self.primary.as_ref()));
         inner.push_str(&el("SecondaryDns", self.secondary.as_ref()));
         inner.push_str(&el("homeurl", self.homeurl.as_ref()));
@@ -404,27 +436,28 @@ impl DhcpSettings {
     }
 }
 
-/// Replace one element's body, or append the element when the document lacks it.
-///
-/// Flat documents only, which is what this endpoint returns: the first `<name>` and the
-/// first `</name>` are the pair to replace.
-fn set_element(inner: &str, name: &str, value: &str) -> String {
-    let open = format!("<{name}>");
+/// The byte range of one element in a flat document, tags included. The self-closing
+/// spelling is the same element with an empty body.
+fn whole_element(inner: &str, name: &str) -> Option<(usize, usize)> {
     let close = format!("</{name}>");
-    let escaped = crate::xml::esc(value);
-    if let (Some(a), Some(b)) = (inner.find(&open), inner.find(&close)) {
-        if b > a {
-            let start = a + open.len();
-            let mut out = String::with_capacity(inner.len() + escaped.len());
-            out.push_str(&inner[..start]);
-            out.push_str(&escaped);
-            out.push_str(&inner[b..]);
-            return out;
-        }
+    if let Some(start) = inner.find(&format!("<{name}>")) {
+        let len = inner[start..].find(&close)? + close.len();
+        return Some((start, start + len));
     }
-    let mut out = inner.to_string();
-    out.push_str(&format!("{open}{escaped}{close}"));
-    out
+    [format!("<{name}/>"), format!("<{name} />")]
+        .iter()
+        .find_map(|tag| inner.find(tag).map(|start| (start, start + tag.len())))
+}
+
+/// Replace one element's body in place, or append the element when the document lacks it.
+///
+/// Flat documents only, which is what this endpoint returns.
+fn set_element(inner: &str, name: &str, value: &str) -> String {
+    let element = format!("<{name}>{}</{name}>", crate::xml::esc(value));
+    match whole_element(inner, name) {
+        Some((start, end)) => format!("{}{element}{}", &inner[..start], &inner[end..]),
+        None => format!("{inner}{element}"),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -613,13 +646,53 @@ mod tests {
         }
         assert!(body.contains("<PrimaryDns>1.1.1.1</PrimaryDns>"), "{body}");
         assert!(
-            body.contains("<DnsStatus>1</DnsStatus>"),
-            "DnsStatus must be copied: {body}"
+            body.contains("<DnsStatus>0</DnsStatus>"),
+            "typed servers send DnsStatus 0: {body}"
         );
-        assert!(
-            body.contains("<DhcpLeaseTime>86400</DhcpLeaseTime>"),
-            "every element keeps the device's own bytes: {body}"
+        let expected = crate::xml::inner_of_document(LIVE)
+            .replace("<DnsStatus>1<", "<DnsStatus>0<")
+            .replace("<PrimaryDns>192.168.8.1<", "<PrimaryDns>1.1.1.1<")
+            .replace("<SecondaryDns>192.168.8.1<", "<SecondaryDns>1.0.0.1<");
+        assert_eq!(
+            crate::xml::inner_of_document(&body),
+            expected,
+            "every other element keeps the device's own bytes"
         );
+    }
+
+    /// One slot with the router's address is still a typed pair; spacing does not matter.
+    #[test]
+    fn the_router_address_twice_is_not_a_typed_dns_pair() {
+        let node = crate::xml::parse(LIVE).unwrap();
+        let doc =
+            crate::router::parse::parse_dhcp(&node).with_raw(&crate::xml::inner_of_document(LIVE));
+        let status = |p, s| doc.dns_status_for(p, s);
+        assert_eq!(status("192.168.8.1", "192.168.8.1"), Some("1"));
+        assert_eq!(status(" 192.168.8.1", "192.168.8.1 "), Some("1"));
+        assert_eq!(status("192.168.8.1", "1.0.0.1"), Some("0"));
+        assert_eq!(status("1.1.1.1", "1.1.1.1"), Some("0"));
+        let no_lan = DhcpSettings {
+            dhcp_ip: None,
+            ..doc.clone()
+        };
+        assert_eq!(no_lan.dns_status_for("1.1.1.1", "1.0.0.1"), Some("0"));
+    }
+
+    /// Every spelling of an empty element takes the value where it stands.
+    #[test]
+    fn a_self_closing_dns_status_is_replaced_not_duplicated() {
+        for empty in [
+            "<DnsStatus/><PrimaryDns/><SecondaryDns/>",
+            "<DnsStatus /><PrimaryDns /><SecondaryDns />",
+            "<DnsStatus></DnsStatus><PrimaryDns></PrimaryDns><SecondaryDns></SecondaryDns>",
+        ] {
+            let doc = DhcpSettings::default().with_raw(&format!("{empty}<Domains>x</Domains>"));
+            assert_eq!(
+                crate::xml::inner_of_document(&doc.body_with_dns("1.1.1.1", "1.0.0.1")),
+                "<DnsStatus>0</DnsStatus><PrimaryDns>1.1.1.1</PrimaryDns>\
+                 <SecondaryDns>1.0.0.1</SecondaryDns><Domains>x</Domains>"
+            );
+        }
     }
 
     /// An element this code does not model must survive the write, not be dropped by

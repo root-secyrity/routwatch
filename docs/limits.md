@@ -256,16 +256,23 @@ why each one is stated instead of hidden.
   panel uses three rows instead of clamping to one and leaving two empty.
 - **The DNS write rewrites the whole DHCP document**: `/api/dhcp/settings` is a
   whole-document endpoint, so routwatch reads it immediately before writing and
-  echoes every field back, changing only `PrimaryDns` and `SecondaryDns`. A
+  echoes every field back, changing only `PrimaryDns`, `SecondaryDns` and `DnsStatus`. A
   setting changed from the web UI in the same second is overwritten. `dns --reset`
   writes the router's own LAN address into both slots, which is how the box
   reports itself at rest; the panel calls that state `router as resolver`, not
   "automatic", because the router answering DNS is what `DnsStatus` means here.
+  `DnsStatus` is sent as `0` with two typed servers and `1` when the router answers, the
+  pair the H122-373 web UI sends (`js/dhcp.js`, read 2026-12-24). A document without the
+  element gets none. The read-back judges the two addresses: when they land and
+  `DnsStatus` does not, the result is a success that opens with `may not survive a
+  restart`, and the other value is never tried. The H122-373 hides this setting, so the
+  behaviour is guarded by the mock tests in `src/write.rs` and unverified on a real device.
 
 - **A firmware without the DHCP DNS row is refused, never attempted**: the live
   H122-373 answers `dhcpsdns_display=0` on `/api/dhcp/feature-switch` and silently
   drops `DnsStatus`, `PrimaryDns` and `SecondaryDns` from an otherwise accepted
-  document, so a write there can only ever end as a mismatch. routwatch reads that
+  document. That was observed for v0.4.5; the record does not say whether `DnsStatus=0`
+  was tried, so it describes that write, not every possible one. routwatch reads that
   flag before writing and stops with "nothing was sent"; the snapshot carries
   `editable: false`, so the DNS tab, the dashboard panel and the confirm modal say
   the setting is absent instead of offering it. A router that does not answer the

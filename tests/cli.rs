@@ -1560,6 +1560,95 @@ fn fake_router() -> (String, std::thread::JoinHandle<()>) {
     (format!("127.0.0.1:{port}"), server)
 }
 
+/// A stand-in router for the DNS commands: the login, the whole `dhcp/settings` document
+/// and a count of the requests that named it, whatever the method.
+fn dns_fake_router() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr").to_string();
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let Some(path) = request_path(&mut s) else {
+                continue;
+            };
+            let body = match path.as_str() {
+                "/api/webserver/SesTokInfo" => {
+                    "<response><SesInfo>SessionID=s</SesInfo><TokInfo>t</TokInfo></response>"
+                }
+                "/api/user/login" | "/api/user/logout" => "<response>OK</response>",
+                "/api/dhcp/settings" => {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    concat!(
+                        "<response><DnsStatus>1</DnsStatus>",
+                        "<DhcpStartIPAddress>192.168.8.100</DhcpStartIPAddress>",
+                        "<DhcpIPAddress>192.168.8.1</DhcpIPAddress>",
+                        "<accessipaddress></accessipaddress><homeurl>homerouter.cpe</homeurl>",
+                        "<DhcpStatus>1</DhcpStatus><DhcpLanNetmask>255.255.255.0</DhcpLanNetmask>",
+                        "<SecondaryDns>192.168.8.1</SecondaryDns>",
+                        "<PrimaryDns>192.168.8.1</PrimaryDns>",
+                        "<DhcpEndIPAddress>192.168.8.200</DhcpEndIPAddress>",
+                        "<DhcpLeaseTime>86400</DhcpLeaseTime></response>"
+                    )
+                }
+                _ => "<response></response>",
+            };
+            let head = format!(
+                "HTTP/1.1 200 Ok\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(body.as_bytes());
+        }
+    });
+    (addr, asked)
+}
+
+/// `--dry-run` prints the exact body, `DnsStatus` included, and sends none of it: the one
+/// request to `dhcp/settings` is the read.
+#[test]
+fn the_dns_dry_run_prints_the_status_it_sends() {
+    let cases: [(&[&str], &str, &str); 2] = [
+        (
+            &["--set", "1.1.1.1,1.0.0.1"],
+            "<DnsStatus>0</DnsStatus>",
+            "<PrimaryDns>1.1.1.1</PrimaryDns>",
+        ),
+        (
+            &["--reset"],
+            "<DnsStatus>1</DnsStatus>",
+            "<PrimaryDns>192.168.8.1</PrimaryDns>",
+        ),
+    ];
+    for (change, status, primary) in cases {
+        let (ip, asked) = dns_fake_router();
+        let cfg = config_for(&ip);
+        let home = temp_data_home("dnsdry");
+        let out = bin()
+            .env("XDG_DATA_HOME", &*home)
+            .env("ROUTWATCH_PASSWORD", "test-placeholder")
+            .args(["--config", cfg.to_str().unwrap(), "dns"])
+            .args(change)
+            .arg("--dry-run")
+            .output()
+            .expect("run dns");
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+        let payload = text
+            .lines()
+            .find(|l| l.starts_with("payload: "))
+            .expect("payload line");
+        assert!(payload.contains(status), "{payload}");
+        assert!(payload.contains(primary), "{payload}");
+        assert!(text.contains("dry-run: nothing was sent"), "{text}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
 fn config_for(ip: &str) -> TempConfig {
     // Its own directory per call: `TempConfig` removes the parent on drop, and two
     // tests in one process must not share one.

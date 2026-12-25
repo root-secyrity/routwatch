@@ -10,7 +10,7 @@ firmware decides whether a panel fills, not the distribution.
 
 | Router | WebUI / firmware | What was verified |
 |---|---|---|
-| Huawei H122-373 | 11.0.2.21 | every section, the bands and DNS write path with its read-back, the headless commands, the report export |
+| Huawei H122-373 | 11.0.2.21 | every section, the bands write path with its read-back, the refusal of a DNS write (this firmware hides the LAN DHCP DNS setting), the headless commands, the report export |
 | any other Huawei CPE | - | **untested** |
 
 An untested model is not a refusal. The read path is generic: every endpoint is
