@@ -4330,37 +4330,64 @@ enum ReplayKey {
 }
 
 /// The keys of a replay. There is no router and no worker behind it, so only
-/// the keys that read the recording answer.
+/// the keys that read the recording answer, through the same table and the
+/// same windows as the live screen: Esc closes the window on top before it
+/// ends the replay.
 fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
-    // The overlay is routed first, so its Esc closes it instead of ending the
-    // replay.
-    if radio_details_key(app, normalise_key(k.code)) {
-        return ReplayKey::Draw;
+    use routwatch::keys::{self, Admit, KeyLayer};
+    if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c' | 'C')) {
+        return ReplayKey::Quit;
     }
-    match k.code {
-        KeyCode::Char('q') | KeyCode::Esc => ReplayKey::Quit,
-        KeyCode::Char(' ') => {
-            app.replay_paused = !app.replay_paused;
-            ReplayKey::Nothing
+    match keys::admit(app, k.code, k.modifiers) {
+        Admit::Yes => {}
+        Admit::FullView => {
+            app.note(keys::FULL_VIEW_NOTE);
+            return ReplayKey::Draw;
         }
-        KeyCode::Char('.') if app.replay_paused => ReplayKey::Step,
-        code => {
+        Admit::No => return ReplayKey::Nothing,
+    }
+    let code = normalise_key(k.code);
+    if code == KeyCode::Char('q') {
+        return ReplayKey::Quit;
+    }
+    match keys::top_layer(app) {
+        KeyLayer::Help => {
+            let page = app.help_cap.get().max(1) as i16;
             match code {
-                KeyCode::Tab => app.select_tab(app.tab.next()),
-                KeyCode::BackTab => app.select_tab(app.tab.prev()),
-                KeyCode::Char(d @ '0'..='9') => {
-                    if let Some(tab) = Tab::from_key(d) {
-                        app.select_tab(tab)
+                KeyCode::Char('j') | KeyCode::Down => scroll_help(app, 1),
+                KeyCode::Char('k') | KeyCode::Up => scroll_help(app, -1),
+                KeyCode::PageDown => scroll_help(app, page),
+                KeyCode::PageUp => scroll_help(app, -page),
+                KeyCode::Char('?') | KeyCode::Esc => app.help = false,
+                _ => {
+                    if switch_tab(app, code) {
+                        app.help_off = help_section(app);
                     }
                 }
-                KeyCode::Char('?') => app.help = !app.help,
-                _ => {
-                    network_key(app, code);
-                }
             }
-            ReplayKey::Draw
+            return ReplayKey::Draw;
+        }
+        KeyLayer::RadioDetails => {
+            radio_details_key(app, code);
+            return ReplayKey::Draw;
+        }
+        _ => {}
+    }
+    match code {
+        KeyCode::Esc => return ReplayKey::Quit,
+        KeyCode::Char(' ') => app.replay_paused = !app.replay_paused,
+        KeyCode::Char('.') => return ReplayKey::Step,
+        KeyCode::Char('?') => {
+            app.help = true;
+            app.help_off = help_section(app);
+        }
+        _ => {
+            if !switch_tab(app, code) && !radio_details_key(app, code) {
+                network_key(app, code);
+            }
         }
     }
+    ReplayKey::Draw
 }
 
 /// Replay recorded frames into the same UI, with no router contact at all.
@@ -4933,14 +4960,20 @@ fn settings_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
 /// section under the window and send exactly what they send without it, so a
 /// window never adds a request of its own.
 fn overlay_switch(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) -> bool {
+    let switched = switch_tab(app, code);
+    if switched && matches!(code, KeyCode::Char('0'..='9')) {
+        tab_extras(app, tx);
+    }
+    switched
+}
+
+/// Tab, Shift+Tab or a digit: the section changes, nothing is read.
+fn switch_tab(app: &mut App, code: KeyCode) -> bool {
     match code {
         KeyCode::Tab => app.select_tab(app.tab.next()),
         KeyCode::BackTab => app.select_tab(app.tab.prev()),
         KeyCode::Char(d @ '0'..='9') => match Tab::from_key(d) {
-            Some(tab) => {
-                app.select_tab(tab);
-                tab_extras(app, tx);
-            }
+            Some(tab) => app.select_tab(tab),
             None => return false,
         },
         _ => return false,

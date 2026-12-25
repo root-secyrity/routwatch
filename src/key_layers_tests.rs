@@ -8,6 +8,7 @@
 
 use super::handle_key;
 use super::WorkerCmd;
+use super::{replay_key, ReplayKey};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use routwatch::app::{App, InputKind, Tab, View};
 use std::sync::atomic::Ordering;
@@ -308,5 +309,45 @@ fn preset_delete_asks_and_names_the_preset() {
         sent(&rx),
         Vec::<String>::new(),
         "nothing reaches the router"
+    );
+}
+
+// --- K4: a replay uses the same windows ---
+
+/// A replay session: the recording is the only source, and no probe runs.
+fn replay_app() -> App {
+    let mut a = app();
+    a.net.preview = false;
+    a.net.replay = Some(Default::default());
+    a
+}
+
+#[test]
+fn k4_the_replay_help_scrolls_and_esc_closes_it_first() {
+    let mut a = replay_app();
+    assert_eq!(replay_key(&mut a, ch('?')), ReplayKey::Draw);
+    assert!(a.help, "? opens the help in a replay");
+    a.help_cap.set(5);
+    let top = a.help_off;
+    replay_key(&mut a, ch('j'));
+    assert_eq!(a.help_off, top + 1, "j scrolls the help");
+    replay_key(&mut a, key(KeyCode::Down));
+    assert_eq!(a.help_off, top + 2, "Down scrolls the help");
+    assert_ne!(
+        replay_key(&mut a, key(KeyCode::Esc)),
+        ReplayKey::Quit,
+        "Esc with the help open must not end the replay"
+    );
+    assert!(!a.help, "Esc closes the help");
+    assert_eq!(replay_key(&mut a, key(KeyCode::Esc)), ReplayKey::Quit);
+}
+
+#[test]
+fn k4_replay_letters_answer_in_either_case() {
+    let mut a = replay_app();
+    assert_eq!(
+        replay_key(&mut a, ch('Q')),
+        ReplayKey::Quit,
+        "Q quits like q"
     );
 }
