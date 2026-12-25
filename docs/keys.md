@@ -150,6 +150,9 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
+| `< > PgUp/Dn` | Network Correlation; replay too | previous or next event; the window follows it |
+| `m` | Network Correlation; replay too | next metric lane in focus |
+| `f` | Network Correlation; replay too | next event filter |
 | `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
 | `End` | Network Latency, Correlation; replay too | back to the newest sample |
@@ -157,9 +160,6 @@ to paste here.
 | `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
 | `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
-| `m` | Network Correlation; replay too | next metric lane in focus |
-| `f` | Network Correlation; replay too | next event filter |
-| `< > PgUp/Dn` | Network Correlation; replay too | previous or next event; the window follows it |
 
 ### NETWORK · DIAGNOSTICS
 

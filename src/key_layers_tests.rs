@@ -1212,6 +1212,28 @@ fn status_bar_leads_with_each_tab_own_keys() {
     assert!(row.contains("m measure · x stop · n test name"), "{row}");
 }
 
+/// Correlation leads with the keys only that page has, the event walk, the
+/// lanes and the filter, before the keys it shares with Latency and
+/// Diagnostics, so a 120 column bar still shows them.
+#[test]
+fn correlation_bar_leads_with_its_own_keys() {
+    let mut a = app();
+    net(4, routwatch::network::view::TopoView::Map)(&mut a);
+    let (own, _) = keys::status_hints(&a);
+    assert_eq!(
+        own[..4],
+        ["</> event", "m lanes", "f filter", "Enter start"],
+        "{own:?}"
+    );
+    // The keys follow the session prefix of the row, and these three come first.
+    let row = status_row(&a, 120, 40);
+    let keys = row.find(" · </> event").map(|at| &row[at + " · ".len()..]);
+    assert!(
+        keys.is_some_and(|k| k.starts_with("</> event · m lanes · f filter · ")),
+        "{row}"
+    );
+}
+
 /// `n` on Correlation switches the target the lanes read, live and in a
 /// replay, and the drawn reading follows it.
 #[test]

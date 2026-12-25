@@ -791,6 +791,14 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay()
         .quiet(),
     // --- Network pages ---
+    // Correlation's own keys come before the keys it shares with Latency and
+    // Diagnostics: the bar keeps table order within a scope.
+    row(&[Key('<'), Key('>'), Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "< > PgUp/Dn", Pages(&[P::Correlation]), "</> event", "previous / next event", "previous or next event; the window follows it")
+        .in_replay(),
+    row(&[Key('m')], "m", Pages(&[P::Correlation]), "m lanes", "next lane", "next metric lane in focus")
+        .in_replay(),
+    row(&[Key('f')], "f", Pages(&[P::Correlation]), "f filter", "event filter", "next event filter")
+        .in_replay(),
     row(&[Key('x')], "x", Pages(PAGES_ALL), "", "", "")
         .when(runs_to_cancel)
         .quiet(),
@@ -814,12 +822,6 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('m')], "m", Pages(&[P::Latency]), "m mode", "mode of the next run", "mode of the next Enter: manual, periodic, continuous")
         .in_replay(),
     row(&[Key('f')], "f", Pages(&[P::Latency]), "f full range", "full range", "scale to the largest reply instead of the robust range")
-        .in_replay(),
-    row(&[Key('m')], "m", Pages(&[P::Correlation]), "m lanes", "next lane", "next metric lane in focus")
-        .in_replay(),
-    row(&[Key('f')], "f", Pages(&[P::Correlation]), "f filter", "event filter", "next event filter")
-        .in_replay(),
-    row(&[Key('<'), Key('>'), Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "< > PgUp/Dn", Pages(&[P::Correlation]), "</> event", "previous / next event", "previous or next event; the window follows it")
         .in_replay(),
     row(&[Key('a')], "a", Pages(&[P::Diagnostics]), "a attempts", "attempts list", "swap the activity and the attempts list where both do not fit")
         .in_replay(),
