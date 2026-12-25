@@ -185,7 +185,7 @@ routwatch                              # read-only TUI
 routwatch --allow-write                # the same TUI with the write keys enabled
 ```
 
-Press `?` for the keys of the tab you are on and `,` for the settings overlay. The
+Press `?` for what the page you are on answers and its keys, and `,` for the settings overlay. The
 password can come from `--password-stdin`, `ROUTWATCH_PASSWORD`, `secret-tool` or the
 config file. Every key of the config file: [`docs/configuration.md`](docs/configuration.md).
 

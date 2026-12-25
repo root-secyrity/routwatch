@@ -1,4 +1,4 @@
-//! Frame composition: header, tab bar, body, status line, help overlay.
+//! Frame composition: header, tab bar, body, status line, help screen.
 
 pub(crate) mod adapt;
 pub mod chart;

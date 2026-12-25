@@ -790,7 +790,7 @@ why each one is stated instead of hidden.
   than the session and no keystroke costs a file read. A replay lists only the cells of the
   frames played so far, built in memory from the recording: it neither reads nor writes the
   live catalog, and `preview` shows an empty list.
-- **The build is named in the header from 70 columns up, and in the help title always**:
+- **The build is named in the header from 70 columns up, and on the help's top line always**:
   a support question starts with which build is running, and a screenshot of the header
   answers it without a command. The header keeps the 34 columns it reserves for its left
   side: the version grows the brand's span and the detail beside it is given that much
