@@ -9242,3 +9242,7 @@ mod cli_tests {
 #[cfg(test)]
 #[path = "key_layers_tests.rs"]
 mod key_layers;
+
+#[cfg(test)]
+#[path = "help_steps_tests.rs"]
+mod help_steps;

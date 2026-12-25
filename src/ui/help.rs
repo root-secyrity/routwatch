@@ -46,6 +46,12 @@ const ROOMY: u16 = 24;
 /// Columns between the two columns.
 const GAP: u16 = 3;
 
+/// Column the keys of a step are padded to.
+const STEP_KEYS: usize = 7;
+
+/// Column the sign of a strange reading is padded to.
+const ODD_SIGN: usize = 18;
+
 /// `help_top` value that asks the next frame to put the selected row's block
 /// at the top of the window, as a fresh open or a tab switch wants.
 pub const TOP_OF_SECTION: u16 = u16::MAX;
@@ -132,6 +138,17 @@ pub enum HelpItem {
     },
     /// A sentence; `dim` for an aside. Never selected.
     Text { text: String, dim: bool },
+    /// A numbered step: the keys it presses and what it does.
+    Step {
+        n: usize,
+        keys: &'static str,
+        text: &'static str,
+    },
+    /// A sign a page can show and what it means.
+    Odd {
+        sign: &'static str,
+        text: &'static str,
+    },
 }
 
 impl HelpItem {
@@ -221,6 +238,37 @@ pub fn page_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
             dim: false,
         }],
     );
+    let mut blocks = vec![answer];
+    if !help.steps.is_empty() {
+        let mut items: Vec<HelpItem> = help
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| HelpItem::Step {
+                n: i + 1,
+                keys: s.keys,
+                text: s.text,
+            })
+            .collect();
+        if !help.why.is_empty() {
+            items.push(HelpItem::Text {
+                text: help.why.to_string(),
+                dim: true,
+            });
+        }
+        let mut steps = block("DO THIS", items);
+        steps.tag = format!("· {}", help.goal);
+        blocks.push(steps);
+    }
+    if !help.odd.is_empty() {
+        blocks.push(block(
+            "IF IT LOOKS WRONG",
+            help.odd
+                .iter()
+                .map(|(sign, text)| HelpItem::Odd { sign, text })
+                .collect(),
+        ));
+    }
     let mut keys = block(
         "KEYS HERE",
         crate::keys::page_rows(app)
@@ -233,7 +281,8 @@ pub fn page_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
             .collect(),
     );
     keys.new_column = true;
-    vec![answer, keys]
+    blocks.push(keys);
+    blocks
 }
 
 /// The rows of the section on screen, headings included: what `help_off`
@@ -637,13 +686,21 @@ impl Screen<'_> {
         };
         let label = format!(" {} ", b.title);
         let label = truncate(&label, (cw as usize).saturating_sub(4));
-        let fill = (cw as usize).saturating_sub(3 + label.chars().count());
+        let room = (cw as usize).saturating_sub(4 + label.chars().count());
+        // The tag only where it fits whole.
+        let tag = if !b.tag.is_empty() && b.tag.chars().count() < room {
+            format!("{} ", b.tag)
+        } else {
+            String::new()
+        };
+        let fill = (cw as usize).saturating_sub(3 + label.chars().count() + tag.chars().count());
         Line::from(vec![
             Span::styled(format!("{corner_l}{rule}"), Style::default().fg(t.border)),
             Span::styled(
                 label,
                 Style::default().fg(t.title).add_modifier(Modifier::BOLD),
             ),
+            Span::styled(tag, Style::default().fg(t.dim)),
             Span::styled(
                 format!("{}{corner_r}", rule.repeat(fill)),
                 Style::default().fg(t.border),
@@ -689,6 +746,78 @@ impl Screen<'_> {
                 let room = width.saturating_sub(key_w + 2).max(4) as usize;
                 let row = KeyRow { keys, short, full };
                 row_lines(&row, key_w, room, room >= 66, t, selected)
+            }
+            HelpItem::Step { n, keys, text } => {
+                let lead = format!(" {n:<2} ");
+                let keys_w = STEP_KEYS.min(width.saturating_sub(12) as usize);
+                let indent = lead.chars().count() + keys_w + 1;
+                let room = (width as usize).saturating_sub(indent).max(4);
+                let keys = if keys.is_empty() { "-" } else { keys };
+                let key_style = if selected {
+                    Style::default().fg(t.inverse).bg(t.accent)
+                } else {
+                    Style::default().fg(t.accent)
+                }
+                .add_modifier(Modifier::BOLD);
+                let mut chunks = wrap_words(text, room);
+                if chunks.is_empty() {
+                    chunks.push(String::new());
+                }
+                chunks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        if i == 0 {
+                            Line::from(vec![
+                                Span::styled(lead.clone(), Style::default().fg(t.title)),
+                                Span::styled(format!("{keys:<keys_w$}"), key_style),
+                                Span::raw(" "),
+                                Span::styled(c, Style::default().fg(t.fg)),
+                            ])
+                        } else {
+                            Line::from(vec![
+                                Span::raw(" ".repeat(indent)),
+                                Span::styled(c, Style::default().fg(t.fg)),
+                            ])
+                        }
+                    })
+                    .collect()
+            }
+            HelpItem::Odd { sign, text } => {
+                let sign_w = ODD_SIGN.min((width as usize) / 3);
+                let sign_style = if selected {
+                    Style::default().fg(t.inverse).bg(t.title)
+                } else {
+                    Style::default().fg(t.title)
+                };
+                let mut out = Vec::new();
+                // A sign wider than its column takes a line of its own, so it
+                // is never cut.
+                let own_line = sign.chars().count() > sign_w;
+                let indent = if own_line { 3 } else { sign_w + 2 };
+                let room = (width as usize).saturating_sub(indent).max(4);
+                if own_line {
+                    out.push(Line::from(vec![
+                        Span::raw(" "),
+                        Span::styled(sign.to_string(), sign_style),
+                    ]));
+                }
+                for (i, c) in wrap_words(text, room).into_iter().enumerate() {
+                    if i == 0 && !own_line {
+                        out.push(Line::from(vec![
+                            Span::raw(" "),
+                            Span::styled(format!("{sign:<sign_w$}"), sign_style),
+                            Span::raw(" "),
+                            Span::styled(c, Style::default().fg(t.fg)),
+                        ]));
+                    } else {
+                        out.push(Line::from(vec![
+                            Span::raw(" ".repeat(indent)),
+                            Span::styled(c, Style::default().fg(t.fg)),
+                        ]));
+                    }
+                }
+                out
             }
             HelpItem::Text { text, dim } => {
                 let style = Style::default().fg(if *dim { t.dim } else { t.fg });
@@ -1022,7 +1151,7 @@ mod tests {
                 for item in &b.items {
                     match item {
                         HelpItem::Key { keys, full, .. } => flat.push(format!("{keys} {full}")),
-                        HelpItem::Text { .. } => panic!("All keys draws keys only"),
+                        _ => panic!("All keys draws keys only"),
                     }
                 }
             }

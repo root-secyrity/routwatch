@@ -395,7 +395,7 @@ fn all_chords() -> Vec<KeyEvent> {
 /// A session with something behind every key: an inbox, Wi-Fi radios, a
 /// log, probe samples on more than one target, saved speed tests and the
 /// intervals of a run. Synthetic addresses only.
-fn rich() -> App {
+pub(super) fn rich() -> App {
     use routwatch::network::{
         MeasurePhase, MeasureSource, NetworkSample, ProbeKind, ProbeOutcome, ProbeRunId,
     };

@@ -5159,6 +5159,46 @@ mod tests {
         assert!(small.contains(" HELP"), "{small}");
         assert!(small.contains("quit"), "{small}");
         assert!(small.contains("more rows"), "{small}");
+        // This page of every page, both glyph sets, and at 60x12 too.
+        use crate::help_pages::PageId;
+        use crate::network::view::NetworkPage as P;
+        for id in PageId::all() {
+            for ascii in [false, true] {
+                let mut app = fixture_app();
+                if ascii {
+                    app.graph = crate::theme::GraphStyle::Ascii;
+                }
+                match id {
+                    PageId::Tab(t) => app.tab = t,
+                    PageId::Classic => {
+                        app.tab = Tab::Network;
+                        app.net.classic = true;
+                    }
+                    PageId::Net(p) => {
+                        app.tab = Tab::Network;
+                        app.net.page = P::ALL.iter().position(|x| *x == p).unwrap();
+                    }
+                    PageId::Topo(v) => {
+                        app.tab = Tab::Network;
+                        app.net.page = P::ALL.iter().position(|x| *x == P::Topology).unwrap();
+                        app.net.topo.view = v;
+                    }
+                }
+                app.help = true;
+                app.help_part = crate::app::HelpPart::Page;
+                let text = render_to_string(&app, 80, 24);
+                assert!(text.contains("you are on"), "{id:?}\n{text}");
+                let lines: Vec<&str> = text.lines().collect();
+                for line in &lines[2..lines.len() - 1] {
+                    assert!(
+                        !line.trim_end().ends_with('…'),
+                        "{id:?}: cut at 80x24: {line:?}"
+                    );
+                }
+                let small = render_to_string(&app, 60, 12);
+                assert!(small.contains(" HELP"), "{id:?}\n{small}");
+            }
+        }
     }
 
     /// From 100 columns the blocks sit in two columns: one line carries two

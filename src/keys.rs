@@ -626,9 +626,6 @@ fn runs_to_cancel(a: &App) -> bool {
 fn tracing(a: &App) -> bool {
     a.net.topo.tracing.is_some()
 }
-fn not_tracing(a: &App) -> bool {
-    a.net.topo.tracing.is_none()
-}
 fn dns_shown(a: &App) -> bool {
     !a.dns_setting_hidden()
 }
@@ -874,9 +871,8 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('n')], "n", Topology(&[T::Path]), "n destination", "next destination", "next destination")
         .in_replay(),
     row(&[Key('g')], "g", Topology(&[T::Path]), "g tracepath", "run tracepath", "run tracepath once to the selected target"),
-    row(&[Key('x')], "x", Topology(&[T::Path]), "x cancel", "cancel tracepath", "cancel the running tracepath; says so when none runs")
-        .when(not_tracing),
-    row(&[Key('x')], "x", Topology(&[T::Map, T::Host, T::Path]), "", "", "")
+    row(&[Key('x')], "x", Topology(&[T::Path]), "x cancel", "cancel tracepath", "cancel the running tracepath; says so when none runs"),
+    row(&[Key('x')], "x", Topology(&[T::Map, T::Host]), "", "", "")
         .when(tracing)
         .quiet(),
     row(&[Key('b')], "b", Topology(&[T::Map, T::Host, T::Path]), "b legend", "evidence legend", "show or hide the evidence legend")
