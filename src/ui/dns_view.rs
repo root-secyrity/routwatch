@@ -33,6 +33,13 @@ const ONE_PANEL_H: u16 = 12;
 const ROUTER_W: u16 = 50;
 /// Columns of PATH at which its nodes are drawn as boxes.
 const NODES_W: u16 = 90;
+/// The widths of the three columns every row of the wide layout shares.
+fn wide_columns(width: u16) -> [u16; 3] {
+    let router = ROUTER_W.max(width / 3);
+    let middle = (width - router) / 2;
+    [width - router - middle, middle, router]
+}
+
 /// The label column of every panel.
 const LABEL_W: usize = 11;
 
@@ -244,6 +251,19 @@ fn split_text(r: &DnsReport) -> String {
     }
 }
 
+/// How to get the network reading a verdict needs.
+fn reading_hint(r: &DnsReading) -> Option<&'static str> {
+    match r {
+        // The default target of Latency is the gateway, so a run on it alone
+        // never judges the way out.
+        DnsReading::None | DnsReading::LocalOnly => {
+            Some("set a target outside the LAN: tab 4, → Latency, u host, Enter twice")
+        }
+        DnsReading::FewOutside => Some("Enter on Latency (tab 4) takes more"),
+        DnsReading::Outside { .. } => None,
+    }
+}
+
 fn verdict_rows(
     s: &Shown,
     app: &App,
@@ -309,12 +329,12 @@ fn verdict_rows(
                     text(format!(" · {} ago", dur(age)), t.dim),
                 ]
             }
-            other => vec![
-                text(other.label(), t.warn),
-                text(" · Latency on tab 4 can take one", t.dim),
-            ],
+            other => vec![text(other.label(), t.warn)],
         };
         out.extend(folded("network", network, width, t));
+        if let Some(hint) = reading_hint(&v.network) {
+            out.extend(flow(text(hint, t.dim), width));
+        }
     }
     if resolver {
         out.extend(folded("resolver", resolver_value(s, t), width, t));
@@ -786,18 +806,21 @@ const FIGURES: [Figure; 5] = [
     ("maximum", |s| s.max_ms),
 ];
 
-fn stat_rows(s: &Shown, t: &Theme) -> Vec<Vec<Span<'static>>> {
+/// The three groups share the width beside the label column.
+fn stat_rows(s: &Shown, width: usize, t: &Theme) -> Vec<Vec<Span<'static>>> {
     let Some(r) = s.report() else {
         return vec![vec![text(s.state.clone(), t.dim)]];
     };
     let groups = [Some(&r.repeated), Some(&r.new_names), r.router.as_ref()];
+    // `REPEATED` is the longest cell.
+    let w = (width.saturating_sub(LABEL_W) / 3).max(8);
     let line = |label: &str, c: Color, cell: &dyn Fn(&DnsGroup) -> String| {
-        let cells = groups.map(|g| format!("{:>8}", g.map_or("-".into(), cell)));
-        vec![text(pad(label, 11), t.dim), text(cells.concat(), c)]
+        let cells = groups.map(|g| format!("{:>w$}", g.map_or("-".into(), cell)));
+        vec![text(pad(label, LABEL_W), t.dim), text(cells.concat(), c)]
     };
-    let head = ["REPEATED", "NEW", "ROUTER"].map(|h| format!("{h:>8}"));
+    let head = ["REPEATED", "NEW", "ROUTER"].map(|h| format!("{h:>w$}"));
     let mut out = vec![vec![
-        text(" ".repeat(11), t.dim),
+        text(" ".repeat(LABEL_W), t.dim),
         text(head.concat(), t.dim),
     ]];
     out.push(line("queries", t.fg, &|g| g.queries.len().to_string()));
@@ -844,15 +867,21 @@ fn attempts_panel(f: &mut Frame, area: Rect, app: &App, s: &Shown) {
     let note = format!("newest first · {} of {}", height.min(all.len()), all.len());
     let inner = area.width.saturating_sub(4) as usize;
     let server_w = width_of(used).max(width_of(router)).min(24) + 2;
-    // Time, kind, result and latency keep their columns; the name takes the
-    // rest, or leaves when there is none.
-    let name_w = inner.saturating_sub(10 + server_w + 10 + 13 + 10);
+    // Time, kind, result and latency keep their columns; the name is as wide as
+    // the longest one, cut where the room ends, or leaves when there is none.
+    let room = inner.saturating_sub(10 + server_w + 10 + 13 + 10);
+    let longest = all.iter().map(|(_, _, q)| width_of(&q.name)).max();
+    let name_w = if room < 12 {
+        0
+    } else {
+        (longest.unwrap_or(0) + 2).max(6).min(room)
+    };
     let line = |c: [&str; 6], colours: [Color; 6]| {
         let widths = [10, server_w, 10, name_w, 13];
         let mut out: Vec<Span> = widths
             .iter()
             .enumerate()
-            .filter(|(i, w)| *i != 3 || **w >= 12)
+            .filter(|(_, w)| **w > 0)
             .map(|(i, w)| text(pad(&truncate(c[i], w - 1), *w), colours[i]))
             .collect();
         out.push(text(format!("{:>10}", c[5]), colours[5]));
@@ -964,20 +993,15 @@ fn place(area: Rect, n: DnsNeeds) -> DnsAreas {
         prio: 3,
         optional: true,
     };
-    // A box ends on its content: the rows a neighbour needs more stay
-    // unpainted under it.
-    let own = |r: Rect, need: u16| Rect {
-        height: r.height.min(need),
-        ..r
-    };
-    let thirds = |r: Rect| {
-        let w = r.width / 3;
-        let at = |i: u16, w| Rect {
-            x: r.x + i * (r.width / 3),
-            width: w,
+    // Panels side by side end on one row, whatever each of them holds.
+    let split = |r: Rect| {
+        let [a, b, c] = wide_columns(r.width);
+        let at = |x, width| Rect {
+            x: r.x + x,
+            width,
             ..r
         };
-        [at(0, w), at(1, w), at(2, r.width - 2 * w)]
+        [at(0, a), at(a, b), at(a + b, c)]
     };
     let attempts = PanelSpec::content(6.min(n.attempts), n.attempts, 4).optional();
     if area.width >= WIDE_W {
@@ -1005,35 +1029,29 @@ fn place(area: Rect, n: DnsNeeds) -> DnsAreas {
             ],
             0,
         );
-        let charts = rows[2].map(thirds);
         let mut out = DnsAreas {
             path: rows[1],
-            charts: charts.map(|[a, b, c]| [a, b, own(c, n.stats)]),
+            charts: rows[2].map(split),
             ..Default::default()
         };
-        if let Some(r) = rows[0] {
-            let router = ROUTER_W.max(r.width / 3);
-            let left = (r.width - router) / 2;
-            let at = |right: u16, width, need| {
-                let x = r.x + r.width - right;
-                Some(own(Rect { x, width, ..r }, need))
-            };
-            out.verdict = at(r.width, r.width - router - left, n.verdict);
-            out.resolvers = at(router + left, left, n.resolvers);
-            out.router = at(router, router, n.router);
+        if let Some([verdict, resolvers, router]) = rows[0].map(split) {
+            out.verdict = Some(verdict);
+            out.resolvers = Some(resolvers);
+            out.router = Some(router);
         }
         if let Some(r) = rows[3] {
             // The legend needs all its rows; without them the attempts take
-            // the whole width.
-            let help = if r.height >= n.help { r.width / 3 } else { 0 };
-            let width = r.width - help;
-            out.attempts = Some(own(Rect { width, ..r }, n.attempts));
-            out.help = (help > 0).then_some(Rect {
-                x: r.x + width,
-                width: help,
-                height: n.help,
-                ..r
-            });
+            // the whole width and no more rows than they fill.
+            let [a, b, c] = split(r);
+            if r.height >= n.help {
+                out.attempts = Some(a.union(b));
+                out.help = Some(c);
+            } else {
+                out.attempts = Some(Rect {
+                    height: r.height.min(n.attempts),
+                    ..r
+                });
+            }
         }
         return out;
     }
@@ -1118,14 +1136,12 @@ pub fn dns(f: &mut Frame, area: Rect, app: &App) {
     let s = shown(app);
     // A row that wraps is measured at the width it gets.
     let wide = area.width >= WIDE_W;
-    let [router_w, left_w] = if wide {
-        let router = ROUTER_W.max(area.width / 3);
-        [router, (area.width - router) / 2]
+    let [_, left_w, router_w] = if wide {
+        wide_columns(area.width)
     } else {
-        [area.width; 2]
+        [area.width; 3]
     }
     .map(|w| w.saturating_sub(4) as usize);
-    let help_w = if wide { area.width / 3 } else { area.width }.saturating_sub(4) as usize;
     let wrap = if wide { 5 } else { 1 };
     let rows = |v: usize| v as u16 + 2;
     let mut needs = DnsNeeds {
@@ -1136,8 +1152,8 @@ pub fn dns(f: &mut Frame, area: Rect, app: &App) {
             let router = r.router.as_ref().map_or(0, |g| g.queries.len());
             4 + (r.repeated.queries.len() + r.new_names.queries.len() + router) as u16
         }),
-        help: rows(help_rows(help_w, t).len()),
-        stats: rows(stat_rows(&s, t).len()),
+        help: rows(help_rows(router_w, t).len()),
+        stats: rows(stat_rows(&s, router_w, t).len()),
         path: match s.report() {
             Some(r) if r.verdict.beyond_ms.is_some() && area.width >= NODES_W + 4 => 7,
             Some(_) => 4,
@@ -1202,14 +1218,19 @@ pub fn dns(f: &mut Frame, area: Rect, app: &App) {
             f,
             stats,
             panel("STATISTICS · ms", "this run", t),
-            stat_rows(&s, t),
+            stat_rows(&s, router_w, t),
         );
     }
     if let Some(r) = a.attempts {
         attempts_panel(f, r, app, &s);
     }
     if let Some(r) = a.help {
-        draw(f, r, panel("HOW TO READ THIS", "", t), help_rows(help_w, t));
+        draw(
+            f,
+            r,
+            panel("HOW TO READ THIS", "", t),
+            help_rows(router_w, t),
+        );
     }
 }
 
@@ -1405,6 +1426,97 @@ mod tests {
         }
     }
 
+    /// The left edge, the right edge, the first and the last row of the panel
+    /// with this title.
+    fn panel_at(frame: &str, title: &str) -> [usize; 4] {
+        let rows: Vec<Vec<char>> = frame.lines().map(|l| l.chars().collect()).collect();
+        let head: Vec<char> = format!("┌ {title} ").chars().collect();
+        let find = |r: &Vec<char>| r.windows(head.len()).position(|w| w == head);
+        let top = rows.iter().position(|r| find(r).is_some());
+        let top = top.unwrap_or_else(|| panic!("no {title}\n{frame}"));
+        let left = find(&rows[top]).unwrap();
+        let right = left + rows[top][left..].iter().position(|c| *c == '┐').unwrap();
+        let bottom = top + rows[top..].iter().position(|r| r[left] == '└').unwrap();
+        [left, right, top, bottom]
+    }
+
+    #[test]
+    fn the_wide_rows_share_their_edges() {
+        for (w, h) in [(120, 60), (129, 60), (200, 50), (212, 68)] {
+            for state in STATES {
+                for editable in [None, Some(false)] {
+                    let frame = render_to_string(&in_state(state, false, editable), w, h);
+                    let at = |title| panel_at(&frame, title);
+                    let [verdict, resolvers, router] =
+                        ["VERDICT", "RESOLVERS", "ROUTER DNS"].map(at);
+                    let said = format!("{w}x{h} {state}\n{frame}");
+                    for row in [
+                        [verdict, resolvers, router],
+                        ["REPEATED NAME · ms", "NEW NAMES · ms", "STATISTICS · ms"].map(at),
+                    ] {
+                        for (a, b) in row.iter().zip([verdict, resolvers, router]) {
+                            assert_eq!(a[..2], b[..2], "{said}");
+                            assert_eq!(a[2..], row[0][2..], "{said}");
+                        }
+                    }
+                    let [attempts, help] = ["ATTEMPTS", "HOW TO READ THIS"].map(at);
+                    assert_eq!(attempts[..2], [verdict[0], resolvers[1]], "{said}");
+                    assert_eq!(help[..2], router[..2], "{said}");
+                    assert_eq!(attempts[2..], help[2..], "{said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_reading_names_the_keys_that_take_one() {
+        let hint = "set a target outside the LAN: tab 4, → Latency, u host, Enter twice";
+        for (reading, want) in [
+            (DnsReading::None, Some(hint)),
+            (DnsReading::LocalOnly, Some(hint)),
+            (
+                DnsReading::FewOutside,
+                Some("Enter on Latency (tab 4) takes more"),
+            ),
+        ] {
+            assert_eq!(reading_hint(&reading), want);
+        }
+        let frame = render_to_string(&in_state("done", false, None), 212, 68);
+        assert!(frame.contains(hint));
+        let frame = render_to_string(&in_state("judged", false, None), 200, 50);
+        assert!(!frame.contains("set a target"), "{frame}");
+    }
+
+    /// RESULT stands beside the longest name, and the figures use the panel.
+    #[test]
+    fn the_tables_keep_their_columns_near_and_spread() {
+        let frame = render_to_string(&in_state("done", false, None), 212, 68);
+        let row = |a: &str, b: &str| {
+            let line = frame.lines().find(|l| l.contains(a) && l.contains(b));
+            line.unwrap_or_else(|| panic!("{a} {b}\n{frame}"))
+                .to_string()
+        };
+        assert!(row("nxdomain", "fedcba").contains("fedcba9876543210.example.com  nxdomain"));
+        let [_, right, ..] = panel_at(&frame, "STATISTICS · ms");
+        let head: Vec<char> = row("REPEATED", "ROUTER").chars().collect();
+        assert_eq!(
+            head[right - 8..right - 2].iter().collect::<String>(),
+            "ROUTER"
+        );
+    }
+
+    #[test]
+    fn a_folded_preset_list_leaves_the_status_line() {
+        for (editable, shown) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let frame = render_to_string(&in_state("done", false, editable), 212, 68);
+            let status = frame.lines().last().unwrap();
+            for key in ["j/k choose", "Enter apply"] {
+                assert_eq!(status.contains(key), shown, "{editable:?} {status}");
+            }
+            assert!(status.contains("n test name · ") && status.contains("d type"));
+        }
+    }
+
     /// The resolver panel can lose the row that warns of a second server.
     #[test]
     fn a_panel_counts_the_rows_it_hides() {
@@ -1507,7 +1619,7 @@ mod tests {
         assert!(frame.contains("│ 6 of 10 replied · 4 timeout "), "{frame}");
         // At a width that cannot hold the word, a mark stands for it.
         let frame = render_to_string(&in_state("silent", false, None), 120, 40);
-        assert!(frame.contains("x  x  x  x  x  x  x  x  x  x"), "{frame}");
+        assert!(frame.contains("x x x x x x x x x x"), "{frame}");
         assert!(frame.contains("0 of 10 replied · 10 timeout"), "{frame}");
     }
 
@@ -1567,7 +1679,10 @@ mod tests {
             for height in (ONE_PANEL_H..=100).rev() {
                 let a = dns_layout(Rect::new(0, 2, width, height), needs);
                 if height >= 19 {
-                    assert!(a.verdict.is_some_and(|r| r.height == 6), "{width}x{height}");
+                    // Beside the router the verdict is as high as it.
+                    let verdict = if width >= WIDE_W { 11 } else { 6 };
+                    let own = a.verdict.is_some_and(|r| r.height == verdict);
+                    assert!(own, "{width}x{height}");
                     assert!(a.router.is_some_and(|r| r.height == 11), "{width}x{height}");
                 }
                 let now = [

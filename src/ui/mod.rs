@@ -896,6 +896,15 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             .into()
     } else if app.tab == crate::app::Tab::Network && app.view == crate::app::View::Full {
         app.network_hints().into()
+    } else if app.tab == crate::app::Tab::Dns && app.dns_setting_hidden() {
+        let list_keys = ["j/k choose", "Enter apply"];
+        app.tab
+            .hints()
+            .split(" · ")
+            .filter(|seg| !list_keys.contains(seg))
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into()
     } else {
         app.tab.hints().into()
     };
@@ -3544,7 +3553,8 @@ mod tests {
 
     /// A tall pane leaves its surplus unpainted under the boxes instead of
     /// stretching a box around nothing: one closing blank row is a margin, more
-    /// is a box drawn around space.
+    /// is a box drawn around space. The panels of one DNS row end together, so
+    /// there the fullest box of each row answers for its neighbours.
     #[test]
     fn tall_tabs_end_on_their_content() {
         let extras: crate::model::DeviceExtras =
@@ -3558,8 +3568,12 @@ mod tests {
             app.tab = tab;
             for (w, h) in [(120, 36), (120, 48)] {
                 let frame = render_to_string(&app, w, h);
-                let boxes = trailing_blank_rows(&frame);
+                let mut boxes = trailing_blank_rows(&frame);
                 assert!(!boxes.is_empty(), "{tab:?} {w}x{h} drew no box:\n{frame}");
+                if tab == Tab::Dns {
+                    boxes.sort_by_key(|(y, _, blank)| (*y, *blank));
+                    boxes.dedup_by_key(|(y, _, _)| *y);
+                }
                 for (y, x, blank) in boxes {
                     assert!(
                         blank <= 1,
