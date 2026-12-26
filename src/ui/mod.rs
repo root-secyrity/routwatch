@@ -5279,6 +5279,13 @@ mod tests {
                 walk(&mut app, w, h, &format!("{part:?}"));
             }
         }
+        // The longest name keeps two spaces before its line.
+        let mut app = fixture_app();
+        app.select_tab(Tab::Dns);
+        app.help = true;
+        app.help_part = HelpPart::Page;
+        let text = render_to_string(&app, 120, 40);
+        assert!(text.contains("repeated name  one name"), "{text}");
     }
 
     /// A session with every figure the pages draw: the fixture's radio read,

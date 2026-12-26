@@ -1659,8 +1659,10 @@ impl Screen<'_> {
                 vec![Line::from(vec![Span::raw(" "), Span::styled(name, style)])]
             }
             HelpItem::Metric(id) => {
+                // One cell past the longest name, so a name never runs into its
+                // line.
                 let names = crate::help_metrics::MetricId::ALL.iter().map(|m| m.name());
-                let key_w = name_col(names).min(width.saturating_sub(10));
+                let key_w = (name_col(names) + 1).min(width.saturating_sub(10));
                 let room = width.saturating_sub(key_w + 2).max(4) as usize;
                 let row = KeyRow {
                     keys: id.name(),
