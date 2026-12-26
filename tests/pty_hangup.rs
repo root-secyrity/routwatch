@@ -432,6 +432,38 @@ fn a_closed_terminal_ends_the_replay() {
     child.expect_clean_exit("the replay loop");
 }
 
+/// How often [`run_shim`] tries a script the kernel still calls busy.
+const SHIM_TRIES: u32 = 20;
+
+/// Run a freshly written script and report how many attempts it took. Another
+/// test thread forking while the file is open for writing keeps a write
+/// handle in its child until that child execs, so the kernel can refuse the
+/// exec with ETXTBSY for that moment; only that error is tried again, any
+/// other one is returned at once.
+fn run_shim(shim: &Path) -> (std::io::Result<ExitStatus>, u32) {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match Command::new(shim).status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < SHIM_TRIES => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return (other, tries),
+        }
+    }
+}
+
+/// A missing script is an error on the first attempt: the retry is for a busy
+/// executable only.
+#[test]
+fn run_shim_returns_other_errors_at_once() {
+    let dir = Scratch::new("shim-missing");
+    let (res, tries) = run_shim(&dir.path().join("absent"));
+    let err = res.expect_err("a missing script cannot run");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(tries, 1);
+}
+
 /// A replay draws recorded measurements and starts none. A `ping` first on
 /// PATH leaves a sentinel when anything runs it; the control proves the
 /// sentinel works, and the load check proves the frames, appendix included,
@@ -459,7 +491,7 @@ fn a_replay_starts_no_probe() {
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     // Control: the shim does leave the sentinel when it runs.
-    let ok = Command::new(&shim).status().expect("run the shim");
+    let ok = run_shim(&shim).0.expect("run the shim");
     assert!(ok.success());
     assert!(sentinel.exists(), "the control must see the sentinel");
     std::fs::remove_file(&sentinel).expect("reset the sentinel");
