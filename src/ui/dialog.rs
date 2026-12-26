@@ -1,0 +1,276 @@
+//! The one window the dialogs draw through: a box in the middle of the body
+//! with an accent border and a title, its rows, a line for the rows below the
+//! window, and a last line naming the window's keys. The screen behind it
+//! stays on screen, dimmed, and the readings go on.
+//!
+//! The size is the caller's ask, never the content's: the same ask gives the
+//! same box whatever the rows say, so a window does not jump when a choice
+//! changes. A body too small for the ask gives the window the whole body
+//! under the tab bar, as the help takes it.
+
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph};
+use ratatui::Frame;
+
+use crate::app::App;
+use crate::theme::Theme;
+use crate::ui::widgets::width_of;
+
+/// What a window shows.
+pub struct Dialog<'a> {
+    /// Fitted by the caller to [`title_room`].
+    pub title: String,
+    /// The rows in view, each fitted to [`text_width`]; at most [`room`].
+    pub lines: Vec<Line<'a>>,
+    /// Rows the window holds below the last one in view.
+    pub hidden: usize,
+    /// The window's keys, the first the last to give up its room.
+    pub keys: Vec<&'a str>,
+}
+
+/// The separator of a line built from parts.
+pub const SEP: &str = " · ";
+
+/// The box for an ask of `want` columns and rows: centred in `body`, or the
+/// whole body when the ask does not fit it.
+pub fn rect_for(body: Rect, want: (u16, u16)) -> Rect {
+    let (w, h) = want;
+    if w >= body.width || h >= body.height {
+        return body;
+    }
+    Rect {
+        x: body.x + (body.width - w) / 2,
+        y: body.y + (body.height - h) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+/// The rows of the box left for its body: the borders, the line for the rows
+/// below and the key line take the rest.
+pub fn room(rect: Rect) -> usize {
+    rect.height.saturating_sub(4) as usize
+}
+
+/// The columns of text inside the border and its one-cell margins.
+pub fn text_width(rect: Rect) -> usize {
+    rect.width.saturating_sub(4) as usize
+}
+
+/// The columns a title has between the corners and its padding.
+pub fn title_room(rect: Rect) -> usize {
+    rect.width.saturating_sub(4) as usize
+}
+
+/// `parts` joined by the middle dot, whole parts dropped from the end until
+/// the line fits `width` cells. Never a part cut in two.
+pub fn fit_parts(parts: &[&str], width: usize) -> String {
+    let mut out = String::new();
+    for p in parts.iter().filter(|p| !p.is_empty()) {
+        let next = if out.is_empty() {
+            (*p).to_string()
+        } else {
+            format!("{out}{SEP}{p}")
+        };
+        if width_of(&next) > width {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
+/// The cell before a row: a marker on the selected one, so a selection does
+/// not rest on colour alone.
+pub fn marker(app: &App, selected: bool) -> &'static str {
+    match (selected, app.graph.is_ascii()) {
+        (false, _) => " ",
+        (true, false) => "›",
+        (true, true) => ">",
+    }
+}
+
+/// The style of the selected row: the accent behind the text, reversed.
+pub fn selected_style(t: &Theme) -> Style {
+    Style::default()
+        .fg(t.accent)
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+/// The line for the rows below the window.
+fn more_line(app: &App, hidden: usize) -> String {
+    let arrow = if app.graph.is_ascii() { "v" } else { "▼" };
+    format!("{arrow} {hidden} more")
+}
+
+/// Draw `d` in `rect` over `body`: the body behind dims, the box clears, and
+/// the frame, the rows, the hidden count and the keys follow.
+pub fn draw_dialog(f: &mut Frame, body: Rect, rect: Rect, app: &App, d: &Dialog) {
+    let t = &app.theme;
+    let buf = f.buffer_mut();
+    for y in body.top()..body.bottom() {
+        for x in body.left()..body.right() {
+            let cell = &mut buf[(x, y)];
+            cell.set_style(cell.style().add_modifier(Modifier::DIM));
+        }
+    }
+    f.render_widget(Clear, rect);
+    let dim = Style::default().fg(t.dim);
+    let room = room(rect);
+    let width = text_width(rect);
+    let mut lines: Vec<Line> = d.lines.iter().take(room).cloned().collect();
+    while lines.len() < room {
+        lines.push(Line::from(""));
+    }
+    lines.push(if d.hidden > 0 {
+        Line::from(Span::styled(more_line(app, d.hidden), dim))
+    } else {
+        Line::from("")
+    });
+    lines.push(Line::from(Span::styled(fit_parts(&d.keys, width), dim)));
+    let block = Block::bordered()
+        .title(Span::styled(
+            format!(" {} ", d.title),
+            Style::default().fg(t.title).add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(t.accent))
+        .padding(Padding::horizontal(1));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, View};
+    use crate::theme::GraphStyle;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn app(theme: &str, graph: GraphStyle) -> App {
+        let mut a = App::new(crate::theme::by_name(theme), graph, View::Full, 100, 2000);
+        let snap = serde_json::from_str(include_str!("../../fixtures/sample-snapshot.json"))
+            .expect("the synthetic fixture parses");
+        a.on_snapshot(snap, 0);
+        a
+    }
+
+    const SIZES: [(u16, u16); 5] = [(60, 12), (80, 24), (100, 28), (120, 40), (212, 68)];
+
+    /// The frame with `d` drawn over the body, as rows of text.
+    fn with_dialog(a: &App, w: u16, h: u16, want: (u16, u16), d: &Dialog) -> (Rect, Vec<String>) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        let mut at = Rect::default();
+        term.draw(|f| {
+            crate::ui::draw(f, a);
+            let body = crate::ui::body_rect(f.area());
+            at = rect_for(body, want);
+            draw_dialog(f, body, at, a, d);
+        })
+        .expect("draw");
+        let buf = term.backend().buffer();
+        let rows = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        (at, rows)
+    }
+
+    fn body_of(n: usize, a: &App) -> Vec<Line<'static>> {
+        (0..n)
+            .map(|i| {
+                Line::from(vec![
+                    Span::raw(marker(a, i == 1)),
+                    Span::raw(format!("row {i} of the fixture")),
+                ])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dialog_keeps_its_size_and_fits() {
+        let want = (56, 18);
+        for (w, h) in SIZES {
+            for theme in crate::theme::names() {
+                for graph in [GraphStyle::Braille, GraphStyle::Ascii] {
+                    let a = app(theme, graph);
+                    let plain = crate::ui::render_to_string(&a, w, h);
+                    let plain: Vec<&str> = plain.lines().collect();
+                    let mut rects = Vec::new();
+                    for n in [3usize, 40] {
+                        let d = Dialog {
+                            title: "A TEST · fixed".into(),
+                            lines: body_of(n, &a),
+                            hidden: 7,
+                            keys: vec!["Esc close", "↑/↓ move", "a much longer key text"],
+                        };
+                        let (at, rows) = with_dialog(&a, w, h, want, &d);
+                        let what = format!("{theme} {graph:?} {w}x{h} n={n}");
+                        rects.push(at);
+                        // The border's corner sits where the rect says.
+                        let corner: String = rows[at.y as usize]
+                            .chars()
+                            .nth(at.x as usize)
+                            .into_iter()
+                            .collect();
+                        assert_eq!(corner, "┌", "{what}");
+                        assert!(rows[at.y as usize].contains("A TEST · fixed"), "{what}");
+                        // Every row that fits is drawn whole.
+                        let fits = room(at).min(n);
+                        for i in 0..fits {
+                            let text = format!("row {i} of the fixture");
+                            assert!(
+                                rows.iter().any(|r| r.contains(&text)),
+                                "{what}: {text} missing\n{}",
+                                rows.join("\n")
+                            );
+                        }
+                        let mark = if graph.is_ascii() { ">" } else { "›" };
+                        if fits > 1 {
+                            assert!(
+                                rows.iter()
+                                    .any(|r| r.contains(&format!("{mark}row 1 of the fixture"))),
+                                "{what}: the selected row has no marker"
+                            );
+                        }
+                        // No cut inside the box, and the chrome outside the
+                        // body unchanged.
+                        for r in &rows[at.y as usize..at.bottom() as usize] {
+                            let inside: String = r
+                                .chars()
+                                .skip(at.x as usize)
+                                .take(at.width as usize)
+                                .collect();
+                            assert!(!inside.contains('…'), "{what}: {inside}");
+                        }
+                        let body = crate::ui::body_rect(Rect::new(0, 0, w, h));
+                        for y in 0..h {
+                            if y < body.y || y >= body.bottom() {
+                                assert_eq!(
+                                    rows[y as usize].trim_end(),
+                                    plain[y as usize].trim_end(),
+                                    "{what} row {y}"
+                                );
+                            }
+                        }
+                        if w == 60 {
+                            assert_eq!(at, body, "{what}: a small screen gives the body");
+                        }
+                    }
+                    assert_eq!(rects[0], rects[1], "{theme} {w}x{h}: the box moved");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_parts_drops_whole_parts() {
+        assert_eq!(
+            fit_parts(&["Esc close", "↑/↓ move"], 40),
+            "Esc close · ↑/↓ move"
+        );
+        assert_eq!(fit_parts(&["Esc close", "↑/↓ move"], 12), "Esc close");
+        assert_eq!(fit_parts(&["Esc close", "↑/↓ move"], 3), "");
+        assert_eq!(fit_parts(&["a", "", "b"], 10), "a · b");
+    }
+}

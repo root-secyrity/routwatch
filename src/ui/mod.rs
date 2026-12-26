@@ -6,6 +6,7 @@ pub mod dash;
 #[cfg(test)]
 mod dash_tests;
 pub mod device_view;
+pub mod dialog;
 pub mod dns_view;
 pub mod help;
 pub mod hosts_view;
@@ -98,14 +99,10 @@ fn too_small(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
-    let area = f.area();
-    let (mw, mh) = min_size();
-    if area.width < mw || area.height < mh {
-        too_small(f, area, app);
-        return;
-    }
-    let (header, tabbar, body, status) = if shows_tabbar(area) {
+/// The header, the tab bar when there is room for it, the body and the
+/// status row of a frame of `area`.
+fn screen_areas(area: Rect) -> (Rect, Option<Rect>, Rect, Rect) {
+    if shows_tabbar(area) {
         let [h, tb, b, s] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -122,7 +119,22 @@ pub fn draw(f: &mut Frame, app: &App) {
         ])
         .areas(area);
         (h, None, b, s)
-    };
+    }
+}
+
+/// The body of a frame of `area`: what the help and the dialogs cover.
+pub fn body_rect(area: Rect) -> Rect {
+    screen_areas(area).2
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let area = f.area();
+    let (mw, mh) = min_size();
+    if area.width < mw || area.height < mh {
+        too_small(f, area, app);
+        return;
+    }
+    let (header, tabbar, body, status) = screen_areas(area);
 
     draw_header(f, header, app);
     if let Some(tabbar) = tabbar {
