@@ -918,7 +918,7 @@ fn attempts_panel(f: &mut Frame, area: Rect, app: &App, s: &Shown) {
     draw(f, area, panel("ATTEMPTS", &note, t), rows);
 }
 
-const HELP: [(&str, &str); 7] = [
+const HELP: [(&str, &str); 6] = [
     (
         "repeated",
         "one name again and again: this network and the resolver's cache",
@@ -931,12 +931,21 @@ const HELP: [(&str, &str); 7] = [
     ("traffic", "nothing is sent until you press m"),
     ("history", "the last run only, kept in memory"),
     ("speed", "a speed test and a DNS run never overlap"),
-    ("limits", "150 ms and twice the network: provisional"),
 ];
 
+/// The help rows, the limits last and written from the limits the verdict
+/// judges by.
 fn help_rows(width: usize, t: &Theme) -> Vec<Vec<Span<'static>>> {
+    use crate::network::dns::{ratio_word, slow_limit, SLOW_RATIO};
+    let limits = format!(
+        "{} and {} the network: provisional",
+        slow_limit(),
+        ratio_word(SLOW_RATIO)
+    );
     HELP.iter()
-        .flat_map(|(k, v)| folded(k, vec![text(*v, t.fg)], width, t))
+        .map(|(k, v)| (*k, v.to_string()))
+        .chain([("limits", limits)])
+        .flat_map(|(k, v)| folded(k, vec![text(v, t.fg)], width, t))
         .collect()
 }
 
@@ -1255,6 +1264,41 @@ mod tests {
     const ROUTER: [f64; 10] = [
         96.0, 91.0, 104.0, 88.0, 107.0, 46.0, 97.0, 99.0, 43.0, 115.0,
     ];
+
+    /// The three texts that name a limit are written from it and read as
+    /// they did when they were typed: the reading label, the reason of a
+    /// fine judgement above the slow limit, and this page's limits row.
+    #[test]
+    fn the_limit_texts_read_as_before() {
+        use crate::network::dns::{judge_dns, ratio_word, DnsReading};
+        assert_eq!(
+            DnsReading::FewOutside.label(),
+            "fewer than 5 outside replies"
+        );
+        let outside = DnsReading::Outside {
+            address: "9.9.9.9".into(),
+            median_ms: 100.0,
+            replies: 6,
+            newest_unix_ms: 0,
+        };
+        let r = sample_report(&[5.0; 10], &[200.0; 10], None);
+        assert_eq!(
+            judge_dns(&r, outside).reason.as_deref(),
+            Some("DNS is above 150 ms but not above twice the network")
+        );
+        let theme = Theme::get("terminal");
+        let rows: Vec<String> = help_rows(200, &theme)
+            .iter()
+            .map(|r| r.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("150 ms and twice the network: provisional")),
+            "{rows:#?}"
+        );
+        assert_eq!(ratio_word(2.0), "twice");
+        assert_ne!(ratio_word(3.0), ratio_word(2.0));
+    }
 
     const OUTSIDE: &str = "1.1.1.2";
 

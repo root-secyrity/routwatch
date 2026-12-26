@@ -38,12 +38,30 @@ pub enum DnsReading {
     },
 }
 
+/// The label of [`DnsReading::FewOutside`], written from [`MIN_REPLIES`].
+static FEW_OUTSIDE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("fewer than {MIN_REPLIES} outside replies"));
+
+/// The slow limit as a sentence names it, written from [`SLOW_MS`].
+pub fn slow_limit() -> String {
+    format!("{SLOW_MS} ms")
+}
+
+/// How many times the network a ratio is, in words: `twice` for two.
+pub fn ratio_word(ratio: f64) -> String {
+    if ratio == 2.0 {
+        "twice".to_string()
+    } else {
+        format!("{ratio} times")
+    }
+}
+
 impl DnsReading {
     pub fn label(&self) -> &'static str {
         match self {
             DnsReading::None => "no network reading",
             DnsReading::LocalOnly => "local reading only",
-            DnsReading::FewOutside => "fewer than 5 outside replies",
+            DnsReading::FewOutside => FEW_OUTSIDE.as_str(),
             DnsReading::Outside { .. } => "outside target",
         }
     }
@@ -301,8 +319,13 @@ pub fn judge_dns(r: &DnsReport, network: DnsReading) -> DnsJudgement {
                 .then(|| "the quartiles of the new names do not agree".into())
         })
         .or_else(|| {
-            (out.verdict == DnsVerdict::BothFine && new.median_ms > SLOW_MS)
-                .then(|| "DNS is above 150 ms but not above twice the network".into())
+            (out.verdict == DnsVerdict::BothFine && new.median_ms > SLOW_MS).then(|| {
+                format!(
+                    "DNS is above {} but not above {} the network",
+                    slow_limit(),
+                    ratio_word(SLOW_RATIO)
+                )
+            })
         });
     out.confidence = Some(match out.reason {
         Some(_) => DnsConfidence::Low,

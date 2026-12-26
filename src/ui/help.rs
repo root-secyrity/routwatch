@@ -65,6 +65,10 @@ const WIDE_ROOM: usize = 66;
 /// fill and the group rule.
 const METRIC_LIST: u16 = 22;
 
+/// The most cells a radio ruler takes: past this a wider screen adds no
+/// reading, only a longer bar.
+pub(crate) const RULER_CELLS: usize = 60;
+
 /// `help_top` value that asks the next frame to put the selected row's block
 /// at the top of the window, as a fresh open or a tab switch wants.
 pub const TOP_OF_SECTION: u16 = u16::MAX;
@@ -315,7 +319,7 @@ pub fn help_hits(app: &crate::app::App, query: &str) -> Vec<HelpHit> {
                             &h.measures,
                             &h.read,
                             &h.absent,
-                            h.shown,
+                            &h.shown,
                         ]) {
                             out.push(hit(id.name(), id.brief()));
                         }
@@ -1216,12 +1220,14 @@ impl Screen<'_> {
                         now.push_str(" · stale");
                     }
                     text(&mut out, &now, Style::default().fg(*colour));
+                    // A scale, not a fill: it stops short of the edge.
+                    let bar_w = room.saturating_sub(1).min(RULER_CELLS);
                     let spec = super::widgets::RulerSpec {
                         min: f64::from(range.0),
                         max: f64::from(range.1),
                         poor_until: f64::from(bands.0),
                         fair_until: f64::from(bands.1),
-                        width: room,
+                        width: bar_w,
                     };
                     let mut bar =
                         super::widgets::ruler(f64::from(*v), &spec, t.ok, t.warn, t.danger);
@@ -1243,7 +1249,7 @@ impl Screen<'_> {
                     bar.spans.insert(0, Span::raw("  "));
                     out.push(bar);
                     let (lo, hi) = (format!("{:.0}", range.0), format!("{:.0} {unit}", range.1));
-                    let gap = room.saturating_sub(lo.chars().count() + hi.chars().count());
+                    let gap = bar_w.saturating_sub(lo.chars().count() + hi.chars().count());
                     out.push(Line::from(Span::styled(
                         format!("  {lo}{}{hi}", " ".repeat(gap)),
                         Style::default().fg(t.dim),
@@ -1262,7 +1268,7 @@ impl Screen<'_> {
             ("What it measures", help.measures.as_str()),
             ("How to read it", help.read.as_str()),
             ("With no value", help.absent.as_str()),
-            ("Shown on", help.shown),
+            ("Shown on", help.shown.as_str()),
         ] {
             out.push(Line::from(Span::styled(
                 format!(" {label}"),
@@ -1589,7 +1595,8 @@ impl Screen<'_> {
                 vec![Line::from(vec![Span::raw(" "), Span::styled(name, style)])]
             }
             HelpItem::Metric(id) => {
-                let key_w = KEY_COL.min(width.saturating_sub(10));
+                let names = crate::help_metrics::MetricId::ALL.iter().map(|m| m.name());
+                let key_w = name_col(names).min(width.saturating_sub(10));
                 let room = width.saturating_sub(key_w + 2).max(4) as usize;
                 let row = KeyRow {
                     keys: id.name(),
@@ -1768,6 +1775,11 @@ fn heading_line(title: &str, tag: &str, width: u16, theme: &Theme, ascii: bool) 
         ));
     }
     Line::from(spans)
+}
+
+/// The column that holds the longest of `names` whole.
+fn name_col<'a>(names: impl Iterator<Item = &'a str>) -> u16 {
+    names.map(|n| n.chars().count()).max().unwrap_or(0) as u16
 }
 
 /// The lines one key row draws. The description is wrapped, never cut, so a long

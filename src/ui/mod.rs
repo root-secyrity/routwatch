@@ -5010,7 +5010,7 @@ mod tests {
         assert!(lines.len() > 3);
         for line in &lines[2..lines.len() - 1] {
             assert!(
-                !line.trim_end().ends_with('…'),
+                !line.contains('…'),
                 "a help line was cut, not wrapped: {line:?}"
             );
         }
@@ -5159,10 +5159,7 @@ mod tests {
                         let lines: Vec<&str> = text.lines().collect();
                         let body = &lines[2..lines.len() - 1];
                         for line in body {
-                            assert!(
-                                !line.trim_end().ends_with('…'),
-                                "{w}x{h} {name}: cut: {line:?}\n{text}"
-                            );
+                            assert!(!line.contains('…'), "{w}x{h} {name}: cut: {line:?}\n{text}");
                             if ascii {
                                 assert!(
                                     !line.contains(['─', '█', '░', '▼', '▲', '┊']),
@@ -5213,10 +5210,201 @@ mod tests {
                                 assert!(all.contains(word), "{w}x{h} {id:?}: {word:?} never shown");
                             }
                         }
-                        assert!(all.contains(&flat(help.shown)), "{w}x{h} {id:?}: shown on");
+                        assert!(all.contains(&flat(&help.shown)), "{w}x{h} {id:?}: shown on");
                     }
                 }
             }
+        }
+    }
+
+    /// Put a session on `id`, as the page keys would.
+    fn put_on(app: &mut App, id: crate::help_pages::PageId) {
+        use crate::help_pages::PageId;
+        use crate::network::view::NetworkPage as P;
+        match id {
+            PageId::Tab(t) => app.select_tab(t),
+            PageId::Classic => {
+                app.select_tab(Tab::Network);
+                app.net.classic = true;
+            }
+            PageId::Net(p) => {
+                app.select_tab(Tab::Network);
+                app.net.classic = false;
+                app.net.page = p.index();
+            }
+            PageId::Topo(v) => {
+                app.select_tab(Tab::Network);
+                app.net.classic = false;
+                app.net.page = P::Topology.index();
+                app.net.topo.view = v;
+            }
+        }
+    }
+
+    /// No help line is cut anywhere in it, not only at its end: This page of
+    /// every page, Metrics and All keys, a window at a time, at five sizes.
+    /// The header, the tab bar and the status row are not the help's.
+    #[test]
+    fn no_help_line_is_cut_anywhere() {
+        use crate::app::HelpPart;
+        use crate::help_pages::PageId;
+        let walk = |app: &mut App, w: u16, h: u16, what: &str| {
+            for _ in 0..200 {
+                let text = render_to_string(app, w, h);
+                let lines: Vec<&str> = text.lines().collect();
+                for line in &lines[2..lines.len() - 1] {
+                    assert!(!line.contains('…'), "{what} {w}x{h}: cut: {line:?}\n{text}");
+                }
+                let at = (app.help_off, app.help_detail);
+                let page = app.help_cap.get().max(1) as i16;
+                crate::ui::help::step_selection(app, page);
+                if (app.help_off, app.help_detail) == at {
+                    break;
+                }
+            }
+        };
+        for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+            for id in PageId::all() {
+                let mut app = fixture_app();
+                put_on(&mut app, id);
+                app.help = true;
+                app.help_part = HelpPart::Page;
+                walk(&mut app, w, h, &format!("{id:?} This page"));
+            }
+            for part in [HelpPart::Metrics, HelpPart::Keys] {
+                let mut app = fixture_app();
+                app.help = true;
+                app.help_part = part;
+                walk(&mut app, w, h, &format!("{part:?}"));
+            }
+        }
+    }
+
+    /// A session with every figure the pages draw: the fixture's radio read,
+    /// a history behind it, replies on one target and a DNS run.
+    fn full_app() -> App {
+        use crate::network::ProbeOutcome;
+        // A public address, so the DNS page has an outside reading to judge by.
+        const OUTSIDE: &str = "9.9.9.9";
+        let mut app = fixture_app();
+        app.demo_history(240);
+        app.net.target(OUTSIDE).unwrap();
+        let now = app.net.now();
+        for i in 0..40u32 {
+            let at = now - u64::from(40 - i) * 1000;
+            let mut s = net_sample(
+                &app,
+                i,
+                at,
+                ProbeOutcome::Success,
+                Some(20.0 + f64::from(i % 7)),
+            );
+            s.addr = Some(OUTSIDE.into());
+            app.net.ingest(s);
+        }
+        let r = crate::network::dns::sample_report(&[5.0; 10], &[30.0; 10], None);
+        app.dns.report = Some((r, now));
+        app
+    }
+
+    /// Whether `word` stands in `text` as a word of its own, any case.
+    fn has_word(text: &str, word: &str) -> bool {
+        let (text, word) = (text.to_lowercase(), word.to_lowercase());
+        text.match_indices(&word).any(|(i, _)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + word.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    }
+
+    /// NUMBERS HERE lists what the page draws, under the word the page uses,
+    /// and every figure's "Shown on" names exactly the pages that list it.
+    /// Measured at 212x68, where every page draws all it can; the header,
+    /// the tab bar, the Network page bar and the status row are skipped, so a
+    /// page name or a key hint never counts as the figure.
+    #[test]
+    fn every_listed_number_is_drawn() {
+        use crate::help_metrics::{
+            metric_help, name_on, numbers_on, page_label, Limits, MetricGroup, MetricId,
+        };
+        use crate::help_pages::PageId;
+        use crate::network::view::NetworkPage as P;
+        for id in PageId::all() {
+            let mut app = full_app();
+            put_on(&mut app, id);
+            let text = render_to_string(&app, 212, 68);
+            let lines: Vec<&str> = text.lines().collect();
+            let body: String = lines[2..lines.len() - 1]
+                .iter()
+                .filter(|l| {
+                    !P::ALL
+                        .iter()
+                        .all(|p| l.contains(p.title()) || l.contains(&p.title().to_uppercase()))
+                })
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            for m in numbers_on(id) {
+                let word = name_on(*m, id);
+                assert!(
+                    has_word(&body, word),
+                    "{id:?} lists {m:?} as {word:?} and draws none\n{text}"
+                );
+            }
+        }
+        for m in MetricId::ALL
+            .iter()
+            .filter(|m| m.group() != MetricGroup::States)
+        {
+            let shown = metric_help(*m, &Limits::CODE).shown;
+            let named: Vec<&str> = shown.split(", ").collect();
+            let want: Vec<String> = PageId::all()
+                .into_iter()
+                .filter(|p| numbers_on(*p).contains(m))
+                .map(|p| match name_on(*m, p) {
+                    w if w == m.name() => page_label(p),
+                    w => format!("{} (as {w})", page_label(p)),
+                })
+                .collect();
+            assert_eq!(named, want, "{m:?}");
+        }
+        assert_eq!(
+            metric_help(MetricId::P50, &Limits::CODE).shown,
+            "Dashboard, Network Overview, Network Latency, Network Speed, \
+             Network Topology PATH, Network Diagnostics"
+        );
+        assert!(metric_help(MetricId::Rtt, &Limits::CODE)
+            .shown
+            .starts_with("Dashboard (as latency), "));
+    }
+
+    /// The radio ruler is a scale, not a fill: at most `RULER_CELLS` wide and
+    /// one column clear of the right edge, at every size.
+    #[test]
+    fn the_radio_ruler_stays_narrow() {
+        for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+            let mut app = fixture_app();
+            app.help = true;
+            app.help_part = crate::app::HelpPart::Metrics;
+            app.help_off = crate::ui::help::metric_row(crate::help_metrics::MetricId::Rsrp);
+            let text = render_to_string(&app, w, h);
+            let bar = text
+                .lines()
+                .find(|l| l.contains(['█', '░']))
+                .unwrap_or_else(|| panic!("{w}x{h}: no ruler\n{text}"));
+            let cells: Vec<char> = bar.chars().collect();
+            let is_bar = |c: &char| ['█', '░', '┊'].contains(c);
+            let first = cells.iter().position(is_bar).unwrap();
+            let last = cells.iter().rposition(is_bar).unwrap();
+            assert!(
+                last - first < crate::ui::help::RULER_CELLS,
+                "{w}x{h}: {} cells: {bar:?}",
+                last - first + 1
+            );
+            assert!(
+                last + 2 <= usize::from(w),
+                "{w}x{h}: the ruler meets the edge: {bar:?}"
+            );
         }
     }
 
@@ -5326,7 +5514,7 @@ mod tests {
                     let lines: Vec<&str> = text.lines().collect();
                     for line in &lines[2..lines.len() - 1] {
                         assert!(
-                            !line.trim_end().ends_with('…'),
+                            !line.contains('…'),
                             "{name} {tab:?}: cut at 80x24: {line:?}"
                         );
                         if ascii {
@@ -5382,10 +5570,7 @@ mod tests {
                 );
                 let lines: Vec<&str> = text.lines().collect();
                 for line in &lines[2..lines.len() - 1] {
-                    assert!(
-                        !line.trim_end().ends_with('…'),
-                        "{id:?}: cut at 80x24: {line:?}"
-                    );
+                    assert!(!line.contains('…'), "{id:?}: cut at 80x24: {line:?}");
                 }
                 let small = render_to_string(&app, 60, 12);
                 assert!(small.contains(" HELP"), "{id:?}\n{small}");

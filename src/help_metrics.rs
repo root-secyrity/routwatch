@@ -145,24 +145,54 @@ pub fn state_of_sign(sign: &str) -> Option<MetricId> {
         .find(|m| m.name() == sign)
 }
 
-/// The numbers a page draws, for its NUMBERS HERE block.
+/// The numbers a page draws, for its NUMBERS HERE block: a value or a panel
+/// of the figure's series, with full data at the page's widest size.
 pub fn numbers_on(id: PageId) -> &'static [MetricId] {
     use crate::app::Tab;
-    use crate::network::view::NetworkPage as P;
+    use crate::network::view::{NetworkPage as P, TopoView as T};
     use MetricId::*;
     match id {
-        PageId::Tab(Tab::Dashboard) => &[Sinr, Rsrp, Rsrq, Rtt, Loss],
+        PageId::Tab(Tab::Dashboard) => &[Sinr, Rsrp, Rsrq, Rtt, P50, P95],
         PageId::Tab(Tab::Signal) => &[Sinr, Rsrp, Rsrq, Rssi],
         PageId::Tab(Tab::Align) => &[Sinr, Rsrp, Rsrq],
-        PageId::Tab(Tab::Dns) => &[Repeated, NewNames, Confidence],
-        PageId::Net(P::Overview) => &[Rtt, P50, P95, Jitter, Loss],
+        PageId::Tab(Tab::Dns) => &[Sinr, Rsrp, Repeated, NewNames, Confidence],
+        PageId::Classic => &[Rsrp],
+        PageId::Net(P::Overview) => &[Sinr, Rtt, P50, P95, Jitter, Loss],
         PageId::Net(P::Latency) => &[Rtt, P50, P95, P99, Jitter, Loss],
         PageId::Net(P::Speed) => &[P50],
         PageId::Net(P::Correlation) => &[Sinr, Rsrp, Rsrq, Rtt, Jitter],
-        PageId::Net(P::Diagnostics) => &[P50, P95, Loss],
-        PageId::Topo(_) => &[Rtt],
+        PageId::Net(P::Diagnostics) => &[Sinr, Rtt, P50, P95, Loss],
+        PageId::Topo(T::Path) => &[P50],
         _ => &[],
     }
+}
+
+/// The word `page` prints for `id`: the Dashboard spells RTT `latency`.
+pub fn name_on(id: MetricId, page: PageId) -> &'static str {
+    match (id, page) {
+        (MetricId::Rtt, PageId::Tab(crate::app::Tab::Dashboard)) => "latency",
+        _ => id.name(),
+    }
+}
+
+/// A page as a sentence names it: where the help's top line says the reader
+/// is, read as one name.
+pub fn page_label(page: PageId) -> String {
+    crate::help_pages::you_are_on(page).replace(" › ", " ")
+}
+
+/// Where a figure shows: every page whose NUMBERS HERE lists it, and the
+/// word a page uses when it is not the figure's own name.
+fn shown_on(id: MetricId) -> String {
+    PageId::all()
+        .into_iter()
+        .filter(|p| numbers_on(*p).contains(&id))
+        .map(|p| match name_on(id, p) {
+            word if word == id.name() => page_label(p),
+            word => format!("{} (as {word})", page_label(p)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The limits the sentences are written from.
@@ -215,7 +245,7 @@ pub struct MetricHelp {
     /// What a missing value means.
     pub absent: String,
     /// Where it shows.
-    pub shown: &'static str,
+    pub shown: String,
 }
 
 /// A number as a sentence spells it: no trailing `.0`.
@@ -229,9 +259,9 @@ fn num(v: f64) -> String {
 
 /// A time window in the largest whole unit.
 fn span(ms: u64) -> String {
-    if ms % 60_000 == 0 {
+    if ms.is_multiple_of(60_000) {
         format!("{} min", ms / 60_000)
-    } else if ms % 1_000 == 0 {
+    } else if ms.is_multiple_of(1_000) {
         format!("{} s", ms / 1_000)
     } else {
         format!("{ms} ms")
@@ -267,7 +297,6 @@ pub fn metric_help(id: MetricId, l: &Limits) -> MetricHelp {
     let s = |t: &str| t.to_string();
     let radio_absent =
         s("The router sent no reading for it. A missing value is drawn as -, never as zero.");
-    let radio_shown = "Dashboard, Signal, Align, Network Correlation";
     let rtt_absent = s("No reply came back, or nothing was measured yet: - stands in its place.");
     match id {
         MetricId::Sinr => MetricHelp {
@@ -275,42 +304,42 @@ pub fn metric_help(id: MetricId, l: &Limits) -> MetricHelp {
             unit: "dB",
             read: radio_read("dB", l.sinr),
             absent: radio_absent,
-            shown: radio_shown,
+            shown: shown_on(id),
         },
         MetricId::Rsrp => MetricHelp {
             measures: s("The power of the serving cell's reference signal as the router hears it: how strong the cell is, not how clean."),
             unit: "dBm",
             read: radio_read("dBm", l.rsrp),
             absent: radio_absent,
-            shown: radio_shown,
+            shown: shown_on(id),
         },
         MetricId::Rsrq => MetricHelp {
             measures: s("The reference signal against all power on the channel. It falls when the cell is busy or other cells are loud."),
             unit: "dB",
             read: radio_read("dB", l.rsrq),
             absent: radio_absent,
-            shown: radio_shown,
+            shown: shown_on(id),
         },
         MetricId::Rssi => MetricHelp {
             measures: s("All power the router receives on the channel: the cell, its neighbours and noise together."),
             unit: "dBm",
             read: radio_read("dBm", l.rssi),
             absent: radio_absent,
-            shown: "Signal",
+            shown: shown_on(id),
         },
         MetricId::Rtt => MetricHelp {
             measures: s("Round-trip time: from this machine sending one probe to its reply arriving, over the whole path."),
             unit: "ms",
             read: s("Lower is better. A single high reply is common; a high run of them is the path."),
             absent: rtt_absent,
-            shown: "Dashboard, Network Overview, Latency, Correlation, Topology",
+            shown: shown_on(id),
         },
         MetricId::P50 => MetricHelp {
             measures: s("The median reply time in the window: half the replies were faster."),
             unit: "ms",
             read: s("The usual reply time. Compare it with P95 to see how far the slow end strays."),
             absent: rtt_absent,
-            shown: "Network Overview, Latency, Speed, Diagnostics",
+            shown: shown_on(id),
         },
         MetricId::P95 => MetricHelp {
             measures: s("The reply time that only one reply in twenty exceeds: the slow end without the rarest replies."),
@@ -320,7 +349,7 @@ pub fn metric_help(id: MetricId, l: &Limits) -> MetricHelp {
                 l.p95_min
             ),
             absent: format!("Below {} replies the page prints n<{} in its place.", l.p95_min, l.p95_min),
-            shown: "Network Overview, Latency, Diagnostics",
+            shown: shown_on(id),
         },
         MetricId::P99 => MetricHelp {
             measures: s("The reply time that only one reply in a hundred exceeds."),
@@ -330,35 +359,35 @@ pub fn metric_help(id: MetricId, l: &Limits) -> MetricHelp {
                 l.p99_min
             ),
             absent: format!("Below {} replies the page prints n<{} in its place.", l.p99_min, l.p99_min),
-            shown: "Network Latency",
+            shown: shown_on(id),
         },
         MetricId::Jitter => MetricHelp {
             measures: s("The mean difference between one reply time and the next in the window. A pair broken by a missing reply is skipped; it is a plain average, not the smoothed estimate RTP uses."),
             unit: "ms",
             read: s("Lower is steadier. Calls and games feel jitter before they feel a high RTT."),
             absent: s("No two replies in a row in the window: there is no difference to take."),
-            shown: "Network Overview, Latency, Correlation",
+            shown: shown_on(id),
         },
         MetricId::Loss => MetricHelp {
             measures: s("The share of ICMP attempts that got no reply in the window."),
             unit: "%",
             read: s("Some hosts drop ICMP on purpose: a loss on one host with TCP replies on the same host is that host, not the line."),
             absent: s("TCP probes have no loss figure: they count refused and timed out attempts instead."),
-            shown: "Dashboard, Network Overview, Latency, Diagnostics",
+            shown: shown_on(id),
         },
         MetricId::Repeated => MetricHelp {
             measures: s("The median answer time for one name asked over and over: what the resolver's cache answers in."),
             unit: "ms",
             read: dns_rule(l),
             absent: s("Too few answers came back for a median: the run reads not enough replies."),
-            shown: "DNS",
+            shown: shown_on(id),
         },
         MetricId::NewNames => MetricHelp {
             measures: s("The median answer time for names the resolver has not seen: the cache plus the lookup behind it."),
             unit: "ms",
             read: dns_rule(l),
             absent: s("Too few answers came back for a median, or the names look cached and say nothing new."),
-            shown: "DNS",
+            shown: shown_on(id),
         },
         MetricId::Confidence => MetricHelp {
             measures: s("How sure the DNS sentence is: HIGH or LOW, with the first reason when it is LOW."),
@@ -369,49 +398,49 @@ pub fn metric_help(id: MetricId, l: &Limits) -> MetricHelp {
                 dns_rule(l)
             ),
             absent: s("No confidence is given when nothing is judged: no answer, errors only, or no network reading to compare with."),
-            shown: "DNS",
+            shown: shown_on(id),
         },
         MetricId::Missing => MetricHelp {
             measures: s("A value that was not read or not measured."),
             unit: "a state",
             read: s(NO_ZERO),
             absent: s("It is itself the sign of a missing value."),
-            shown: "every page",
+            shown: s("every page"),
         },
         MetricId::Stale => MetricHelp {
             measures: s("The newest radio read is several refresh periods old: the router stopped answering."),
             unit: "a state",
             read: s("The figures on screen are the last ones read, not the link now."),
             absent: s("Fresh reads print no mark."),
-            shown: "the header, Network Overview, Diagnostics",
+            shown: s("the header, Network Overview, Diagnostics"),
         },
         MetricId::Refused => MetricHelp {
             measures: s("The other side answered no: the router refused a read, or a host refused a TCP connection."),
             unit: "a state",
             read: s("A TCP refusal is a reply: the path works and the port is closed."),
             absent: s("Without a refusal nothing is printed."),
-            shown: "Device, Network Latency, Overview, Diagnostics",
+            shown: s("Device, Network Latency, Overview, Diagnostics"),
         },
         MetricId::Unverified => MetricHelp {
             measures: s("A link on the map that no evidence connects."),
             unit: "a state",
             read: s("The link is drawn dashed: it is a guess from the layout, not a measurement."),
             absent: s("A link with evidence is drawn solid."),
-            shown: "Network Topology",
+            shown: s("Network Topology"),
         },
         MetricId::Timeout => MetricHelp {
             measures: s("A probe or a query that was sent and never answered in its time."),
             unit: "a state",
             read: s("It counts as loss on ICMP; on TCP the host may simply drop the port."),
             absent: s("An answered attempt is a reply, not a timeout."),
-            shown: "Network Latency, Diagnostics, Topology, DNS",
+            shown: s("Network Latency, Diagnostics, Topology, DNS"),
         },
         MetricId::LocalDrop => MetricHelp {
             measures: s("Samples this machine's own queue could not take."),
             unit: "a count",
             read: s("It is not packet loss: the network never saw them."),
             absent: s("No local drop prints nothing."),
-            shown: "Network Diagnostics",
+            shown: s("Network Diagnostics"),
         },
     }
 }
@@ -449,7 +478,7 @@ mod tests {
     };
 
     fn fields(h: &MetricHelp) -> [&str; 5] {
-        [&h.measures, h.unit, &h.read, &h.absent, h.shown]
+        [&h.measures, h.unit, &h.read, &h.absent, &h.shown]
     }
 
     #[test]
