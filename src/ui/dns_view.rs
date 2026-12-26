@@ -1265,9 +1265,9 @@ mod tests {
         96.0, 91.0, 104.0, 88.0, 107.0, 46.0, 97.0, 99.0, 43.0, 115.0,
     ];
 
-    /// The three texts that name a limit are written from it and read as
-    /// they did when they were typed: the reading label, the reason of a
-    /// fine judgement above the slow limit, and this page's limits row.
+    /// The texts that name a limit are written from it, and these literals
+    /// pin their wording: the reading label, the reason of a fine judgement
+    /// above the slow limit, and this page's limits row.
     #[test]
     fn the_limit_texts_read_as_before() {
         use crate::network::dns::{judge_dns, ratio_word, DnsReading};

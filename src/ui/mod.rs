@@ -5242,7 +5242,8 @@ mod tests {
     }
 
     /// No help line is cut anywhere in it, not only at its end: This page of
-    /// every page, Metrics and All keys, a window at a time, at five sizes.
+    /// every page, Metrics and All keys, a window at a time, at every size
+    /// below.
     /// The header, the tab bar and the status row are not the help's.
     #[test]
     fn no_help_line_is_cut_anywhere() {
@@ -5409,7 +5410,7 @@ mod tests {
     }
 
     /// NETWORK PAGES lists every Network page on each of them and on Classic,
-    /// whole at five sizes: each name with its whole line, never cut, the
+    /// whole at every size below: each name with its whole line, never cut, the
     /// name and its line starting together below two columns, and the page
     /// in view marked in words. The count follows the page list and the
     /// Topology views.
