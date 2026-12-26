@@ -28,8 +28,10 @@ A help system that belongs to the screen you are on, instead of one global key l
 - help for every tab, and for every Network sub-page, opened with `?`;
 - a searchable reference of keys, metrics and states;
 - explanations of each metric (what it measures, its unit, what a missing value means);
-- worked examples and small explanatory drawings of the charts;
+- worked examples: the steps of each page's main task;
 - terminal-native and fully offline.
+
+Small explanatory drawings of the charts are deferred: they are not part of this phase.
 
 ### Phase VII: Mouse Interaction & Interactive Charts
 

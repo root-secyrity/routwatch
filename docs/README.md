@@ -18,6 +18,7 @@ lives here, one file per question, so you can read only the part you need.
 | If you want to | Read |
 |---|---|
 | look up a key while the TUI is open | [`keys.md`](keys.md) |
+| know what a figure or a state on screen means | `?` in the TUI, then **Metrics** ([`keys.md`](keys.md#help)) |
 | change bands, or save a band combination | [`bands.md`](bands.md) |
 | put it in Waybar, or script against `--json` | [`headless.md`](headless.md) |
 | record a session and play it back | [`recording.md`](recording.md) |

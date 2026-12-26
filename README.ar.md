@@ -112,8 +112,8 @@
 | ![زمن الاستجابة بصورة Kitty RGBA](docs/screenshots/renderers/kitty-latency.png) | ![زمن الاستجابة بنمط ASCII](docs/screenshots/renderers/ascii-latency.png) |
 | **التخطيط المفصّل 200x55** | **طرفية صغيرة 100x30** |
 | ![Dashboard بحجم 200x55](docs/screenshots/detailed/01-dashboard.png) | ![Dashboard بحجم 100x30](docs/screenshots/compact/dashboard.png) |
-| **طبقة المساعدة** (`?`) | **مراجعة الكتابة والكتابة معطلة** |
-| ![طبقة المساعدة](docs/screenshots/states/help.png) | ![مراجعة كتابة Bands بلا --allow-write](docs/screenshots/states/bands-write-review.png) |
+| **شاشة المساعدة** (`?`) | **مراجعة الكتابة والكتابة معطلة** |
+| ![شاشة المساعدة](docs/screenshots/states/help.png) | ![مراجعة كتابة Bands بلا --allow-write](docs/screenshots/states/bands-write-review.png) |
 
 الفهرس الكامل، مع كل ملف والحجم الذي التُقط به، في
 [`docs/screenshots/README.md`](docs/screenshots/README.md).
@@ -209,7 +209,7 @@ routwatch share --redact               # one document for a "support my model" i
 | المفتاح | الإجراء |
 |---|---|
 | `1`-`9`، `0`، `Tab`، `Shift+Tab` | التنقل بين التبويبات |
-| `?` | مساعدة التبويب المعروض |
+| `?` | المساعدة: هذه الصفحة، ومعنى كل رقم، وكل المفاتيح؛ و`/` يبحث فيها |
 | `,` أو `S` | الإعدادات: السمة، العرض، معدل التحديث، الميزانية، هوية التقرير |
 | `i` | سجل الأحداث |
 | `v` / `t` | تبديل العرض (full، gauges، lite، dense) / سمة الألوان |
@@ -222,6 +222,26 @@ routwatch share --redact               # one document for a "support my model" i
 | `q` | الخروج |
 
 القائمة الكاملة لكل تبويب: [`docs/keys.md`](docs/keys.md).
+
+## المقاييس على الشاشة
+
+قسم **Metrics** في المساعدة (`?` ثم `→`) يشرح كل رقم وكل حالة تظهر على الشاشة، داخل الطرفية
+وبلا اتصال، ولا يرسل طلبًا إلى الراوتر ولا إلى الشبكة.
+
+| المجموعة | العناصر |
+|---|---|
+| الراديو | SINR وRSRP وRSRQ وRSSI |
+| الشبكة | RTT وP50 وP95 وP99 وjitter وloss |
+| DNS | الاسم المكرر (repeated name)، والأسماء الجديدة (new names)، والثقة (confidence) |
+| الحالات | `-`، وstale، وrefused، وunverified، وtimeout، وnot delivered |
+
+- لكل عنصر: ماذا يقيس، ووحدته، وكيف يُقرأ، ومعنى غيابه، وأين يظهر، مع قيمته الآن. مقاييس الراديو
+  تُعرض بتصنيفها وعلى مسطرة، والقيمة الغائبة تظهر `-` مع سببها ولا تُرسم صفرًا.
+- الحدود في هذه الشروح تُقرأ من الثوابت التي يحكم بها الكود نفسه، فلا تختلف المساعدة عن الشاشة.
+  نطاقات الراديو نطاقات عرض لهذه الأداة وليست قاعدة من 3GPP، وحدود حكم DNS مؤقتة لأنها تقوم على
+  قياس واحد لشبكة جوال واحدة.
+- في **This page**، يفتح `Enter` على رقم من الصفحة شرحَه في Metrics.
+- القيم الحالية للحدود مكتوبة في [`docs/limits.md`](docs/limits.md).
 
 ## الرسم: Unicode وKitty وASCII
 
@@ -323,8 +343,8 @@ routwatch share --redact               # one document for a "support my model" i
 اتجاهات مخطط لها، بلا تاريخ ولا رقم إصدار موعود:
 
 - **المرحلة السادسة: مساعدة سياقية ومرجع تفاعلي (Contextual Help & Interactive Reference)**:
-  مساعدة لكل تبويب ولكل صفحة في Network، قابلة للبحث، مع شرح المقاييس وأمثلة، داخل الطرفية
-  وبلا اتصال.
+  مساعدة لكل تبويب ولكل صفحة في Network، قابلة للبحث، مع شرح المقاييس وخطوات المهمة الرئيسية
+  لكل صفحة، داخل الطرفية وبلا اتصال. الرسوم التوضيحية للرسوم البيانية مؤجلة.
 - **المرحلة السابعة: تفاعل الفأرة والرسوم التفاعلية (Mouse Interaction & Interactive Charts)**:
   دعم اختياري للفأرة في التبويبات والصفوف وعينات الرسوم وعقد الطوبولوجيا، مع بقاء كل إجراء
   على لوحة المفاتيح.

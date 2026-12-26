@@ -36,6 +36,11 @@ before the version number moved, so its header still reads v0.14.0. It was taken
 same Kitty setup, in a namespace that holds only a loopback interface. The mock router and
 a small DNS server at `192.0.2.53` answer there, and the lookup times are delays that server adds.
 
+The three help frames in `states/` (`help`, `help-metrics`, `help-search`) come from the
+development tree that follows 0.15.0, so their header reads v0.15.0. They were taken with the
+same Kitty setup and the same mock router, in a namespace that holds only a loopback
+interface, so no probe ran in them.
+
 The DNS tab lists the public resolver presets that ship in routwatch; they are part of
 the program, not of any network. Every frame was read back with OCR and checked for
 addresses outside the ranges above.
@@ -48,7 +53,7 @@ addresses outside the ranges above.
 | [`detailed/`](detailed) | 200x55 | the same tabs and Network views in a larger terminal, where panels show more rows and longer history |
 | [`renderers/`](renderers) | 160x45 | `kitty-*` (Dashboard, Latency, Traffic) with `kitty_latency` and `kitty_bars` on, the Latency line drawn as a Kitty RGBA image; `ascii-*` (Dashboard, Latency, Signal, Traffic): `--graph ascii` |
 | [`compact/`](compact) | 100x30 | the compact layouts of a small terminal |
-| [`states/`](states) | 160x45 | overlays and guarded states: help (`?`), the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session |
+| [`states/`](states) | 160x45 | overlays and guarded states: the help (`?`) on This page, on Metrics and searching (`/`), the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session |
 
 | Frame | Tab or view |
 |---|---|

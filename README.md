@@ -112,8 +112,8 @@ or address appears in any of them. How they were made:
 | ![Latency drawn as a Kitty RGBA image](docs/screenshots/renderers/kitty-latency.png) | ![Latency in the ASCII graph style](docs/screenshots/renderers/ascii-latency.png) |
 | **Detailed layout, 200x55** | **Compact terminal, 100x30** |
 | ![Dashboard at 200x55](docs/screenshots/detailed/01-dashboard.png) | ![Dashboard at 100x30](docs/screenshots/compact/dashboard.png) |
-| **Help overlay** (`?`) | **Write review, writes off** |
-| ![Help overlay](docs/screenshots/states/help.png) | ![Bands write review without --allow-write](docs/screenshots/states/bands-write-review.png) |
+| **Help screen** (`?`) | **Write review, writes off** |
+| ![Help screen](docs/screenshots/states/help.png) | ![Bands write review without --allow-write](docs/screenshots/states/bands-write-review.png) |
 
 The full index, with every file and the size it was captured at, is in
 [`docs/screenshots/README.md`](docs/screenshots/README.md).
@@ -212,7 +212,7 @@ without a router session. Every command, flag, exit code and `--redact` rule:
 | Key | Action |
 |---|---|
 | `1`-`9`, `0`, `Tab`, `Shift+Tab` | switch tab |
-| `?` | help for the tab in view |
+| `?` | help: this page, what each figure means, every key; `/` searches it |
 | `,` or `S` | settings: theme, view, refresh, budget, report identity |
 | `i` | event feed |
 | `v` / `t` | cycle the view (full, gauges, lite, dense) / the colour theme |
@@ -330,7 +330,8 @@ resolver this host uses and tell a slow resolver from a slow network.
 Planned directions, with no date or version number promised:
 
 - **Phase VI: Contextual Help & Interactive Reference**: help for each tab and Network
-  page, searchable, with metric explanations and examples, offline in the terminal.
+  page, searchable, with metric explanations and the steps of each page's main task,
+  offline in the terminal. Explanatory drawings of the charts are deferred.
 - **Phase VII: Mouse Interaction & Interactive Charts**: optional mouse support for tabs,
   rows, chart samples and topology nodes, with every action kept on the keyboard.
 

@@ -6,7 +6,8 @@ Letters are matched case-free (`v` and `V` are the same key) except where a
 row names the capital (`P`, `T`, `W`, `F`, `S`, `R`, `D`): there the capital
 is its own key. Every section prints the keys that work there in the status
 bar, and `?` opens the help inside the tool: in the full view on what the page
-in view answers and its keys, with this list one `→` away.
+in view answers and its keys, with what each figure means and this list a `→` or
+two away, and `/` searches all of it.
 
 Only the window on top takes a key: a text field, then a write in flight, a
 confirmation, a write result, the settings, the help, the event feed and the
@@ -338,17 +339,41 @@ text out from under you; moving pauses the feed, because following would undo yo
 the next poll. `Enter` opens the selected entry in a box of its own that prints the level, the
 age and the whole text.
 
+<a id="help"></a>
 **The help** is a screen under the tab bar: the header, the tabs and the status row stay
-drawn, and polling and measurements go on underneath. It has two sections, and `←` `→` switch
-between them. **This page** says what the page in view answers and lists the keys that answer
-there; on the Network pages (Topology as its MAP, HOST and PATH views), DNS, Align and Bands it
-adds the steps of the page's main task and what a strange reading means. **All keys** is this
-list, opened on the section in view. Outside the full view and in a replay only All keys is
-offered, with a line saying what works there. From 100 columns the blocks sit in two columns.
-`j` `k` move a selected row and the window follows it; the last line counts the rows out of
-view. A section heading is its label on the heading colour, the tab number dim, then a thin
-rule (`-` in ASCII); the fill sits behind the label alone, because a terminal theme can give
-the heading colour and the key colour the same value.
+drawn, and polling and measurements go on underneath. Nothing in it sends a request. It has
+three sections, and `←` `→` step through them and wrap:
+
+- **This page** says what the page in view answers and lists the keys that answer there; on the
+  Network pages (Topology as its MAP, HOST and PATH views), DNS, Align and Bands it adds the
+  steps of the page's main task and what a strange reading means. NUMBERS HERE lists the figures
+  the page shows, and `Enter` on one of them, or on a sign Metrics explains, opens its entry.
+  It is offered in the full view of a live session only.
+- **Metrics** lists the radio figures (SINR, RSRP, RSRQ, RSSI), the network figures (RTT, P50,
+  P95, P99, jitter, loss), the DNS figures (repeated name, new names, confidence) and the states
+  a page can show (`-`, stale, refused, unverified, timeout, not delivered). The selected entry
+  says what it measures, its unit, how to read it, what a missing value means and where it
+  shows, with its value now: a radio figure carries its class and a ruler, and a missing one
+  prints `-` and why. Every limit in these sentences is read from the code that judges by it:
+  the radio bands are display bands of this tool, not a 3GPP rule, and the DNS limits are
+  provisional. From 100 columns the list sits left and the explanation right; narrower, the
+  explanation sits under the selected row. An explanation taller than its window is read on
+  with `j`, `↓` or `PgDn` before the selection moves.
+- **All keys** is this list, opened on the section in view.
+
+`?` opens This page in the full view and All keys elsewhere; outside the full view and in a
+replay a line says what works there. From 100 columns the blocks sit in two columns and every
+key prints its full text. `j` `k` move a selected row and the window follows it; the last line
+counts the rows out of view. A section heading is its label on the heading colour, the tab
+number dim, then a thin rule (`-` in ASCII); the fill sits behind the label alone, because a
+terminal theme can give the heading colour and the key colour the same value.
+
+**Search.** `/` with the help open searches it: any part of a key, a Metrics entry and its
+explanation, a state, a step or a sign, in any case, and each result names its section. `↑`
+`↓` move the result, `Enter` opens it where it lives and `Esc` returns to the row the search
+began on. Every letter goes to the field, `q` and the digits included; `Ctrl+C` still quits.
+The text goes when the field closes and is never written anywhere. `/` on Clients keeps its own
+search.
 
 **Settings.** `,` opens them on every tab, and `S` and `s` do too where the tab has no use for
 them: on Clients and on the dashboard's client table `s` sorts, and on Bands `s` and `S` both
@@ -356,7 +381,7 @@ save the ticked merge, so the help lists the three as one row.
 
 **Replay.** `routwatch replay <file.rwr>` draws a recording frame by frame, with no router
 behind it. Only the rows marked "replay" answer there, through the same windows: with the help
-open, `j` `k` move in it and `Esc` closes it, and `Esc` on the bare screen ends the replay. The
+open, `j` `k` move in it, `/` searches it and `Esc` closes it, and `Esc` on the bare screen ends the replay. The
 keys that start or cancel a probe and every write key stay silent.
 
 The Kitty RGBA latency chart is a setting, not a key: `kitty_latency = true` under `[app]`.

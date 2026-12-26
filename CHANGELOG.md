@@ -4,6 +4,53 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
+## Unreleased
+
+**Contextual help: the keys come from one table, and `?` opens a help screen that answers for the
+page in view, explains every figure and searches itself**
+
+### Added
+
+- **The help is a screen under the tab bar**: the header, the tabs and the status row stay, and the
+  body holds three sections that `←` and `→` step through. **This page** (full view, live session)
+  says what the page answers, the steps of its main task, what an odd reading means, its keys
+  and the numbers it shows. **Metrics** lists the radio, network and DNS figures and the states a
+  page can show, and says for the selected one what it measures, its unit, how to read it, what
+  a missing value means and where it shows, with its value now; a radio figure carries its class
+  and a ruler. **All keys** lists every key by where it answers.
+- **The limits in Metrics are read from the code**: the radio bands, the replies P95 and P99 need,
+  and the DNS judgement limits. A changed limit changes the text. The radio bands are display
+  bands of this tool, not a 3GPP rule, and the DNS limits are provisional; the help says both.
+- **`Enter` on a number or a sign of This page opens its entry in Metrics.**
+- **`/` searches the open help**: keys, Metrics entries, states, steps and signs, any case, each
+  result named by its section. `↑`/`↓` move the result, `Enter` opens it, `Esc` returns to the row
+  the search began on. Every letter goes to the field, `q` and digits included; the text is
+  never kept.
+
+### Changed
+
+- **Only the window on top takes a key**: a text field, a write in flight, a confirmation, a
+  settled write result, the settings, the help, the event feed, the radio details, then the
+  screen. Keys behind the help, the feed and the radio details no longer reach the tab (preset
+  delete, dump, restart prompt, DNS writes, pause).
+- **Outside the full view a tab key says "this key needs the full view: V"** instead of acting on
+  a tab that is not drawn.
+- **`Esc` closes the window on top before it stops a speed test**, and in a replay before it ends
+  the replay. With the help open in a replay, `j`/`k` and the page keys scroll it.
+- **The settings close on `,`, `S` and `Esc`**, and `q` quits from them. `Ctrl+C` quits from every
+  window, a text field and a confirmation included, and is never typed into a field.
+- **`j`/`k` move only a list the screen draws**: the sample cursor (`j`/`k`, `End`) on Latency and
+  Correlation, `n` on Latency, Correlation and Diagnostics; `PgUp`/`PgDn` scroll the SMS reader on
+  SMS only.
+- **`x` on Bands asks before a merge preset is deleted**, naming it.
+- **`z` is the DNS reset on the status bar** (`D` still works). Where the router hides its DNS
+  setting, `d`, `z` and `D` say so and leave the bar.
+- **`*` and `x` in a replay say why they do nothing.**
+- **The status bar leads with the most specific keys**: a page's own, then its tab's, then the
+  global ones. With the help open it starts with the way out and the sections.
+- **The status bar, the help and `docs/keys.md` are built from one key table**, and tests hold every
+  key the bar or the help names to the handler that answers it.
+
 ## 0.15.0
 
 **DNS Intelligence: the DNS tab and `dns --measure` tell a slow resolver from a slow network,
