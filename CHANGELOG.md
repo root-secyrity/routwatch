@@ -29,6 +29,11 @@ page in view, explains every figure and searches itself**
   result named by its section. `↑`/`↓` move the result, `Enter` opens it, `Esc` returns to the row
   the search began on. Every letter goes to the field, `q` and digits included; the text is
   never kept.
+- **`:` opens the menu of the section's commands** (full view, live and in a replay), built from
+  the key table: each row names its key and what it does, and `asks first` marks a command that
+  reviews or asks before anything is sent or deleted. `Enter`, or the command's own key, closes
+  the menu and presses that key, through the same confirmations as a direct press. The status
+  row names `: menu` where it fits beside the section's own keys.
 
 ### Changed
 

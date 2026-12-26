@@ -10,10 +10,16 @@ in view answers and its keys, with what each figure means and this list a `→` 
 two away, and `/` searches all of it.
 
 Only the window on top takes a key: a text field, then a write in flight, a
-confirmation, a write result, the settings, the help, the event feed and the
-radio details, and the screen itself last. Outside the full view only the keys
-of the "any view" rows answer; a section key says `this key needs the full
-view: V`.
+confirmation, a write result, the settings, the `:` menu, the help, the event
+feed and the radio details, and the screen itself last. Outside the full view
+only the keys of the "any view" rows answer; a section key says `this key
+needs the full view: V`.
+
+`:` in the full view opens the menu of the section's commands, taken from the
+same table: each row names its key, what it does, and `asks first` when a
+review, a typed word or `y` comes before anything is sent or deleted. `Enter`
+on a row, or the row's own key, closes the menu and presses that key, so a
+command chosen there passes the same confirmations as one pressed directly.
 
 The tables below are generated from the key table in `src/keys.rs`, and the
 test `docs_keys_md_is_the_table` fails when they differ, printing the block
@@ -29,6 +35,7 @@ to paste here.
 | `Ctrl+C` | every window; replay too | quit from any window, a text field too; during a write it says why it waits |
 | `0..9 / Tab` | any view; replay too | jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense |
 | `?` | any view; replay too | open this help on the page in view; All keys lists every key |
+| `:` | any tab, full view; replay too | open the menu of this tab's commands; Enter or a command's key runs it |
 | `i` | any view | open the event feed: the session log, newest first |
 | `p` | any view | ping a host from this machine, not through the router (SMS keeps p for its pages) |
 | `e` | any view | write a Markdown report of the last sample (SMS and Device keep e for their extras) |
@@ -245,6 +252,15 @@ to paste here.
 | `- / +` | settings | traffic budget in 10 GiB steps |
 | `i` | settings | include the device identity in the next report, or not |
 | `w` | settings | save the settings to the config file |
+
+### COMMAND MENU (overlay)
+
+| Key | Where | Action |
+|---|---|---|
+| `Esc / :` | command menu; replay too | close the menu |
+| `j k / ↑ ↓` | command menu; replay too | move over the menu's rows |
+| `Enter` | command menu; replay too | close the menu and press the selected command's key, as a direct press would |
+| `a letter` | command menu; replay too | the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here |
 
 ### HELP (overlay)
 

@@ -12,6 +12,7 @@ pub mod help;
 pub mod hosts_view;
 pub mod inbox_view;
 pub mod kitty;
+pub mod menu_view;
 pub mod network;
 pub mod plot;
 pub mod tabs;
@@ -160,6 +161,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.radio_details && app.on_radio_tab() {
         tabs::draw_radio_details(f, area, app);
+    }
+    if app.menu.is_some() {
+        menu_view::draw_menu(f, body, app);
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -817,11 +821,13 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // offers a key the window on top would drop.
     let (own, tail) = crate::keys::status_hints(app);
     let joined = |parts: &[&str]| parts.iter().map(|p| format!(" · {p}")).collect::<String>();
+    // `i events` and `: menu` are discoverability, not a way out: the short
+    // tail keeps only the keys that leave or explain.
     let short_tail = joined(
         &tail
             .iter()
             .copied()
-            .filter(|p| *p != "i events")
+            .filter(|p| *p != "i events" && *p != ": menu")
             .collect::<Vec<_>>(),
     );
     if app.net.replay.is_some() {
@@ -954,8 +960,16 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let hint = own.join(" · ");
-    let wide_tail = joined(&tail);
-    let wide_tail = wide_tail.as_str();
+    // The widest tail names the menu too; without room for it the tail is
+    // the one below, then the short one.
+    let menu_tail = joined(&tail);
+    let wide_tail = joined(
+        &tail
+            .iter()
+            .copied()
+            .filter(|p| *p != ": menu")
+            .collect::<Vec<_>>(),
+    );
     let hint_cols = if hint.is_empty() {
         0
     } else {
@@ -973,13 +987,20 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             | crate::app::Tab::Sms
             | crate::app::Tab::Device
     );
-    let wide_room = if own_keys_first {
-        used + hint_cols + wide_tail.chars().count()
-    } else {
-        used + wide_tail.chars().count() + 6
+    let wide_room = |tail: &str| {
+        if own_keys_first {
+            used + hint_cols + tail.chars().count()
+        } else {
+            used + tail.chars().count() + 6
+        }
     };
-    let tail = if (area.width as usize) > wide_room {
-        wide_tail
+    let width = area.width as usize;
+    // The menu's key takes no room from the section's own keys: it shows
+    // only where the whole hint fits beside it.
+    let tail = if width > used + hint_cols + menu_tail.chars().count() {
+        menu_tail.as_str()
+    } else if width > wide_room(&wide_tail) {
+        wide_tail.as_str()
     } else {
         global_tail
     };
@@ -4673,6 +4694,17 @@ mod tests {
             if !line.contains("i events") {
                 continue;
             }
+            // The widest line names the menu too; `i events` holds on one
+            // step longer, in the line without it.
+            let full = line.clone();
+            let need = crate::ui::widgets::width_of(&full) as u16 + 1;
+            let text = render_to_string(&app, need, 36);
+            assert_eq!(
+                text.lines().last().unwrap_or_default().trim_end(),
+                full,
+                "{tab:?} at {need} columns"
+            );
+            let line = full.replace(" · : menu", "");
             let need = crate::ui::widgets::width_of(&line) as u16 + 1;
             let text = render_to_string(&app, need, 36);
             let status = text.lines().last().unwrap_or_default().trim_end();

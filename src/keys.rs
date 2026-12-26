@@ -8,9 +8,9 @@
 //! ([`table_rows`]) and `docs/keys.md` are built from the same rows.
 //!
 //! Only the top window takes a key ([`top_layer`]): a text field, then a write
-//! in flight, a confirmation, a settled write result, the settings, the help,
-//! the event feed and the radio details, in that order, and the screen itself
-//! last. Outside the full view only the global keys answer; a key that would
+//! in flight, a confirmation, a settled write result, the settings, the `:`
+//! menu, the help, the event feed and the radio details, in that order, and
+//! the screen itself last. Outside the full view only the global keys answer; a key that would
 //! act on the tab says so with [`FULL_VIEW_NOTE`].
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -61,6 +61,18 @@ impl Chord {
     fn rank(self) -> u8 {
         u8::from(!matches!(self, Chord::Key(_)))
     }
+
+    /// The key a hand presses for this chord; none for a typed letter.
+    pub fn key_event(self) -> Option<(KeyCode, KeyModifiers)> {
+        Some(match self {
+            Chord::Key(c) | Chord::Plain(c) => (KeyCode::Char(c), KeyModifiers::NONE),
+            Chord::Shift(c) => (KeyCode::Char(c.to_ascii_uppercase()), KeyModifiers::SHIFT),
+            Chord::Ctrl(c) => (KeyCode::Char(c), KeyModifiers::CONTROL),
+            Chord::Code(KeyCode::BackTab) => (KeyCode::BackTab, KeyModifiers::SHIFT),
+            Chord::Code(k) => (k, KeyModifiers::NONE),
+            Chord::Typed => return None,
+        })
+    }
 }
 
 /// The window that owns the keyboard, top first.
@@ -71,6 +83,7 @@ pub enum KeyLayer {
     Confirm,
     Settled,
     Settings,
+    Menu,
     Help,
     Events,
     RadioDetails,
@@ -115,6 +128,8 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::Settled
     } else if a.settings_open {
         KeyLayer::Settings
+    } else if a.menu.is_some() {
+        KeyLayer::Menu
     } else if a.help {
         KeyLayer::Help
     } else if a.events_open {
@@ -133,6 +148,8 @@ pub enum KeyScope {
     Anywhere,
     /// The screen itself, in any view.
     Global,
+    /// The screen in the full view, on every tab.
+    AnyTab,
     /// The screen in the full view, on these tabs.
     Tabs(&'static [Tab]),
     /// These Network pages in the full view (not Classic).
@@ -150,7 +167,7 @@ impl KeyScope {
     fn rank(self) -> u8 {
         match self {
             KeyScope::Anywhere => 0,
-            KeyScope::Global => 1,
+            KeyScope::Global | KeyScope::AnyTab => 1,
             KeyScope::Tabs(_) | KeyScope::Layers(_) | KeyScope::Replay => 2,
             KeyScope::Pages(_) => 3,
             KeyScope::Topology(_) => 4,
@@ -168,9 +185,24 @@ impl KeyScope {
     fn on_a_tab(self) -> bool {
         matches!(
             self,
-            KeyScope::Tabs(_) | KeyScope::Pages(_) | KeyScope::Topology(_)
+            KeyScope::AnyTab | KeyScope::Tabs(_) | KeyScope::Pages(_) | KeyScope::Topology(_)
         )
     }
+}
+
+/// What the `:` menu makes of a tab row: every row the help lists on a tab
+/// says which it is, so a new one cannot be left out of the menu by silence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuMark {
+    /// Not classified: refused by a test for a row the help lists on a tab.
+    Unmarked,
+    /// Moves, pages or sections: not a command.
+    Nav,
+    /// A command that acts at once.
+    Run,
+    /// A command that asks first: a review, a typed word or `y` comes
+    /// before anything is sent or deleted.
+    Asks,
 }
 
 /// One row of the table.
@@ -192,6 +224,7 @@ pub struct KeyEntry {
     pub full: &'static str,
     /// Also answers in a replay.
     pub replay: bool,
+    pub menu: MenuMark,
 }
 
 const fn row(
@@ -212,6 +245,7 @@ const fn row(
         short,
         full,
         replay: false,
+        menu: MenuMark::Unmarked,
     }
 }
 
@@ -231,6 +265,24 @@ impl KeyEntry {
     /// A second meaning of a listed key in another state: no help row.
     const fn quiet(self) -> Self {
         KeyEntry { full: "", ..self }
+    }
+    const fn nav(self) -> Self {
+        KeyEntry {
+            menu: MenuMark::Nav,
+            ..self
+        }
+    }
+    const fn run(self) -> Self {
+        KeyEntry {
+            menu: MenuMark::Run,
+            ..self
+        }
+    }
+    const fn asks(self) -> Self {
+        KeyEntry {
+            menu: MenuMark::Asks,
+            ..self
+        }
     }
 
     pub fn matches(&self, code: KeyCode, mods: KeyModifiers) -> bool {
@@ -254,6 +306,7 @@ impl KeyEntry {
         let base = match self.scope {
             KeyScope::Anywhere => "every window".to_string(),
             KeyScope::Global => "any view".to_string(),
+            KeyScope::AnyTab => "any tab, full view".to_string(),
             KeyScope::Tabs(ts) => names(ts.iter().map(|t| t.title()).collect()),
             KeyScope::Pages(ps) => format!(
                 "Network {}",
@@ -300,6 +353,7 @@ fn layer_title(l: KeyLayer) -> &'static str {
         KeyLayer::Confirm => "confirmation",
         KeyLayer::Settled => "write result",
         KeyLayer::Settings => "settings",
+        KeyLayer::Menu => "command menu",
         KeyLayer::Help => "help",
         KeyLayer::Events => "event feed",
         KeyLayer::RadioDetails => "radio details",
@@ -323,6 +377,7 @@ fn live_in(e: &KeyEntry, a: &App, layer: KeyLayer, view: View) -> bool {
     let scoped = match e.scope {
         KeyScope::Anywhere => true,
         KeyScope::Global => base,
+        KeyScope::AnyTab => base && full,
         KeyScope::Replay => base && replay,
         KeyScope::Layers(ls) => ls.contains(&layer),
         KeyScope::Tabs(ts) => base && full && ts.contains(&a.tab),
@@ -350,7 +405,17 @@ pub fn active(a: &App) -> impl Iterator<Item = &'static KeyEntry> + '_ {
 /// The row that takes `code` as if the view were `view`: the most specific
 /// one, the first in table order among equals.
 fn taker(a: &App, code: KeyCode, mods: KeyModifiers, view: View) -> Option<&'static KeyEntry> {
-    let layer = top_layer(a);
+    taker_in(a, code, mods, top_layer(a), view)
+}
+
+/// [`taker`] as if `layer` were on top.
+fn taker_in(
+    a: &App,
+    code: KeyCode,
+    mods: KeyModifiers,
+    layer: KeyLayer,
+    view: View,
+) -> Option<&'static KeyEntry> {
     let mut best: Option<&'static KeyEntry> = None;
     for e in KEY_TABLE
         .iter()
@@ -414,6 +479,42 @@ pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
 /// A heading of the `?` list and the rows under it.
 pub type Section = (&'static str, Vec<&'static KeyEntry>);
 
+/// A row of the `:` menu.
+#[derive(Clone, Copy)]
+pub enum MenuRow {
+    /// A command: the row whose key the menu presses.
+    Key(&'static KeyEntry),
+}
+
+impl MenuRow {
+    /// The command's row of the table.
+    pub fn entry(self) -> Option<&'static KeyEntry> {
+        match self {
+            MenuRow::Key(e) => Some(e),
+        }
+    }
+}
+
+/// The commands of the tab in view, as the `:` menu lists them: the rows
+/// marked run or asks that answer now on the screen in the full view, each
+/// only where it is the row its own key reaches, the page's own first.
+pub fn menu_rows(a: &App) -> Vec<MenuRow> {
+    let mut rows: Vec<&'static KeyEntry> = KEY_TABLE
+        .iter()
+        .filter(|e| {
+            matches!(e.menu, MenuMark::Run | MenuMark::Asks)
+                && live_in(e, a, KeyLayer::Base, View::Full)
+                && e.chords
+                    .first()
+                    .and_then(|c| c.key_event())
+                    .and_then(|(code, mods)| taker_in(a, code, mods, KeyLayer::Base, View::Full))
+                    .is_some_and(|t| std::ptr::eq(t, *e))
+        })
+        .collect();
+    rows.sort_by_key(|e| std::cmp::Reverse(e.scope.bar_rank()));
+    rows.into_iter().map(MenuRow::Key).collect()
+}
+
 /// The keys of the page in view, as the help's This page lists them: the rows
 /// that answer there on the screen in the full view, the page's own first, in
 /// the order of the status bar.
@@ -421,7 +522,10 @@ pub fn page_rows(a: &App) -> Vec<&'static KeyEntry> {
     let mut rows: Vec<&'static KeyEntry> = KEY_TABLE
         .iter()
         .filter(|e| {
-            e.scope.on_a_tab() && !e.full.is_empty() && live_in(e, a, KeyLayer::Base, View::Full)
+            e.scope.on_a_tab()
+                && !matches!(e.scope, KeyScope::AnyTab)
+                && !e.full.is_empty()
+                && live_in(e, a, KeyLayer::Base, View::Full)
         })
         .collect();
     rows.sort_by_key(|e| std::cmp::Reverse(e.scope.bar_rank()));
@@ -467,7 +571,12 @@ fn sections(replay: bool) -> Vec<(String, Vec<&'static KeyEntry>)> {
     };
     push(
         "GLOBAL KEYS".into(),
-        pick(&|e| matches!(e.scope, KeyScope::Global | KeyScope::Anywhere)),
+        pick(&|e| {
+            matches!(
+                e.scope,
+                KeyScope::Global | KeyScope::AnyTab | KeyScope::Anywhere
+            )
+        }),
     );
     if replay {
         push(
@@ -501,6 +610,7 @@ fn sections(replay: bool) -> Vec<(String, Vec<&'static KeyEntry>)> {
     }
     for layer in [
         KeyLayer::Settings,
+        KeyLayer::Menu,
         KeyLayer::Help,
         KeyLayer::Events,
         KeyLayer::RadioDetails,
@@ -704,7 +814,7 @@ fn c_preset(a: &App) -> bool {
 // --- shorthands for the table ---
 
 use Chord::{Code, Ctrl, Key, Plain, Shift, Typed};
-use KeyScope::{Anywhere, Global, Layers, Pages, Replay, Tabs, Topology};
+use KeyScope::{AnyTab, Anywhere, Global, Layers, Pages, Replay, Tabs, Topology};
 
 const UP: Chord = Code(KeyCode::Up);
 const DOWN: Chord = Code(KeyCode::Down);
@@ -751,7 +861,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- every window ---
     row(&[Key('q')], "q", Anywhere, "q quit", "quit", "quit (logs out); a letter in a text field, refused while a write is in flight")
         .when(quits)
-        .tail(2)
+        .tail(3)
         .in_replay(),
     row(&[Ctrl('c')], "Ctrl+C", Anywhere, "", "quit", "quit from any window, a text field too; during a write it says why it waits")
         .when(ctrl_quits)
@@ -760,7 +870,10 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(SWITCH, "0..9 / Tab", Global, "", "switch section", "jump to a section (0 is the tenth); Tab and Shift+Tab step; leaves gauges, lite and dense")
         .in_replay(),
     row(&[Key('?')], "?", Global, "? help", "this help", "open this help on the page in view; All keys lists every key")
-        .tail(3)
+        .tail(4)
+        .in_replay(),
+    row(&[Key(':')], ":", AnyTab, ": menu", "command menu", "open the menu of this tab's commands; Enter or a command's key runs it")
+        .tail(2)
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
         .tail(1),
@@ -780,38 +893,59 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[ESC], "Esc", Global, "Esc stop test", "stop the speed test", "stop the running speed test when no window is open")
         .when(speed_running),
     // --- Dashboard ---
-    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dashboard]), "j/k", "move in the clients", "move the row under the cursor in the clients table"),
-    row(&[ENTER], "Enter", Tabs(&[Tab::Dashboard]), "enter open", "open the client", "open that client in the Clients section"),
-    row(&[Plain('s')], "s", Tabs(&[Tab::Dashboard]), "s sort", "sort the clients", "sort the clients table; the order is named in the notice"),
-    row(&[Plain('f')], "f", Tabs(&[Tab::Dashboard]), "f filter", "filter the clients", "narrow the clients table to 5G, 2.4G or all"),
+    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dashboard]), "j/k", "move in the clients", "move the row under the cursor in the clients table")
+        .nav(),
+    row(&[ENTER], "Enter", Tabs(&[Tab::Dashboard]), "enter open", "open the client", "open that client in the Clients section")
+        .run(),
+    row(&[Plain('s')], "s", Tabs(&[Tab::Dashboard]), "s sort", "sort the clients", "sort the clients table; the order is named in the notice")
+        .run(),
+    row(&[Plain('f')], "f", Tabs(&[Tab::Dashboard]), "f filter", "filter the clients", "narrow the clients table to 5G, 2.4G or all")
+        .run(),
     // --- Bands ---
-    row(&[SPACE], "space", Tabs(&[Tab::Bands]), "space tick", "tick a band", "tick or untick the band under the cursor"),
-    row(&[Key('s')], "s", Tabs(&[Tab::Bands]), "s save", "save the merge", "save the ticked bands as a merge preset"),
-    row(&[Key('a')], "a", Tabs(&[Tab::Bands]), "a apply", "apply, then y", "review the ticked merge as a write; y sends it, n or Esc cancels"),
-    row(&[Key('u')], "u", Tabs(&[Tab::Bands]), "u undo", "undo, then y", "review the mask the last apply replaced; y writes it back"),
-    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Bands]), "j/k", "move over bands", "move the cursor over the band list"),
-    row(&[Key('n')], "n", Tabs(&[Tab::Bands]), "n preset", "next preset", "load the next merge preset into the ticks"),
-    row(&[Key('x')], "x", Tabs(&[Tab::Bands]), "x del", "delete, then y", "delete the selected merge preset; it asks with the name first, y deletes"),
-    row(&[Key('m')], "m", Tabs(&[Tab::Bands]), "m mode", "network mode", "cycle the network mode of the next apply"),
-    row(&[Key('o')], "o", Tabs(&[Tab::Bands]), "o nr", "NR option", "cycle the NR option of the next apply"),
+    row(&[SPACE], "space", Tabs(&[Tab::Bands]), "space tick", "tick a band", "tick or untick the band under the cursor")
+        .run(),
+    row(&[Key('s')], "s", Tabs(&[Tab::Bands]), "s save", "save the merge", "save the ticked bands as a merge preset")
+        .run(),
+    row(&[Key('a')], "a", Tabs(&[Tab::Bands]), "a apply", "apply, then y", "review the ticked merge as a write; y sends it, n or Esc cancels")
+        .asks(),
+    row(&[Key('u')], "u", Tabs(&[Tab::Bands]), "u undo", "undo, then y", "review the mask the last apply replaced; y writes it back")
+        .asks(),
+    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Bands]), "j/k", "move over bands", "move the cursor over the band list")
+        .nav(),
+    row(&[Key('n')], "n", Tabs(&[Tab::Bands]), "n preset", "next preset", "load the next merge preset into the ticks")
+        .run(),
+    row(&[Key('x')], "x", Tabs(&[Tab::Bands]), "x del", "delete, then y", "delete the selected merge preset; it asks with the name first, y deletes")
+        .asks(),
+    row(&[Key('m')], "m", Tabs(&[Tab::Bands]), "m mode", "network mode", "cycle the network mode of the next apply")
+        .run(),
+    row(&[Key('o')], "o", Tabs(&[Tab::Bands]), "o nr", "NR option", "cycle the NR option of the next apply")
+        .run(),
     row(&[Key('d')], "d", Tabs(RADIO), "d details", "radio details", "open the radio details, read only")
-        .in_replay(),
+        .in_replay()
+        .run(),
     // --- Traffic and DNS ---
     row(&[Plain('d')], "d", Tabs(&[Tab::Traffic]), "d edit DNS", "type DNS servers", "type the DNS pair the router hands out, then y")
-        .when(dns_shown),
+        .when(dns_shown)
+        .asks(),
     row(&[Key('z'), Shift('d')], "z / D", Tabs(DNS_TABS), "z auto DNS", "back to automatic", "hand out the router's own DNS again, then y; D does the same")
-        .when(dns_shown),
+        .when(dns_shown)
+        .asks(),
     row(&[Key('z'), Key('d')], "d z D", Tabs(DNS_TABS), "", "", "")
         .when(dns_hidden)
         .quiet(),
-    row(&[Key('b')], "b", Tabs(&[Tab::Traffic]), "b reset budget", "reset the budget", "reset the budget baseline (asks first; the router counters stay)"),
+    row(&[Key('b')], "b", Tabs(&[Tab::Traffic]), "b reset budget", "reset the budget", "reset the budget baseline (asks first; the router counters stay)")
+        .asks(),
     // --- Network: every page and Classic ---
-    row(&[Shift('t')], "T", Tabs(NET), "T speed test", "speed test", "speed test through this host; it asks first and spends data"),
+    row(&[Shift('t')], "T", Tabs(NET), "T speed test", "speed test", "speed test through this host; it asks first and spends data")
+        .asks(),
     row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Tabs(NET), "←/→ sub-page", "previous / next page", "previous or next sub-page; leaves Classic")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Key('c')], "c", Tabs(NET), "c Classic", "Classic on / off", "toggle Classic, the single-page layout")
-        .in_replay(),
-    row(&[Key('*')], "*", Tabs(NET), "* rec", "record", "start or stop an interactive recording; a preview or replay says it cannot"),
+        .in_replay()
+        .run(),
+    row(&[Key('*')], "*", Tabs(NET), "* rec", "record", "start or stop an interactive recording; a preview or replay says it cannot")
+        .run(),
     // In a replay these say why they do nothing: there is no live run to
     // record or cancel.
     row(&[Key('*')], "*", Tabs(NET), "", "", "")
@@ -830,116 +964,178 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // Correlation's own keys come before the keys it shares with Latency and
     // Diagnostics: the bar keeps table order within a scope.
     row(&[Key('<'), Key('>'), Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "< > PgUp/Dn", Pages(&[P::Correlation]), "</> event", "previous / next event", "previous or next event; the window follows it")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Key('m')], "m", Pages(&[P::Correlation]), "m lanes", "next lane", "next metric lane in focus")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('f')], "f", Pages(&[P::Correlation]), "f filter", "event filter", "next event filter")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('x')], "x", Pages(PAGES_ALL), "", "", "")
         .when(runs_to_cancel)
         .quiet(),
     row(&[ENTER], "Enter", Pages(&[P::Overview]), "Enter start latency run", "start a latency run", "start the selected latency run")
-        .when(idle),
+        .when(idle)
+        .run(),
     row(&[ENTER], "Enter", Pages(READERS), "Enter start", "start a run", "start a probe run on the selected target")
-        .when(idle),
-    row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "x cancel", "cancel the runs", "cancel the running probe runs; says so when none runs"),
+        .when(idle)
+        .run(),
+    row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "x cancel", "cancel the runs", "cancel the running probe runs; says so when none runs")
+        .run(),
     row(MOVE, "j k / ↑ ↓", Pages(CHARTS), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Code(KeyCode::End)], "End", Pages(CHARTS), "End newest", "back to Live", "back to the newest sample")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Key('w')], "w", Pages(READERS), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('n')], "n", Pages(READERS), "n target", "next target", "next target with the same protocol")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('u')], "u", Pages(READERS), "u host", "type a host", "type a new host to probe")
-        .when(not_replay),
+        .when(not_replay)
+        .run(),
     row(&[Key('m')], "m", Pages(&[P::Latency]), "m mode", "mode of the next run", "mode of the next Enter: manual, periodic, continuous")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('f')], "f", Pages(&[P::Latency]), "f full range", "full range", "scale to the largest reply instead of the robust range")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('a')], "a", Pages(&[P::Diagnostics]), "a attempts", "attempts list", "swap the activity and the attempts list where both do not fit")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(MOVE, "j k / ↑ ↓", Pages(&[P::Speed]), "j/k saved test", "older saved test", "select an older or newer saved speed test")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Code(KeyCode::End)], "End", Pages(&[P::Speed]), "", "newest saved test", "back to the newest saved speed test")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Key('<'), Key('>')], "< >", Pages(&[P::Speed]), "</> inspect interval", "walk the intervals", "walk the intervals of the last run; past either end the inspector closes")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[ESC], "Esc", Pages(&[P::Speed]), "", "says no test runs", "says no speed test is running (Esc stops one that is)")
-        .when(speed_still),
+        .when(speed_still)
+        .nav(),
     // --- Network Topology ---
     row(&[Key('<'), Key('>')], "< >", Topology(&[T::Map]), "</> layer", "previous / next layer", "select the nearest node in the previous or next layer")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(MOVE, "j k / ↑ ↓", Topology(&[T::Map]), "↑/↓ node", "select a node", "select the previous or next node")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(MOVE, "j k / ↑ ↓", Topology(&[T::Host]), "↑/↓ interface", "select an interface", "select the previous or next interface")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[ENTER], "Enter", Topology(&[T::Map]), "Enter inspector", "inspector", "open or close the inspector of the selected node")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[ENTER], "Enter", Topology(&[T::Host]), "Enter exact counters", "exact counters", "show the exact byte counters of the selected interface")
-        .in_replay(),
-    row(&[SPACE], "space", Topology(&[T::Map]), "Space expand", "open a group", "open or close the selected group"),
+        .in_replay()
+        .run(),
+    row(&[SPACE], "space", Topology(&[T::Map]), "Space expand", "open a group", "open or close the selected group")
+        .run(),
     row(&[Code(KeyCode::Backspace)], "Backspace", Topology(&[T::Map]), "Backspace parent", "select the parent", "select the parent of the selected node")
-        .in_replay(),
-    row(&[Key('r')], "r", Topology(&[T::Host]), "r re-read host", "re-read this host", "read this host's interfaces, routes and neighbours again (no router request)"),
+        .in_replay()
+        .nav(),
+    row(&[Key('r')], "r", Topology(&[T::Host]), "r re-read host", "re-read this host", "read this host's interfaces, routes and neighbours again (no router request)")
+        .run(),
     row(&[Key('<'), Key('>')], "< >", Topology(&[T::Path]), "</> segment", "previous / next segment", "select the previous or next path segment")
-        .in_replay(),
+        .in_replay()
+        .nav(),
     row(&[Key('n')], "n", Topology(&[T::Path]), "n destination", "next destination", "next destination")
-        .in_replay(),
-    row(&[Key('g')], "g", Topology(&[T::Path]), "g tracepath", "run tracepath", "run tracepath once to the selected target"),
-    row(&[Key('x')], "x", Topology(&[T::Path]), "x cancel", "cancel tracepath", "cancel the running tracepath; says so when none runs"),
+        .in_replay()
+        .run(),
+    row(&[Key('g')], "g", Topology(&[T::Path]), "g tracepath", "run tracepath", "run tracepath once to the selected target")
+        .run(),
+    row(&[Key('x')], "x", Topology(&[T::Path]), "x cancel", "cancel tracepath", "cancel the running tracepath; says so when none runs")
+        .run(),
     row(&[Key('x')], "x", Topology(&[T::Map, T::Host]), "", "", "")
         .when(tracing)
         .quiet(),
     row(&[Key('b')], "b", Topology(&[T::Map, T::Host, T::Path]), "b legend", "evidence legend", "show or hide the evidence legend")
-        .in_replay(),
+        .in_replay()
+        .run(),
     row(&[Key('z')], "z", Topology(&[T::Map, T::Host, T::Path]), "z view", "MAP, HOST, PATH", "switch between MAP, HOST and PATH")
-        .in_replay(),
+        .in_replay()
+        .run(),
     // --- Clients ---
-    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Clients]), "j/k", "move over clients", "move the cursor over the clients"),
-    row(&[Key('/')], "/", Tabs(&[Tab::Clients]), "/ search", "search", "search name, IP or MAC (case-insensitive substring)"),
-    row(&[Plain('f')], "f", Tabs(&[Tab::Clients]), "f filter", "filter", "show all, Wi-Fi, LAN, 5G or 2.4G rows"),
-    row(&[Plain('s')], "s", Tabs(&[Tab::Clients]), "s sort", "sort", "sort by name, IP, band or time"),
-    row(&[Key('c')], "c", Tabs(&[Tab::Clients]), "c copy mac", "copy the MAC", "copy the MAC (or the IP) of the selected client"),
+    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Clients]), "j/k", "move over clients", "move the cursor over the clients")
+        .nav(),
+    row(&[Key('/')], "/", Tabs(&[Tab::Clients]), "/ search", "search", "search name, IP or MAC (case-insensitive substring)")
+        .run(),
+    row(&[Plain('f')], "f", Tabs(&[Tab::Clients]), "f filter", "filter", "show all, Wi-Fi, LAN, 5G or 2.4G rows")
+        .run(),
+    row(&[Plain('s')], "s", Tabs(&[Tab::Clients]), "s sort", "sort", "sort by name, IP, band or time")
+        .run(),
+    row(&[Key('c')], "c", Tabs(&[Tab::Clients]), "c copy mac", "copy the MAC", "copy the MAC (or the IP) of the selected client")
+        .run(),
     row(&[ESC], "Esc", Tabs(&[Tab::Clients]), "Esc clear", "clear search, filter", "clear the search and the filter")
-        .when(clients_narrowed),
+        .when(clients_narrowed)
+        .run(),
     // --- SMS ---
-    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Sms]), "j/k", "move over messages", "move the cursor over the inbox rows; it wraps at both ends"),
-    row(&[ENTER, Key('o')], "Enter / o", Tabs(&[Tab::Sms]), "Enter open", "open a message", "open the message under the cursor; opening never marks it read"),
+    row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Sms]), "j/k", "move over messages", "move the cursor over the inbox rows; it wraps at both ends")
+        .nav(),
+    row(&[ENTER, Key('o')], "Enter / o", Tabs(&[Tab::Sms]), "Enter open", "open a message", "open the message under the cursor; opening never marks it read")
+        .run(),
     row(&[ESC], "Esc", Tabs(&[Tab::Sms]), "", "close the message", "close the open message")
-        .when(sms_closable),
+        .when(sms_closable)
+        .run(),
     row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Tabs(&[Tab::Sms]), "", "scroll the message", "scroll the open message by eight lines")
-        .when(sms_reading),
-    row(&[SPACE], "space", Tabs(&[Tab::Sms]), "space mark", "mark / unmark", "mark or unmark the row under the cursor"),
-    row(&[Key('a')], "a", Tabs(&[Tab::Sms]), "a all", "mark every row", "mark every row on the page; again clears them"),
-    row(&[Key('d')], "d", Tabs(&[Tab::Sms]), "d delete", "delete, then y", "delete the marked rows (or the one under the cursor); y confirms"),
-    row(&[Key('m')], "m", Tabs(&[Tab::Sms]), "m read", "mark read, then y", "mark the open message read on the device; only this key does"),
-    row(&[Key('n')], "n", Tabs(&[Tab::Sms]), "n page", "next page", "next inbox page of twenty"),
-    row(&[Plain('p')], "p", Tabs(&[Tab::Sms]), "p page", "previous page", "previous inbox page"),
-    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Sms]), "R inbox", "read the inbox", "read the inbox now; the SIM state and the data switch come with it"),
+        .when(sms_reading)
+        .nav(),
+    row(&[SPACE], "space", Tabs(&[Tab::Sms]), "space mark", "mark / unmark", "mark or unmark the row under the cursor")
+        .run(),
+    row(&[Key('a')], "a", Tabs(&[Tab::Sms]), "a all", "mark every row", "mark every row on the page; again clears them")
+        .run(),
+    row(&[Key('d')], "d", Tabs(&[Tab::Sms]), "d delete", "delete, then y", "delete the marked rows (or the one under the cursor); y confirms")
+        .asks(),
+    row(&[Key('m')], "m", Tabs(&[Tab::Sms]), "m read", "mark read, then y", "mark the open message read on the device; only this key does")
+        .asks(),
+    row(&[Key('n')], "n", Tabs(&[Tab::Sms]), "n page", "next page", "next inbox page of twenty")
+        .nav(),
+    row(&[Plain('p')], "p", Tabs(&[Tab::Sms]), "p page", "previous page", "previous inbox page")
+        .nav(),
+    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Sms]), "R inbox", "read the inbox", "read the inbox now; the SIM state and the data switch come with it")
+        .run(),
     // --- Device ---
-    row(&[Key('x')], "x", Tabs(&[Tab::Device]), "x dump json", "dump to JSON", "dump every endpoint to a JSON file"),
-    row(&[Key('b')], "b", Tabs(&[Tab::Device]), "b restart", "restart (type REBOOT)", "restart the router; type REBOOT to confirm"),
-    row(&[Shift('w')], "W", Tabs(&[Tab::Device]), "W renew", "renew the WAN address", "renew the WAN address, then y; the connection drops for a few seconds"),
-    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Device]), "R extras", "read the extras", "read the SIM state, the data switch and the Wi-Fi radios now"),
-    row(&[Plain('f'), Shift('f')], "f / F", Tabs(&[Tab::Device]), "f/F wifi", "Wi-Fi radio 1 / 2", "switch the first or second Wi-Fi radio, then y; read back to verify"),
+    row(&[Key('x')], "x", Tabs(&[Tab::Device]), "x dump json", "dump to JSON", "dump every endpoint to a JSON file")
+        .run(),
+    row(&[Key('b')], "b", Tabs(&[Tab::Device]), "b restart", "restart (type REBOOT)", "restart the router; type REBOOT to confirm")
+        .asks(),
+    row(&[Shift('w')], "W", Tabs(&[Tab::Device]), "W renew", "renew the WAN address", "renew the WAN address, then y; the connection drops for a few seconds")
+        .asks(),
+    row(&[Key('e'), Shift('r')], "e / R", Tabs(&[Tab::Device]), "R extras", "read the extras", "read the SIM state, the data switch and the Wi-Fi radios now")
+        .run(),
+    row(&[Plain('f'), Shift('f')], "f / F", Tabs(&[Tab::Device]), "f/F wifi", "Wi-Fi radio 1 / 2", "switch the first or second Wi-Fi radio, then y; read back to verify")
+        .asks(),
     // --- DNS ---
-    row(&[Key('m')], "m", Tabs(&[Tab::Dns]), "m measure", "measure DNS", "time this host's DNS server (about 30 queries, sent only by this key)"),
-    row(&[Key('x')], "x", Tabs(&[Tab::Dns]), "x stop", "stop the run", "stop the DNS measurement and keep the last result; says so when none runs"),
-    row(&[Key('n')], "n", Tabs(&[Tab::Dns]), "n test name", "set the test name", "type the domain name the measurement asks for"),
+    row(&[Key('m')], "m", Tabs(&[Tab::Dns]), "m measure", "measure DNS", "time this host's DNS server (about 30 queries, sent only by this key)")
+        .run(),
+    row(&[Key('x')], "x", Tabs(&[Tab::Dns]), "x stop", "stop the run", "stop the DNS measurement and keep the last result; says so when none runs")
+        .run(),
+    row(&[Key('n')], "n", Tabs(&[Tab::Dns]), "n test name", "set the test name", "type the domain name the measurement asks for")
+        .run(),
     row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dns]), "j/k choose", "choose a preset", "move over the DNS presets")
-        .when(dns_shown),
+        .when(dns_shown)
+        .nav(),
     row(&[ENTER, Key('a')], "Enter / a", Tabs(&[Tab::Dns]), "Enter apply", "apply, then y", "apply the selected preset as a write; the Custom row opens the field")
-        .when(dns_shown),
+        .when(dns_shown)
+        .asks(),
     row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "type the DNS pair the router hands out, then y")
-        .when(dns_shown),
+        .when(dns_shown)
+        .asks(),
     row(&[Key('j'), Key('k'), DOWN, UP, ENTER, Key('a')], "j k Enter a", Tabs(&[Tab::Dns]), "", "", "")
         .when(dns_hidden)
         .quiet(),
     // --- Align ---
-    row(&[Key('h')], "h", Tabs(&[Tab::Align]), "h scale", "strip scale", "draw the strip against the window's own reads or the whole SINR range"),
+    row(&[Key('h')], "h", Tabs(&[Tab::Align]), "h scale", "strip scale", "draw the strip against the window's own reads or the whole SINR range")
+        .run(),
     // --- replay ---
     row(&[SPACE], "space", Replay, "Space pause", "pause / resume", "pause or resume the replay"),
     row(&[Key('.')], ".", Replay, ". step", "one frame", "one frame forward while paused")
@@ -953,6 +1149,15 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('-'), Key('+')], "- / +", Layers(&[KeyLayer::Settings]), "- + budget", "budget ±10 GiB", "traffic budget in 10 GiB steps"),
     row(&[Key('i')], "i", Layers(&[KeyLayer::Settings]), "i identity", "report identity", "include the device identity in the next report, or not"),
     row(&[Key('w')], "w", Layers(&[KeyLayer::Settings]), "w save", "save", "save the settings to the config file"),
+    // --- the command menu ---
+    row(&[ESC, Key(':')], "Esc / :", Layers(&[KeyLayer::Menu]), "Esc close", "close", "close the menu")
+        .in_replay(),
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Menu]), "↑/↓ move", "move", "move over the menu's rows")
+        .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Menu]), "Enter run", "run the row", "close the menu and press the selected command's key, as a direct press would")
+        .in_replay(),
+    row(&[Typed], "a letter", Layers(&[KeyLayer::Menu]), "", "run that command", "the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here")
+        .in_replay(),
     // --- help ---
     // Closing and the sections lead: a narrow status row keeps its first hints.
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
@@ -1139,6 +1344,41 @@ mod tests {
                 assert!(listed, "{} {c:?} has no listed row", q.keys);
             }
         }
+    }
+
+    #[test]
+    fn every_listed_tab_row_has_a_menu_mark() {
+        // A tab row the help lists says whether the `:` menu offers it; a
+        // window's row or a global one never appears there.
+        for e in KEY_TABLE.iter().filter(|e| !e.full.is_empty()) {
+            let tab_row = matches!(
+                e.scope,
+                KeyScope::Tabs(_) | KeyScope::Pages(_) | KeyScope::Topology(_)
+            );
+            if tab_row {
+                assert_ne!(e.menu, MenuMark::Unmarked, "{} ({})", e.keys, e.place());
+            } else {
+                assert_eq!(e.menu, MenuMark::Unmarked, "{} ({})", e.keys, e.place());
+            }
+        }
+    }
+
+    #[test]
+    fn the_menu_lists_commands_of_the_tab_only() {
+        let mut a = app();
+        a.tab = Tab::Traffic;
+        let keys: Vec<&str> = menu_rows(&a)
+            .iter()
+            .map(|r| match r {
+                MenuRow::Key(e) => e.keys,
+            })
+            .collect();
+        assert_eq!(keys, ["d", "b", "z / D"]);
+        // A movement key is no command.
+        a.tab = Tab::Clients;
+        assert!(menu_rows(&a)
+            .iter()
+            .all(|r| !matches!(r, MenuRow::Key(e) if e.menu == MenuMark::Nav)));
     }
 
     #[test]

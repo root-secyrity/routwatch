@@ -4329,6 +4329,37 @@ enum ReplayKey {
     Nothing,
 }
 
+/// A key in the `:` menu: closing and moving are done here; a command
+/// closes the menu and comes back as the key to press, for the caller's own
+/// handler (the live screen's or the replay's).
+fn menu_step(app: &mut App, k: KeyEvent) -> Option<KeyEvent> {
+    let rows = routwatch::keys::menu_rows(app);
+    let menu = app.menu.as_mut()?;
+    match normalise_key(k.code) {
+        KeyCode::Esc | KeyCode::Char(':') => app.menu = None,
+        KeyCode::Char('j') | KeyCode::Down => menu.step(1, rows.len()),
+        KeyCode::Char('k') | KeyCode::Up => menu.step(-1, rows.len()),
+        KeyCode::Enter => {
+            let entry = rows.get(menu.sel)?.entry()?;
+            let (code, mods) = entry.chords.first()?.key_event()?;
+            app.menu = None;
+            return Some(KeyEvent::new(code, mods));
+        }
+        // The key of a command does what Enter on its row does.
+        _ => {
+            if rows
+                .iter()
+                .filter_map(|r| r.entry())
+                .any(|e| e.matches(k.code, k.modifiers))
+            {
+                app.menu = None;
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
 /// The keys of a replay. There is no router and no worker behind it, so only
 /// the keys that read the recording answer, through the same table and the
 /// same windows as the live screen: Esc closes the window on top before it
@@ -4366,10 +4397,17 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
             radio_details_key(app, code);
             return ReplayKey::Draw;
         }
+        KeyLayer::Menu => {
+            return match menu_step(app, k) {
+                Some(run) => replay_key(app, run),
+                None => ReplayKey::Draw,
+            };
+        }
         _ => {}
     }
     match code {
         KeyCode::Esc => return ReplayKey::Quit,
+        KeyCode::Char(':') => app.open_menu(),
         KeyCode::Char(' ') => app.replay_paused = !app.replay_paused,
         KeyCode::Char('.') => return ReplayKey::Step,
         KeyCode::Char('?') => help_open(app),
@@ -5258,6 +5296,14 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             settings_key(app, code, tx);
             return;
         }
+        // A command chosen in the menu is pressed after the menu closes, so
+        // it meets the same table, confirmations and reviews as a direct key.
+        KeyLayer::Menu => {
+            if let Some(run) = menu_step(app, k) {
+                handle_key(app, run, tx);
+            }
+            return;
+        }
         // The help keeps its window over the section in view: Tab and the
         // digits move both, so it shows the new section's keys.
         KeyLayer::Help => {
@@ -5303,6 +5349,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // The screen itself. `Esc` stops a running test before a section reads it.
     if app.speed_running && code == KeyCode::Esc {
         app.cancel_speed_test();
+        return;
+    }
+    if code == KeyCode::Char(':') {
+        app.open_menu();
         return;
     }
     if app.tab == Tab::Bands && code == KeyCode::Char('u') {

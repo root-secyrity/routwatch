@@ -50,6 +50,7 @@ mod test_env;
 pub mod theme;
 pub mod ui;
 pub mod usage;
+pub mod viewers;
 pub mod watch;
 pub mod worker;
 pub mod write;

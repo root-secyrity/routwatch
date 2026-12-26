@@ -1034,6 +1034,8 @@ pub struct App {
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
     pub settings_open: bool,
+    /// The `:` menu of the tab in view, while it is open.
+    pub menu: Option<crate::viewers::MenuState>,
     /// The merge preset `x` asked about: `y` deletes it, `n` or Esc keeps it.
     pub preset_delete: Option<usize>,
     /// A replay waits on this frame until space is pressed again.
@@ -1278,6 +1280,7 @@ impl App {
             events_paused: false,
             events_back: 0,
             settings_open: false,
+            menu: None,
             preset_delete: None,
             replay_paused: false,
             config_path: None,
@@ -3688,6 +3691,14 @@ impl App {
             .as_ref()
             .filter(|(_, at)| at.elapsed().as_secs() < 8)
             .map(|(m, _)| m.as_str())
+    }
+
+    /// `:` on the screen: the menu of this tab's commands, on its first row.
+    pub fn open_menu(&mut self) {
+        self.menu = Some(crate::viewers::MenuState {
+            sel: 0,
+            rows_at_open: crate::keys::menu_rows(self).len(),
+        });
     }
 
     pub fn open_input(&mut self, kind: InputKind) {

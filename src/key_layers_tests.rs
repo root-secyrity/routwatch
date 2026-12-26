@@ -750,6 +750,13 @@ fn contexts() -> Vec<Ctx> {
                 a.radio_details = true;
             }),
         ),
+        (
+            "replay menu on Latency",
+            Box::new(|a: &mut App| {
+                net(1, T::Map)(a);
+                a.open_menu();
+            }),
+        ),
     ];
     for (name, setup) in replays {
         out.push(Ctx {
@@ -763,7 +770,25 @@ fn contexts() -> Vec<Ctx> {
             size: (120, 40),
         });
     }
+    out.extend(menu_contexts());
     out.extend(help_section_contexts());
+    out
+}
+
+/// The `:` menu open on tabs with commands of each kind, and on a Network
+/// page where `w` is a command, so a typed letter has one to run.
+fn menu_contexts() -> Vec<Ctx> {
+    let mut out = Vec::new();
+    for tab in [Tab::Dashboard, Tab::Traffic, Tab::Clients] {
+        out.push(ctx(format!("menu on {tab:?}"), move |a| {
+            a.select_tab(tab);
+            a.open_menu();
+        }));
+    }
+    out.push(ctx("menu on Latency", |a| {
+        net(1, routwatch::network::view::TopoView::Map)(a);
+        a.open_menu();
+    }));
     out
 }
 
@@ -859,7 +884,7 @@ fn unseen(a: &App) -> String {
             (a.band_cursor, a.help_off, a.help_part, a.radio_details_off),
             (a.help_detail, a.help_hit, a.help_back),
             (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
-            a.replay_paused,
+            (a.replay_paused, &a.menu),
         )
     )
 }
@@ -1504,5 +1529,171 @@ fn replay_record_and_cancel_say_why_they_do_nothing() {
             Some(said),
             "page {page} {view:?} {k}"
         );
+    }
+}
+
+// --- the `:` menu ---
+
+/// What a run of keys leaves behind in `c`: the frame without its clocks and
+/// digits, the notice, the unseen state, the quit flag, the kinds of the
+/// commands sent, and the replay's answer to the last key.
+type Outcome = (
+    String,
+    Option<String>,
+    String,
+    bool,
+    Vec<String>,
+    Option<String>,
+);
+
+fn outcome(c: &Ctx, keys: &[KeyEvent]) -> Outcome {
+    let (w, h) = c.size;
+    let mut a = build(c);
+    let _ = routwatch::ui::render_to_string(&a, w, h);
+    let (tx, rx) = channel();
+    let mut last = None;
+    for k in keys {
+        if c.replay {
+            last = Some(format!("{:?}", replay_key(&mut a, *k)));
+        } else {
+            handle_key(&mut a, *k, &tx);
+        }
+    }
+    // A dump's file name and a notice carry the second they were made in.
+    let no_digits = |s: String| s.replace(|c: char| c.is_ascii_digit(), "#");
+    let frame = no_digits(timeless(&routwatch::ui::render_to_string(&a, w, h)));
+    let sent = rx
+        .try_iter()
+        .map(|c| {
+            let s = format!("{c:?}");
+            s.split(['(', ' ', '{'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    let note = a.notice.clone().map(|n| no_digits(n.0));
+    (frame, note, unseen(&a), a.quit, sent, last)
+}
+
+/// Choosing a command in the menu, by Enter on its row or by its key, acts
+/// as the key pressed on the screen: the same frame, notice, state, quit
+/// flag and commands to the worker, live and in a replay, on every tab,
+/// Network page and Topology view the sweeps press keys in.
+#[test]
+fn menu_commands_act_as_their_keys() {
+    let colon = ch(':');
+    let mut checked = 0;
+    for c in contexts() {
+        let probe = build(&c);
+        if probe.view != View::Full || keys::top_layer(&probe) != keys::KeyLayer::Base {
+            continue;
+        }
+        let rows = keys::menu_rows(&probe);
+        for (i, row) in rows.iter().enumerate() {
+            let e = row.entry().expect("a command row");
+            let (code, mods) = e.chords[0].key_event().expect("a pressable chord");
+            let direct = KeyEvent::new(code, mods);
+            let want = outcome(&c, &[direct]);
+            let mut by_enter = vec![colon];
+            by_enter.extend(std::iter::repeat_n(ch('j'), i));
+            by_enter.push(key(KeyCode::Enter));
+            assert_eq!(
+                outcome(&c, &by_enter),
+                want,
+                "{}: Enter on {}",
+                c.name,
+                e.keys
+            );
+            if matches!(code, KeyCode::Char(_)) {
+                assert_eq!(
+                    outcome(&c, &[colon, direct]),
+                    want,
+                    "{}: {} typed in the menu",
+                    c.name,
+                    e.keys
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked} commands checked");
+}
+
+/// Inside the menu Tab and the digits do nothing, q and Ctrl+C quit, and
+/// outside the full view `:` says why it does nothing. The narrow status
+/// rows keep their tail without the menu's key.
+#[test]
+fn the_menu_holds_its_keys() {
+    let (tx, rx) = channel();
+    for k in [key(KeyCode::Tab), ch('3'), ch('0')] {
+        let mut a = app();
+        a.select_tab(Tab::Traffic);
+        a.open_menu();
+        let before = (a.menu.clone(), a.tab);
+        press(&mut a, &tx, k);
+        assert_eq!((a.menu.clone(), a.tab), before, "{k:?}");
+    }
+    for k in [ch('q'), ctrl_c()] {
+        let mut a = app();
+        a.open_menu();
+        press(&mut a, &tx, k);
+        assert!(a.quit, "{k:?}");
+    }
+    let mut a = app();
+    a.view = View::Gauges;
+    press(&mut a, &tx, ch(':'));
+    assert!(a.menu.is_none());
+    assert_eq!(a.notice.map(|n| n.0).as_deref(), Some(keys::FULL_VIEW_NOTE));
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    for (w, h) in [(24u16, 6u16), (60, 24)] {
+        for tab in Tab::ALL {
+            let mut a = app();
+            a.select_tab(tab);
+            let row = status_row(&a, w, h);
+            assert!(!row.contains(": menu"), "{tab:?} {w}x{h}: {row}");
+        }
+    }
+    // A wide row names it.
+    let mut a = app();
+    a.select_tab(Tab::Traffic);
+    assert!(status_row(&a, 212, 40).contains(" · : menu · q quit"));
+}
+
+/// The menu's rows are drawn whole at every size it is opened at.
+#[test]
+fn the_menu_draws_whole_rows() {
+    for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+        for tab in Tab::ALL {
+            let mut a = rich();
+            a.select_tab(tab);
+            a.open_menu();
+            let frame = routwatch::ui::render_to_string(&a, w, h);
+            let rows = keys::menu_rows(&a);
+            let first = rows.first().and_then(|r| r.entry());
+            if let Some(e) = first {
+                let line = frame
+                    .lines()
+                    .find(|l| l.contains(e.short))
+                    .unwrap_or_else(|| panic!("{tab:?} {w}x{h}: {} not drawn\n{frame}", e.short));
+                // The row inside the box: between the borders around it.
+                let cells: Vec<char> = line.chars().collect();
+                let at = line[..line.find(e.short).unwrap()].chars().count();
+                let left = cells[..at].iter().rposition(|c| *c == '│').unwrap_or(0);
+                let right = cells[at..]
+                    .iter()
+                    .position(|c| *c == '│')
+                    .map_or(cells.len(), |p| at + p);
+                let line: String = cells[left..right].iter().collect();
+                assert!(!line.contains('…'), "{tab:?} {w}x{h}: {line}");
+                let tag = if e.menu == keys::MenuMark::Asks {
+                    "asks first"
+                } else {
+                    "run"
+                };
+                assert!(line.contains(tag), "{tab:?} {w}x{h}: {line}");
+            }
+            assert!(frame.contains("MENU"), "{tab:?} {w}x{h}\n{frame}");
+        }
     }
 }
