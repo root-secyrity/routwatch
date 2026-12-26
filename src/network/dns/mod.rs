@@ -19,7 +19,7 @@ pub use run::{
 pub use session::DnsSession;
 pub use verdict::{
     is_public_addr, judge_dns, network_reading, DnsConfidence, DnsJudgement, DnsReading,
-    DnsVerdict, DnsVersus,
+    DnsVerdict, DnsVersus, MIN_REPLIES, SLOW_MS, SLOW_RATIO, SURE_ANSWERS, WINDOW_MS,
 };
 pub use wire::{check_test_name, decode_reply, encode_query, DnsDecoded, DnsOutcome, DnsQuestion};
 

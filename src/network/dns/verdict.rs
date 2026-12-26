@@ -11,15 +11,15 @@ use serde::Serialize;
 use std::net::IpAddr;
 
 /// How far a Latency reply may lie from the end of the run.
-const WINDOW_MS: u64 = 15 * 60 * 1000;
+pub const WINDOW_MS: u64 = 15 * 60 * 1000;
 /// Replies a Latency stream needs before its median counts.
-const MIN_REPLIES: usize = 5;
+pub const MIN_REPLIES: usize = 5;
 /// A median above this is slow.
-const SLOW_MS: f64 = 150.0;
+pub const SLOW_MS: f64 = 150.0;
 /// DNS is slow only above this many times the network.
-const SLOW_RATIO: f64 = 2.0;
+pub const SLOW_RATIO: f64 = 2.0;
 /// Answers each group needs for a sure judgement.
-const SURE_ANSWERS: usize = 8;
+pub const SURE_ANSWERS: usize = 8;
 
 /// What the Latency history says about the way out of the local network.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]

@@ -4998,24 +4998,27 @@ fn help_open(app: &mut App) {
 }
 
 /// The help follows a tab switch or a change of section: This page from its
-/// first row, All keys from the tab's heading.
+/// first row, Metrics on the entry it holds (its first on a change of
+/// section), All keys from the tab's heading. An explanation starts at its
+/// first line.
 fn help_follow(app: &mut App) {
     use routwatch::app::HelpPart;
-    if !routwatch::keys::help_has_page(app) {
-        app.help_part = HelpPart::Keys;
-    }
+    app.help_part = routwatch::ui::help::shown_part(app);
+    let rows = routwatch::ui::help::selectable_rows(app);
+    let first = rows.iter().position(|s| *s).unwrap_or(0) as u16;
     app.help_off = match app.help_part {
-        HelpPart::Page => {
-            let rows = routwatch::ui::help::selectable_rows(app);
-            rows.iter().position(|s| *s).unwrap_or(0) as u16
-        }
+        HelpPart::Page => first,
+        HelpPart::Metrics if rows.get(app.help_off as usize) == Some(&true) => app.help_off,
+        HelpPart::Metrics => first,
         HelpPart::Keys => help_section(app),
     };
-    // This page starts at its answer; All keys at the tab's heading.
+    // This page and Metrics start at the top; All keys at the tab's heading.
     app.help_top.set(match app.help_part {
-        HelpPart::Page => 0,
+        HelpPart::Page | HelpPart::Metrics => 0,
         HelpPart::Keys => routwatch::ui::help::TOP_OF_SECTION,
     });
+    app.help_detail = 0;
+    app.help_detail_left.set(0);
 }
 
 /// The keys the help screen owns; false for a key it leaves to the tab switch.
@@ -5027,13 +5030,26 @@ fn help_key(app: &mut App, code: KeyCode) -> bool {
         KeyCode::PageDown => help_move(app, page),
         KeyCode::PageUp => help_move(app, -page),
         KeyCode::Char('?') | KeyCode::Esc => app.help = false,
-        KeyCode::Left | KeyCode::Right if routwatch::keys::help_has_page(app) => {
-            use routwatch::app::HelpPart;
-            app.help_part = match app.help_part {
-                HelpPart::Page => HelpPart::Keys,
-                HelpPart::Keys => HelpPart::Page,
+        KeyCode::Left | KeyCode::Right => {
+            let parts = routwatch::ui::help::offered_parts(app);
+            let now = routwatch::ui::help::shown_part(app);
+            let at = parts.iter().position(|p| *p == now).unwrap_or(0);
+            let next = if code == KeyCode::Right {
+                (at + 1) % parts.len()
+            } else {
+                (at + parts.len() - 1) % parts.len()
             };
+            app.help_part = parts[next];
+            // A change of section starts on its first row.
+            app.help_off = 0;
             help_follow(app);
+        }
+        KeyCode::Enter if routwatch::keys::help_enter_opens(app) => {
+            if let Some(id) = routwatch::ui::help::selected_metric(app) {
+                app.help_part = routwatch::app::HelpPart::Metrics;
+                app.help_off = routwatch::ui::help::metric_row(id);
+                help_follow(app);
+            }
         }
         _ => return false,
     }
@@ -5530,28 +5546,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
 /// Move the help selection by `delta` selectable rows, headings skipped, and
 /// stop on the first and the last one.
 fn help_move(app: &mut App, delta: i16) {
-    let rows = routwatch::ui::help::selectable_rows(app);
-    let mut at = (app.help_off as usize).min(rows.len().saturating_sub(1));
-    // Start where the screen shows the selection: on this row or the next one
-    // it can take.
-    if let Some(i) = (at..rows.len())
-        .find(|i| rows[*i])
-        .or_else(|| (0..at).rev().find(|i| rows[*i]))
-    {
-        at = i;
-    }
-    for _ in 0..delta.unsigned_abs() {
-        let next = if delta > 0 {
-            (at + 1..rows.len()).find(|i| rows[*i])
-        } else {
-            (0..at).rev().find(|i| rows[*i])
-        };
-        match next {
-            Some(n) => at = n,
-            None => break,
-        }
-    }
-    app.help_off = at as u16;
+    routwatch::ui::help::step_selection(app, delta);
 }
 
 /// Letters are matched case-insensitively: `v` must do what `V` does, like the
@@ -6496,17 +6491,17 @@ mod key_tests {
         assert!(!app.events_open, "Esc closed the feed");
     }
 
-    /// `?` opens This page in the full view; `→` moves to All keys.
+    /// `?` opens This page in the full view; `←` steps back to All keys.
     fn open_all_keys(app: &mut App, tx: &std::sync::mpsc::Sender<WorkerCmd>) {
         handle_key(app, key(KeyCode::Char('?')), tx);
         assert_eq!(app.help_part, routwatch::app::HelpPart::Page);
-        handle_key(app, key(KeyCode::Right), tx);
+        handle_key(app, key(KeyCode::Left), tx);
         assert_eq!(app.help_part, routwatch::app::HelpPart::Keys);
     }
 
     /// Outside the full view and in a replay `?` opens All keys and says what
-    /// works there; This page is not offered, so `←` and `→` do nothing. In the
-    /// full view `?` opens This page.
+    /// works there; This page is not offered, so `←` and `→` step between
+    /// Metrics and All keys. In the full view `?` opens This page.
     #[test]
     fn help_opens_on_all_keys_outside_the_full_view() {
         use routwatch::app::HelpPart;
@@ -6523,7 +6518,9 @@ mod key_tests {
             );
             assert!(!frame.contains("This page"), "{view:?}\n{frame}");
             handle_key(&mut app, key(KeyCode::Right), &tx);
-            assert_eq!(app.help_part, HelpPart::Keys, "{view:?}: → did something");
+            assert_eq!(app.help_part, HelpPart::Metrics, "{view:?}");
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+            assert_eq!(app.help_part, HelpPart::Keys, "{view:?}: → wraps");
         }
         let mut app = bare_app();
         app.net.replay = Some(Default::default());
@@ -6539,13 +6536,105 @@ mod key_tests {
             "{frame}"
         );
         super::replay_key(&mut app, key(KeyCode::Left));
-        assert_eq!(app.help_part, HelpPart::Keys, "← in a replay");
+        assert_eq!(app.help_part, HelpPart::Metrics, "← in a replay");
         let mut app = bare_app();
         handle_key(&mut app, key(KeyCode::Char('?')), &tx);
         assert_eq!(
             app.help_part,
             HelpPart::Page,
             "the full view opens This page"
+        );
+    }
+
+    /// `←` and `→` step through the offered sections and wrap: This page,
+    /// Metrics, All keys in the full view; Metrics and All keys outside it and
+    /// in a replay. A tab switch keeps Metrics and its entry.
+    #[test]
+    fn the_section_keys_cycle_everywhere() {
+        use routwatch::app::HelpPart::{Keys, Metrics, Page};
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        for want in [Metrics, Keys, Page] {
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+            assert_eq!(app.help_part, want);
+        }
+        for want in [Keys, Metrics, Page] {
+            handle_key(&mut app, key(KeyCode::Left), &tx);
+            assert_eq!(app.help_part, want);
+        }
+        handle_key(&mut app, key(KeyCode::Right), &tx);
+        handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+        let entry = app.help_off;
+        handle_key(&mut app, key(KeyCode::Char('3')), &tx);
+        assert_eq!(
+            (app.help_part, app.help_off),
+            (Metrics, entry),
+            "a tab switch"
+        );
+        let mut app = bare_app();
+        app.view = View::Gauges;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        for want in [Metrics, Keys, Metrics] {
+            handle_key(&mut app, key(KeyCode::Right), &tx);
+            assert_eq!(app.help_part, want, "Gauges");
+        }
+        let mut app = bare_app();
+        app.net.replay = Some(Default::default());
+        super::replay_key(&mut app, key(KeyCode::Char('?')));
+        for want in [Metrics, Keys] {
+            super::replay_key(&mut app, key(KeyCode::Right));
+            assert_eq!(app.help_part, want, "replay");
+        }
+    }
+
+    /// `Enter` on a number of This page opens its entry in Metrics, and on a
+    /// sign Metrics explains opens that state; on any other row it does
+    /// nothing.
+    #[test]
+    fn enter_on_a_number_opens_its_metric() {
+        use routwatch::app::HelpPart;
+        use routwatch::help_metrics::MetricId;
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.select_tab(routwatch::app::Tab::Signal);
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        assert_eq!(app.help_part, HelpPart::Page);
+        let start = app.help_off;
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert_eq!(
+            (app.help_part, app.help_off),
+            (HelpPart::Page, start),
+            "Enter on a key row"
+        );
+        while routwatch::ui::help::selected_metric(&app).is_none() {
+            let at = app.help_off;
+            handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+            assert_ne!(app.help_off, at, "Signal's This page lists a number");
+        }
+        let id = routwatch::ui::help::selected_metric(&app).expect("a number");
+        assert_eq!(id, MetricId::Sinr);
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert_eq!(app.help_part, HelpPart::Metrics);
+        assert_eq!(app.help_off, routwatch::ui::help::metric_row(id));
+        let frame = routwatch::ui::render_to_string(&app, 120, 40);
+        assert!(frame.contains("SINR · dB"), "{frame}");
+        // A sign with a STATES entry: Overview's `-`.
+        let mut app = bare_app();
+        app.select_tab(routwatch::app::Tab::Network);
+        app.net.classic = false;
+        app.net.page = 0;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        while routwatch::ui::help::selected_metric(&app) != Some(MetricId::Missing) {
+            let at = app.help_off;
+            handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+            assert_ne!(app.help_off, at, "Overview's This page shows the sign -");
+        }
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert_eq!(app.help_part, HelpPart::Metrics);
+        assert_eq!(
+            app.help_off,
+            routwatch::ui::help::metric_row(MetricId::Missing)
         );
     }
 

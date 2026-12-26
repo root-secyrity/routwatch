@@ -763,7 +763,45 @@ fn contexts() -> Vec<Ctx> {
             size: (120, 40),
         });
     }
+    out.extend(help_section_contexts());
     out
+}
+
+/// The help's own sections, last so the slices above keep their contexts:
+/// Metrics live and in a replay, and This page with a number selected.
+fn help_section_contexts() -> Vec<Ctx> {
+    use routwatch::app::HelpPart;
+    use routwatch::network::view::TopoView as T;
+    let metrics = |a: &mut App| {
+        a.help = true;
+        a.help_part = HelpPart::Metrics;
+        a.help_off = 1;
+    };
+    vec![
+        ctx("help Metrics", metrics),
+        ctx("help This page on a number", |a| {
+            net(1, T::Map)(a);
+            a.help = true;
+            a.help_part = HelpPart::Page;
+            let rows = routwatch::ui::help::selectable_rows(a);
+            a.help_off = (0..rows.len())
+                .find(|i| {
+                    a.help_off = *i as u16;
+                    keys::help_enter_opens(a)
+                })
+                .expect("Latency's This page lists a number") as u16;
+        }),
+        Ctx {
+            name: "replay help Metrics".into(),
+            setup: Box::new(move |a| {
+                a.net.preview = false;
+                a.net.replay = Some(Default::default());
+                metrics(a);
+            }),
+            replay: true,
+            size: (120, 40),
+        },
+    ]
 }
 
 fn build(c: &Ctx) -> App {
@@ -784,6 +822,7 @@ fn unseen(a: &App) -> String {
             (a.net.topo.iface, a.net.topo.segment),
             (a.client_sel, a.dash_sel, a.dns_preset, a.sms.cursor),
             (a.band_cursor, a.help_off, a.help_part, a.radio_details_off),
+            a.help_detail,
             (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
             a.replay_paused,
         )
@@ -922,7 +961,13 @@ fn table_reverse_windows() {
 
 #[test]
 fn table_reverse_confirms_and_replay() {
-    reverse(80..200);
+    reverse(80..contexts().len() - help_section_contexts().len());
+}
+
+#[test]
+fn table_reverse_help_sections() {
+    let all = contexts().len();
+    reverse(all - help_section_contexts().len()..all);
 }
 
 /// Rows a test cannot make active without a real probe or trace thread,
@@ -1138,8 +1183,13 @@ fn no_request_from_the_help() {
         for k in [
             ch('?'),
             ch('j'),
+            key(KeyCode::Enter),
+            key(KeyCode::Right),
+            ch('j'),
+            key(KeyCode::PageDown),
             key(KeyCode::Right),
             key(KeyCode::PageDown),
+            key(KeyCode::Left),
             key(KeyCode::Left),
             ch('k'),
             key(KeyCode::Esc),

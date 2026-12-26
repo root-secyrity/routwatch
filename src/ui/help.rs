@@ -61,6 +61,10 @@ const ODD_GAP: usize = 2;
 /// a wider screen has room to say.
 const WIDE_ROOM: usize = 66;
 
+/// The Metrics list's width beside the explanation: the longest name, its
+/// fill and the group rule.
+const METRIC_LIST: u16 = 22;
+
 /// `help_top` value that asks the next frame to put the selected row's block
 /// at the top of the window, as a fresh open or a tab switch wants.
 pub const TOP_OF_SECTION: u16 = u16::MAX;
@@ -158,6 +162,8 @@ pub enum HelpItem {
         sign: &'static str,
         text: &'static str,
     },
+    /// A figure or a state of the Metrics list.
+    Metric(crate::help_metrics::MetricId),
 }
 
 impl HelpItem {
@@ -217,11 +223,141 @@ pub fn help_selectable(blocks: &[HelpBlock]) -> Vec<bool> {
 
 /// The blocks of the section on screen.
 fn section_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
-    if on_page(app) {
-        page_blocks(app)
-    } else {
-        blocks_for(app.net.replay.is_some())
+    match shown_part(app) {
+        crate::app::HelpPart::Page => page_blocks(app),
+        crate::app::HelpPart::Metrics => metric_blocks(),
+        crate::app::HelpPart::Keys => blocks_for(app.net.replay.is_some()),
     }
+}
+
+/// The section on screen: This page falls back to All keys where it is not
+/// offered.
+pub fn shown_part(app: &crate::app::App) -> crate::app::HelpPart {
+    use crate::app::HelpPart;
+    match app.help_part {
+        HelpPart::Page if !crate::keys::help_has_page(app) => HelpPart::Keys,
+        part => part,
+    }
+}
+
+/// The sections `←` and `→` step through where the help is open.
+pub fn offered_parts(app: &crate::app::App) -> Vec<crate::app::HelpPart> {
+    use crate::app::HelpPart;
+    if crate::keys::help_has_page(app) {
+        vec![HelpPart::Page, HelpPart::Metrics, HelpPart::Keys]
+    } else {
+        vec![HelpPart::Metrics, HelpPart::Keys]
+    }
+}
+
+/// The Metrics section: one block per group.
+pub fn metric_blocks() -> Vec<HelpBlock> {
+    crate::help_metrics::metric_list()
+        .into_iter()
+        .map(|(group, ids)| HelpBlock {
+            title: group.title().to_string(),
+            tag: String::new(),
+            framed: false,
+            new_column: false,
+            items: ids.into_iter().map(HelpItem::Metric).collect(),
+        })
+        .collect()
+}
+
+/// The row of `id` in the Metrics section, headings counted.
+pub fn metric_row(id: crate::help_metrics::MetricId) -> u16 {
+    let mut row = 0u16;
+    for b in metric_blocks() {
+        row += 1;
+        for item in &b.items {
+            if matches!(item, HelpItem::Metric(m) if *m == id) {
+                return row;
+            }
+            row += 1;
+        }
+    }
+    0
+}
+
+/// The item the selection rests on in the section on screen.
+fn selected_item(app: &crate::app::App) -> Option<HelpItem> {
+    let blocks = section_blocks(app);
+    let selectable = help_selectable(&blocks);
+    let sel = clamp_sel(&selectable, app.help_off as usize);
+    let mut row = 0usize;
+    for b in blocks {
+        row += 1;
+        for item in b.items {
+            if row == sel {
+                return Some(item);
+            }
+            row += 1;
+        }
+    }
+    None
+}
+
+/// The Metrics entry the selected row explains: a number or a sign with a
+/// STATES entry on This page, the selected entry in Metrics.
+pub fn selected_metric(app: &crate::app::App) -> Option<crate::help_metrics::MetricId> {
+    match selected_item(app)? {
+        HelpItem::Metric(id) => Some(id),
+        HelpItem::Odd { sign, .. } => crate::help_metrics::state_of_sign(sign),
+        _ => None,
+    }
+}
+
+/// Move the selection by `delta` rows. In Metrics the move keys first read on
+/// through an explanation taller than its window, by a line, or by the
+/// window's height for a page key, and the selection moves only when nothing
+/// is left; back the same way. A new entry starts at its first line.
+pub fn step_selection(app: &mut crate::app::App, delta: i16) {
+    if shown_part(app) == crate::app::HelpPart::Metrics && delta != 0 {
+        let by = if delta.unsigned_abs() > 1 {
+            app.help_detail_page.get().max(1)
+        } else {
+            1
+        };
+        let left = app.help_detail_left.get();
+        if delta > 0 && left > 0 {
+            let by = by.min(left);
+            app.help_detail += by;
+            app.help_detail_left.set(left - by);
+            return;
+        }
+        if delta < 0 && app.help_detail > 0 {
+            let by = by.min(app.help_detail);
+            app.help_detail -= by;
+            app.help_detail_left.set(left + by);
+            return;
+        }
+    }
+    let rows = selectable_rows(app);
+    let mut at = (app.help_off as usize).min(rows.len().saturating_sub(1));
+    // Start where the screen shows the selection: on this row or the next one
+    // it can take.
+    if let Some(i) = (at..rows.len())
+        .find(|i| rows[*i])
+        .or_else(|| (0..at).rev().find(|i| rows[*i]))
+    {
+        at = i;
+    }
+    for _ in 0..delta.unsigned_abs() {
+        let next = if delta > 0 {
+            (at + 1..rows.len()).find(|i| rows[*i])
+        } else {
+            (0..at).rev().find(|i| rows[*i])
+        };
+        match next {
+            Some(n) => at = n,
+            None => break,
+        }
+    }
+    if at as u16 != app.help_off {
+        app.help_detail = 0;
+        app.help_detail_left.set(0);
+    }
+    app.help_off = at as u16;
 }
 
 /// Whether This page is on screen: chosen, and offered where the help is.
@@ -291,6 +427,15 @@ pub fn page_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
     );
     keys.new_column = true;
     blocks.push(keys);
+    let numbers = crate::help_metrics::numbers_on(id);
+    if !numbers.is_empty() {
+        let mut block = block(
+            "NUMBERS HERE",
+            numbers.iter().map(|m| HelpItem::Metric(*m)).collect(),
+        );
+        block.tag = "· Enter explains".to_string();
+        blocks.push(block);
+    }
     blocks
 }
 
@@ -302,7 +447,7 @@ pub fn selectable_rows(app: &crate::app::App) -> Vec<bool> {
 
 /// The line under the top line: what works where the help was opened.
 fn note(app: &crate::app::App) -> String {
-    if on_page(app) {
+    if on_page(app) || shown_part(app) == crate::app::HelpPart::Metrics {
         String::new()
     } else if app.net.replay.is_some() {
         " a replay answers only the keys below".to_string()
@@ -320,7 +465,20 @@ fn note(app: &crate::app::App) -> String {
 /// status row.
 pub fn draw_screen(f: &mut Frame, area: Rect, app: &crate::app::App, frame_h: u16) {
     let blocks = section_blocks(app);
+    let part = shown_part(app);
+    let metric = (part == crate::app::HelpPart::Metrics)
+        .then(|| selected_metric(app))
+        .flatten()
+        .map(|id| MetricView {
+            id,
+            reading: reading(app, id),
+            detail: app.help_detail,
+            left: &app.help_detail_left,
+            page: &app.help_detail_page,
+        });
     let screen = Screen {
+        part,
+        metric,
         theme: &app.theme,
         ascii: app.graph.is_ascii(),
         roomy: frame_h >= ROOMY,
@@ -348,6 +506,8 @@ pub fn draw(
 ) {
     let top = Cell::new(TOP_OF_SECTION);
     let screen = Screen {
+        part: crate::app::HelpPart::Keys,
+        metric: None,
         theme,
         ascii: false,
         roomy: area.height >= ROOMY,
@@ -362,8 +522,148 @@ pub fn draw(
     screen.draw(f, area, &blocks_for(false));
 }
 
+/// What a Metrics entry shows of its value now.
+enum Reading {
+    /// A radio figure: the value with its class, or `-` and why, and the
+    /// scale its ruler is drawn on.
+    Radio {
+        value: Option<f32>,
+        unit: &'static str,
+        class: &'static str,
+        colour: ratatui::style::Color,
+        range: (f32, f32),
+        /// Fair from, then good from.
+        bands: (f32, f32),
+        stale: bool,
+        why: &'static str,
+    },
+    /// A figure in words: its value now, or `-` and why.
+    Plain(String),
+    /// A state: no value of its own.
+    State,
+}
+
+/// Why a radio figure has no value.
+fn radio_why(app: &crate::app::App) -> &'static str {
+    if app.snap.is_none() {
+        "no radio read yet"
+    } else {
+        "the router sent no reading"
+    }
+}
+
+/// The value of `id` now, from the reads the pages draw.
+fn reading(app: &crate::app::App, id: crate::help_metrics::MetricId) -> Reading {
+    use crate::help_metrics::{Limits, MetricId as M};
+    use crate::ui::tabs::{quality_label, RSRP_RANGE, RSRQ_RANGE, RSSI_RANGE, SINR_RANGE};
+    let t = &app.theme;
+    let sig = app.snap.as_ref().map(|s| &s.signal);
+    let l = Limits::CODE;
+    let radio = |value: Option<f32>,
+                 unit: &'static str,
+                 range: (f32, f32),
+                 (good, fair): (f32, f32),
+                 colour: &dyn Fn(f32) -> ratatui::style::Color| Reading::Radio {
+        value,
+        unit,
+        class: quality_label(id.name(), value),
+        colour: value.map_or(t.dim, colour),
+        range,
+        bands: (fair, good),
+        stale: app.stale(),
+        why: radio_why(app),
+    };
+    let ms = |v: Option<f64>, why: &str| match v {
+        Some(v) => format!("now {v:.1} ms"),
+        None => format!("now - · {why}"),
+    };
+    let quiet = "no reply in this window";
+    match id {
+        M::Sinr => radio(
+            sig.and_then(|s| s.sinr_db),
+            "dB",
+            SINR_RANGE,
+            l.sinr,
+            &|v| t.sinr_color(v),
+        ),
+        M::Rsrp => radio(
+            sig.and_then(|s| s.rsrp_dbm),
+            "dBm",
+            RSRP_RANGE,
+            l.rsrp,
+            &|v| t.rsrp_color(v),
+        ),
+        M::Rsrq => radio(
+            sig.and_then(|s| s.rsrq_db),
+            "dB",
+            RSRQ_RANGE,
+            l.rsrq,
+            &|v| t.rsrq_color(v),
+        ),
+        M::Rssi => radio(
+            sig.and_then(|s| s.rssi_dbm),
+            "dBm",
+            RSSI_RANGE,
+            l.rssi,
+            &|v| t.rssi_color(v),
+        ),
+        M::Rtt | M::P50 | M::P95 | M::P99 | M::Jitter | M::Loss => {
+            let st = app.net.stats();
+            Reading::Plain(match id {
+                M::Rtt => ms(st.current_ms, "the newest attempt got no reply"),
+                M::P50 => ms(st.p50_ms, quiet),
+                M::P95 => match st.p95_shown() {
+                    Some(v) => format!("now {v:.1} ms"),
+                    None => format!("now - · n<{} replies", l.p95_min),
+                },
+                M::P99 => match st.p99_shown() {
+                    Some(v) => format!("now {v:.1} ms"),
+                    None => format!("now - · n<{} replies", l.p99_min),
+                },
+                M::Jitter => ms(st.jitter_ms, quiet),
+                _ => match st.loss_pct {
+                    Some(v) => format!("now {v:.1} %"),
+                    None => "now - · no ICMP attempt in this window".to_string(),
+                },
+            })
+        }
+        M::Repeated | M::NewNames | M::Confidence => {
+            let Some((r, at)) = app.dns.report.as_ref() else {
+                return Reading::Plain("now - · no DNS run in this session".to_string());
+            };
+            Reading::Plain(match id {
+                M::Repeated => ms(r.repeated.stats.map(|s| s.median_ms), "too few answers"),
+                M::NewNames => ms(r.new_names.stats.map(|s| s.median_ms), "too few answers"),
+                _ => {
+                    let reading = crate::network::dns::network_reading(app.net.all_samples(), *at);
+                    match crate::network::dns::judge_dns(r, reading).confidence {
+                        Some(c) => format!("now {}", c.label()),
+                        None => "now - · nothing was judged".to_string(),
+                    }
+                }
+            })
+        }
+        _ => Reading::State,
+    }
+}
+
+/// The Metrics entry on screen and its reading.
+struct MetricView<'a> {
+    id: crate::help_metrics::MetricId,
+    reading: Reading,
+    /// Lines of the explanation scrolled past.
+    detail: u16,
+    /// Where the frame records the lines left below and the window's height.
+    left: &'a Cell<u16>,
+    page: &'a Cell<u16>,
+}
+
 /// What one frame of the help needs besides its blocks.
 struct Screen<'a> {
+    /// The section on screen.
+    part: crate::app::HelpPart,
+    /// Metrics: the selected entry.
+    metric: Option<MetricView<'a>>,
     theme: &'a Theme,
     ascii: bool,
     roomy: bool,
@@ -406,7 +706,9 @@ impl Screen<'_> {
         let body_h = area.height.saturating_sub(fixed).max(1) as usize;
         let selectable = help_selectable(blocks);
         let sel = clamp_sel(&selectable, self.sel as usize);
-        let (shown, hidden) = if area.width >= TWO_COLUMNS {
+        let (shown, hidden) = if let Some(m) = &self.metric {
+            self.metrics(area.width, body_h, blocks, sel, m)
+        } else if area.width >= TWO_COLUMNS {
             self.columns(area.width, body_h, blocks, sel)
         } else {
             self.single(area.width, body_h, blocks, sel)
@@ -431,6 +733,14 @@ impl Screen<'_> {
             " HELP".to_string(),
             Style::default().fg(t.title).add_modifier(Modifier::BOLD),
         )];
+        use crate::app::HelpPart;
+        let mut parts = vec![
+            (HelpPart::Metrics, " Metrics "),
+            (HelpPart::Keys, " All keys "),
+        ];
+        if self.offers_page {
+            parts.insert(0, (HelpPart::Page, " This page "));
+        }
         if 5 + version.chars().count() + 12 <= width as usize {
             spans.push(Span::styled(version, Style::default().fg(t.dim)));
         }
@@ -440,19 +750,25 @@ impl Screen<'_> {
             .add_modifier(Modifier::BOLD);
         let off = Style::default().fg(t.accent);
         spans.push(Span::raw("  "));
-        if self.offers_page {
-            let style = if self.page.is_some() { on } else { off };
-            spans.push(Span::styled(" This page ".to_string(), style));
-            spans.push(Span::raw(" "));
+        for (i, (part, label)) in parts.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let style = if part == self.part { on } else { off };
+            spans.push(Span::styled(label.to_string(), style));
         }
-        let style = if self.page.is_some() { off } else { on };
-        spans.push(Span::styled(" All keys ".to_string(), style));
-        // Where the reader is, at the right end when it fits.
-        if let Some(place) = &self.page {
+        // Where the reader is, at the right end when it fits. A narrow line
+        // drops the leading tab of a nested place: the tab bar names it.
+        if let Some(full) = &self.page {
             let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-            let text = format!("you are on {place} ");
             let room = (width as usize).saturating_sub(used);
-            if text.chars().count() + 2 <= room {
+            let fits = |p: &str| format!("you are on {p} ").chars().count() + 2 <= room;
+            let place = match full.split_once(" › ") {
+                Some((_, inner)) if !fits(full) => inner.to_string(),
+                _ => full.clone(),
+            };
+            let text = format!("you are on {place} ");
+            if fits(&place) {
                 spans.push(Span::raw(" ".repeat(room - text.chars().count())));
                 spans.push(Span::styled(
                     "you are on ".to_string(),
@@ -657,6 +973,221 @@ impl Screen<'_> {
         (shown, self.hidden(blocks, &visible, width))
     }
 
+    /// The explanation of the selected entry in `width` columns: its name and
+    /// unit, its value now, then what it measures, how to read it, what a
+    /// missing value means and where it shows.
+    fn explanation(&self, m: &MetricView, width: u16) -> Vec<Line<'static>> {
+        use crate::help_metrics::{metric_help, Limits};
+        let t = self.theme;
+        let help = metric_help(m.id, &Limits::CODE);
+        let room = (width as usize).saturating_sub(2).max(4);
+        let mut out = vec![Line::from(vec![
+            Span::styled(
+                format!(" {}", m.id.name()),
+                Style::default().fg(t.title).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" · {}", help.unit), Style::default().fg(t.dim)),
+        ])];
+        let text = |out: &mut Vec<Line<'static>>, text: &str, style: Style| {
+            for c in wrap_words(text, room) {
+                out.push(Line::from(Span::styled(format!("  {c}"), style)));
+            }
+        };
+        match &m.reading {
+            Reading::Radio {
+                value,
+                unit,
+                class,
+                colour,
+                range,
+                bands,
+                stale,
+                why,
+            } => match value {
+                Some(v) => {
+                    let mut now = format!("now {v:.0} {unit} · {class}");
+                    if *stale {
+                        now.push_str(" · stale");
+                    }
+                    text(&mut out, &now, Style::default().fg(*colour));
+                    let spec = super::widgets::RulerSpec {
+                        min: f64::from(range.0),
+                        max: f64::from(range.1),
+                        poor_until: f64::from(bands.0),
+                        fair_until: f64::from(bands.1),
+                        width: room,
+                    };
+                    let mut bar =
+                        super::widgets::ruler(f64::from(*v), &spec, t.ok, t.warn, t.danger);
+                    if self.ascii {
+                        for span in &mut bar.spans {
+                            let plain: String = span
+                                .content
+                                .chars()
+                                .map(|c| match c {
+                                    '█' => '#',
+                                    '░' => '.',
+                                    '┊' => ':',
+                                    other => other,
+                                })
+                                .collect();
+                            span.content = plain.into();
+                        }
+                    }
+                    bar.spans.insert(0, Span::raw("  "));
+                    out.push(bar);
+                    let (lo, hi) = (format!("{:.0}", range.0), format!("{:.0} {unit}", range.1));
+                    let gap = room.saturating_sub(lo.chars().count() + hi.chars().count());
+                    out.push(Line::from(Span::styled(
+                        format!("  {lo}{}{hi}", " ".repeat(gap)),
+                        Style::default().fg(t.dim),
+                    )));
+                }
+                None => text(
+                    &mut out,
+                    &format!("now - · {why}"),
+                    Style::default().fg(t.dim),
+                ),
+            },
+            Reading::Plain(now) => text(&mut out, now, Style::default().fg(t.fg)),
+            Reading::State => {}
+        }
+        for (label, body) in [
+            ("What it measures", help.measures.as_str()),
+            ("How to read it", help.read.as_str()),
+            ("With no value", help.absent.as_str()),
+            ("Shown on", help.shown),
+        ] {
+            out.push(Line::from(Span::styled(
+                format!(" {label}"),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            )));
+            text(&mut out, body, Style::default().fg(t.fg));
+        }
+        out
+    }
+
+    /// Metrics: the list and the explanation of the selected entry, side by
+    /// side from [`TWO_COLUMNS`] columns, under the selected row below that.
+    /// An explanation taller than its window is read on with the move keys,
+    /// never cut; the frame records what is left for them.
+    fn metrics(
+        &self,
+        width: u16,
+        h: usize,
+        blocks: &[HelpBlock],
+        sel: usize,
+        m: &MetricView,
+    ) -> (Vec<Line<'static>>, String) {
+        let wide = width >= TWO_COLUMNS;
+        let list_w: u16 = if wide { METRIC_LIST } else { width };
+        // The list: a heading per group, an entry per row.
+        let mut list: Vec<Drawn> = Vec::new();
+        let mut row = 0usize;
+        let mut sel_line = 0usize;
+        for (bi, b) in blocks.iter().enumerate() {
+            if bi > 0 && self.roomy {
+                list.push((Line::from(""), None));
+            }
+            list.push((self.heading(b, list_w), Some(row)));
+            row += 1;
+            for item in &b.items {
+                if row == sel {
+                    sel_line = list.len();
+                }
+                for l in self.item_lines(item, list_w, row == sel) {
+                    list.push((l, Some(row)));
+                }
+                row += 1;
+            }
+        }
+        let explain_w = if wide {
+            width.saturating_sub(METRIC_LIST + GAP)
+        } else {
+            width.saturating_sub(2)
+        };
+        let all = self.explanation(m, explain_w);
+        // Narrow: the selected row stays on screen above its explanation.
+        let room = if wide { h } else { h.saturating_sub(1) }.max(1);
+        let detail = (m.detail as usize).min(all.len().saturating_sub(room));
+        let shown_e: Vec<Line<'static>> = all.iter().skip(detail).take(room).cloned().collect();
+        m.left
+            .set(all.len().saturating_sub(detail + shown_e.len()) as u16);
+        m.page.set(shown_e.len().max(1) as u16);
+        // The list window: the selected row on screen, kept still while it is.
+        let mut combined: Vec<Drawn> = list.clone();
+        if !wide {
+            let indent: Vec<Drawn> = shown_e
+                .iter()
+                .map(|l| {
+                    let mut spans = vec![Span::raw("  ")];
+                    spans.extend(l.spans.clone());
+                    (Line::from(spans), Some(sel))
+                })
+                .collect();
+            combined.splice(sel_line + 1..sel_line + 1, indent);
+        }
+        let need_end = if wide {
+            sel_line + 1
+        } else {
+            sel_line + 1 + shown_e.len()
+        };
+        let total = combined.len();
+        let mut top = self.top.get() as usize;
+        if self.top.get() == TOP_OF_SECTION {
+            top = 0;
+        }
+        // The heading comes along when the first row under it is selected.
+        let want = if is_first_row(blocks, sel) {
+            sel_line.saturating_sub(1)
+        } else {
+            sel_line
+        };
+        if top > want {
+            top = want;
+        }
+        if need_end > top + h {
+            top = need_end - h;
+        }
+        top = top.min(total.saturating_sub(h)).min(sel_line);
+        self.top.set(top as u16);
+        let end = (top + h).min(total);
+        let window = &combined[top..end];
+        let visible: std::collections::BTreeSet<usize> =
+            window.iter().filter_map(|d| d.1).collect();
+        self.cap.set(selectable_in(blocks, &visible).max(1) as u16);
+        let mut shown: Vec<Line<'static>> = Vec::new();
+        if wide {
+            for i in 0..h.min(window.len().max(shown_e.len())) {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                let l = window.get(i).map(|d| d.0.clone()).unwrap_or_default();
+                let lw = l.width();
+                spans.extend(l.spans);
+                spans.push(Span::raw(" ".repeat(
+                    (METRIC_LIST + GAP) as usize - lw.min((METRIC_LIST + GAP) as usize),
+                )));
+                if let Some(r) = shown_e.get(i) {
+                    spans.extend(r.spans.clone());
+                }
+                shown.push(Line::from(spans));
+            }
+        } else {
+            shown.extend(window.iter().map(|d| d.0.clone()));
+        }
+        let left = m.left.get();
+        let last = if left > 0 {
+            let (_, down) = if self.ascii {
+                ("^", "v")
+            } else {
+                ("▲", "▼")
+            };
+            format!(" {down} {left} more lines of {}: j reads on", m.id.name())
+        } else {
+            self.hidden(blocks, &visible, width)
+        };
+        (shown, last)
+    }
+
     /// One block, or one part of a block split over two columns, into `col`.
     fn push_block(
         &self,
@@ -838,6 +1369,28 @@ impl Screen<'_> {
                     }
                 }
                 out
+            }
+            HelpItem::Metric(id) if self.part == crate::app::HelpPart::Metrics => {
+                let style = if selected {
+                    Style::default()
+                        .fg(t.inverse)
+                        .bg(t.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.fg)
+                };
+                let name = format!(" {} ", id.name());
+                vec![Line::from(vec![Span::raw(" "), Span::styled(name, style)])]
+            }
+            HelpItem::Metric(id) => {
+                let key_w = KEY_COL.min(width.saturating_sub(10));
+                let room = width.saturating_sub(key_w + 2).max(4) as usize;
+                let row = KeyRow {
+                    keys: id.name(),
+                    short: id.brief(),
+                    full: id.brief(),
+                };
+                row_lines(&row, key_w, room, true, t, selected)
             }
             HelpItem::Text { text, dim } => {
                 let style = Style::default().fg(if *dim { t.dim } else { t.fg });
@@ -1106,6 +1659,8 @@ mod tests {
         let cap = Cell::new(1);
         for width in [80u16, 120] {
             let screen = Screen {
+                part: crate::app::HelpPart::Page,
+                metric: None,
                 theme: &theme,
                 ascii: false,
                 roomy: true,

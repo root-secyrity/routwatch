@@ -250,9 +250,10 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `? / Esc` | help; replay too | close the help |
-| `← →` | help | switch between This page and All keys |
-| `j k / ↑ ↓` | help; replay too | move the selected row; the window follows it |
+| `← →` | help; replay too | step through This page, Metrics and All keys; This page only in the full view |
+| `j k / ↑ ↓` | help; replay too | move the selected row; in Metrics, read on through a long explanation first |
 | `PgUp / PgDn` | help; replay too | move the selection one window |
+| `Enter` | help | on a number or a sign of This page, open its entry in Metrics |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 
 ### EVENT FEED (overlay)

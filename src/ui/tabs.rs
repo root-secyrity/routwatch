@@ -2524,6 +2524,7 @@ pub(crate) fn band_radio(band: u8) -> Option<(&'static str, &'static str)> {
 pub const RSRP_RANGE: (f32, f32) = (-140.0, -44.0);
 pub const RSRQ_RANGE: (f32, f32) = (-20.0, -3.0);
 pub const SINR_RANGE: (f32, f32) = (-10.0, 30.0);
+pub const RSSI_RANGE: (f32, f32) = (-113.0, -51.0);
 
 /// The last few RSRP samples as a single row, drawn from the same ring the
 /// Signal graphs read. Eight levels, RSRP domain, oldest on the left.
@@ -6391,8 +6392,8 @@ fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
             value: nr.rsrp_dbm,
             min: RSRP_RANGE.0,
             max: RSRP_RANGE.1,
-            poor_until: -100.0,
-            fair_until: -80.0,
+            poor_until: crate::radio::RSRP_FAIR_DBM,
+            fair_until: crate::radio::RSRP_GOOD_DBM,
             unit: "dBm",
         },
         Metric {
@@ -6400,8 +6401,8 @@ fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
             value: nr.rsrq_db,
             min: RSRQ_RANGE.0,
             max: RSRQ_RANGE.1,
-            poor_until: -15.0,
-            fair_until: -10.0,
+            poor_until: crate::radio::RSRQ_FAIR_DB,
+            fair_until: crate::radio::RSRQ_GOOD_DB,
             unit: "dB",
         },
         Metric {
@@ -6409,8 +6410,8 @@ fn nr_metrics(nr: &crate::model::Nr) -> Vec<Metric> {
             value: nr.sinr_db,
             min: SINR_RANGE.0,
             max: SINR_RANGE.1,
-            poor_until: 10.0,
-            fair_until: 20.0,
+            poor_until: crate::radio::SINR_FAIR_DB,
+            fair_until: crate::radio::SINR_GOOD_DB,
             unit: "dB",
         },
     ]
@@ -6424,8 +6425,8 @@ fn lte_metrics(s: &crate::model::Snapshot) -> Vec<Metric> {
             value: s.signal.rsrp_dbm,
             min: RSRP_RANGE.0,
             max: RSRP_RANGE.1,
-            poor_until: -100.0,
-            fair_until: -80.0,
+            poor_until: crate::radio::RSRP_FAIR_DBM,
+            fair_until: crate::radio::RSRP_GOOD_DBM,
             unit: "dBm",
         },
         Metric {
@@ -6433,8 +6434,8 @@ fn lte_metrics(s: &crate::model::Snapshot) -> Vec<Metric> {
             value: s.signal.rsrq_db,
             min: RSRQ_RANGE.0,
             max: RSRQ_RANGE.1,
-            poor_until: -15.0,
-            fair_until: -10.0,
+            poor_until: crate::radio::RSRQ_FAIR_DB,
+            fair_until: crate::radio::RSRQ_GOOD_DB,
             unit: "dB",
         },
         Metric {
@@ -6442,17 +6443,17 @@ fn lte_metrics(s: &crate::model::Snapshot) -> Vec<Metric> {
             value: s.signal.sinr_db,
             min: SINR_RANGE.0,
             max: SINR_RANGE.1,
-            poor_until: 10.0,
-            fair_until: 20.0,
+            poor_until: crate::radio::SINR_FAIR_DB,
+            fair_until: crate::radio::SINR_GOOD_DB,
             unit: "dB",
         },
         Metric {
             label: "RSSI",
             value: s.signal.rssi_dbm,
-            min: -113.0,
-            max: -51.0,
-            poor_until: -95.0,
-            fair_until: -75.0,
+            min: RSSI_RANGE.0,
+            max: RSSI_RANGE.1,
+            poor_until: crate::radio::RSSI_FAIR_DBM,
+            fair_until: crate::radio::RSSI_GOOD_DBM,
             unit: "dBm",
         },
     ]

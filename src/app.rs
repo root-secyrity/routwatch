@@ -153,6 +153,8 @@ impl Tab {
 pub enum HelpPart {
     /// What the page in view answers and its keys.
     Page,
+    /// What each figure and state means, with its value now.
+    Metrics,
     /// Every key, grouped by where it answers.
     Keys,
 }
@@ -888,6 +890,15 @@ pub struct App {
     /// two. `ui::help::TOP_OF_SECTION` asks the next frame to start at the
     /// selected row's heading.
     pub help_top: std::cell::Cell<u16>,
+    /// Metrics: lines of the selected explanation scrolled past. The move keys
+    /// read on through an explanation before the selection moves.
+    pub help_detail: u16,
+    /// Lines of the selected explanation below the last frame's window, as
+    /// the renderer measured them; 0 until a frame is drawn.
+    pub help_detail_left: std::cell::Cell<u16>,
+    /// Explanation lines the last frame's window held: what PgUp and PgDn
+    /// read on by.
+    pub help_detail_page: std::cell::Cell<u16>,
     pub client_sel: usize,
     pub error_log: VecDeque<String>,
     /// Incidents derived from the logs on disk. Read at start and on a slow
@@ -1188,6 +1199,9 @@ impl App {
             help_cap: std::cell::Cell::new(1),
             help_part: HelpPart::Keys,
             help_top: std::cell::Cell::new(0),
+            help_detail: 0,
+            help_detail_left: std::cell::Cell::new(0),
+            help_detail_page: std::cell::Cell::new(1),
             client_sel: 0,
             error_log: VecDeque::new(),
             incidents: Vec::new(),

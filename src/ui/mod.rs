@@ -5127,6 +5127,105 @@ mod tests {
 
     /// No help line is cut at 80x24, on any tab, in any palette, ASCII
     /// included; 60x12 still draws the help with a key row and its window line.
+    /// Metrics at every size: each entry is reached with the move keys, the
+    /// selected entry is on screen, every line of its explanation is reached by
+    /// reading on, and no line ends cut, in both glyph sets and every palette.
+    #[test]
+    fn metrics_reach_every_row_at_five_sizes() {
+        use crate::help_metrics::{metric_help, Limits, MetricId};
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+            for (n, name) in crate::theme::names().iter().enumerate() {
+                for ascii in [false, true] {
+                    let mut app = fixture_app();
+                    app.theme = crate::theme::Theme::get(name);
+                    if ascii {
+                        app.graph = crate::theme::GraphStyle::Ascii;
+                    }
+                    app.help = true;
+                    app.help_part = crate::app::HelpPart::Metrics;
+                    app.help_off = 1;
+                    let mut seen: Vec<(MetricId, String)> = Vec::new();
+                    for _ in 0..400 {
+                        let text = render_to_string(&app, w, h);
+                        let lines: Vec<&str> = text.lines().collect();
+                        let body = &lines[2..lines.len() - 1];
+                        for line in body {
+                            assert!(
+                                !line.trim_end().ends_with('…'),
+                                "{w}x{h} {name}: cut: {line:?}\n{text}"
+                            );
+                            if ascii {
+                                assert!(
+                                    !line.contains(['─', '█', '░', '▼', '▲', '┊']),
+                                    "{w}x{h} {name}: not ASCII: {line:?}"
+                                );
+                            }
+                        }
+                        let id = crate::ui::help::selected_metric(&app).expect("an entry");
+                        assert!(
+                            body.iter().any(|l| l.contains(&format!(" {} ", id.name()))),
+                            "{w}x{h}: {id:?} is not on screen\n{text}"
+                        );
+                        let col = if w >= crate::ui::help::TWO_COLUMNS {
+                            25
+                        } else {
+                            0
+                        };
+                        let right: String = body
+                            .iter()
+                            .map(|l| l.chars().skip(col).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        seen.push((id, flat(&right)));
+                        let (off, detail) = (app.help_off, app.help_detail);
+                        crate::ui::help::step_selection(&mut app, 1);
+                        if (app.help_off, app.help_detail) == (off, detail) {
+                            break;
+                        }
+                    }
+                    let reached: Vec<MetricId> = seen.iter().map(|(id, _)| *id).collect();
+                    for id in MetricId::ALL {
+                        assert!(reached.contains(id), "{w}x{h}: {id:?} never selected");
+                    }
+                    // The full text check once per size: it reads every field.
+                    if n > 0 || ascii {
+                        continue;
+                    }
+                    for id in MetricId::ALL {
+                        let all: String = seen
+                            .iter()
+                            .filter(|(s, _)| s == id)
+                            .map(|(_, t)| t.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let help = metric_help(*id, &Limits::CODE);
+                        for field in [&help.measures, &help.read, &help.absent] {
+                            for word in field.split_whitespace() {
+                                assert!(all.contains(word), "{w}x{h} {id:?}: {word:?} never shown");
+                            }
+                        }
+                        assert!(all.contains(&flat(help.shown)), "{w}x{h} {id:?}: shown on");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A limit reaches the screen: the RSRP explanation prints the bands the
+    /// code judges by.
+    #[test]
+    fn the_metrics_screen_prints_the_code_limits() {
+        let mut app = fixture_app();
+        app.help = true;
+        app.help_part = crate::app::HelpPart::Metrics;
+        app.help_off = crate::ui::help::metric_row(crate::help_metrics::MetricId::Rsrp);
+        let text = render_to_string(&app, 120, 40);
+        for v in [crate::radio::RSRP_GOOD_DBM, crate::radio::RSRP_FAIR_DBM] {
+            assert!(text.contains(&format!("from {v:.0} dBm")), "{v}\n{text}");
+        }
+    }
+
     /// From two columns every key row prints its full text, wrapped, on both
     /// sections: widening the screen never hides what a narrow one says.
     #[test]
@@ -5149,7 +5248,7 @@ mod tests {
                     app.help_part = part;
                     let blocks = match part {
                         HelpPart::Page => page_blocks(&app),
-                        HelpPart::Keys => blocks_for(false),
+                        _ => blocks_for(false),
                     };
                     let mut seen = String::new();
                     for (i, on) in help_selectable(&blocks).into_iter().enumerate() {
@@ -5267,6 +5366,12 @@ mod tests {
                 app.help_part = crate::app::HelpPart::Page;
                 let text = render_to_string(&app, 80, 24);
                 assert!(text.contains("you are on"), "{id:?}\n{text}");
+                // The build stays on the help's top line beside the place.
+                let version = concat!(" v", env!("CARGO_PKG_VERSION"), " ");
+                assert!(
+                    text.lines().nth(2).unwrap_or_default().contains(version),
+                    "{id:?}\n{text}"
+                );
                 let lines: Vec<&str> = text.lines().collect();
                 for line in &lines[2..lines.len() - 1] {
                     assert!(

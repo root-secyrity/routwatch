@@ -20,6 +20,7 @@ mod contracts;
 pub mod error;
 pub mod events;
 pub mod headless;
+pub mod help_metrics;
 pub mod help_pages;
 pub mod history;
 pub mod incidents;

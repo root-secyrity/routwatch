@@ -656,6 +656,14 @@ fn ctrl_quits(a: &App) -> bool {
 fn typed_text(a: &App) -> bool {
     a.input.as_ref().is_some_and(|i| !i.value.is_empty())
 }
+/// Whether `Enter` in the help opens a Metrics entry: This page is on screen
+/// and its selected row is a number or a sign Metrics explains.
+pub fn help_enter_opens(a: &App) -> bool {
+    a.help_part == crate::app::HelpPart::Page
+        && help_has_page(a)
+        && crate::ui::help::selected_metric(a).is_some()
+}
+
 /// This page is offered where the page's keys answer: the full view of a
 /// live session.
 pub fn help_has_page(a: &App) -> bool {
@@ -939,12 +947,14 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // Closing and the sections lead: a narrow status row keeps its first hints.
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
         .in_replay(),
-    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Help]), "←/→ section", "This page / All keys", "switch between This page and All keys")
-        .when(help_has_page),
-    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k move", "move", "move the selected row; the window follows it")
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Help]), "←/→ section", "next section", "step through This page, Metrics and All keys; This page only in the full view")
+        .in_replay(),
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k move", "move", "move the selected row; in Metrics, read on through a long explanation first")
         .in_replay(),
     row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
         .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Help]), "Enter explain", "explain", "on a number or a sign of This page, open its entry in Metrics")
+        .when(help_enter_opens),
     // --- event feed ---
     row(&[Key('i'), ESC], "i / Esc", Layers(&[KeyLayer::Events]), "i or Esc close", "close", "close the entry box first, then the feed"),
     row(&[ENTER], "Enter", Layers(&[KeyLayer::Events]), "Enter entry", "open the entry", "open or close the selected entry in full"),
