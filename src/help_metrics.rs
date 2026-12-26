@@ -153,6 +153,7 @@ pub fn numbers_on(id: PageId) -> &'static [MetricId] {
     use MetricId::*;
     match id {
         PageId::Tab(Tab::Dashboard) => &[Sinr, Rsrp, Rsrq, Rtt, P50, P95],
+        PageId::Tab(Tab::Bands) => &[Sinr, Rsrp],
         PageId::Tab(Tab::Signal) => &[Sinr, Rsrp, Rsrq, Rssi],
         PageId::Tab(Tab::Align) => &[Sinr, Rsrp, Rsrq],
         PageId::Tab(Tab::Dns) => &[Sinr, Rsrp, Repeated, NewNames, Confidence],

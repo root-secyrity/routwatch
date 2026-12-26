@@ -5386,6 +5386,74 @@ mod tests {
             .starts_with("Dashboard (as latency), "));
     }
 
+    /// The other way round: a figure a page draws under its own word is a
+    /// figure its NUMBERS HERE lists. Two exceptions: Traffic's p50 and p95
+    /// are the router rate's percentiles, which Metrics does not explain (its
+    /// P50 and P95 are reply times), and Device names radio fields without
+    /// drawing their values.
+    #[test]
+    fn every_drawn_number_is_listed() {
+        use crate::help_metrics::{name_on, numbers_on, MetricGroup, MetricId};
+        use crate::help_pages::PageId;
+        use crate::network::view::NetworkPage as P;
+        let mut drawn_on_bands = Vec::new();
+        let mut unlisted = Vec::new();
+        for id in PageId::all() {
+            let mut app = full_app();
+            put_on(&mut app, id);
+            let text = render_to_string(&app, 212, 68);
+            let lines: Vec<&str> = text.lines().collect();
+            let body: String = lines[2..lines.len() - 1]
+                .iter()
+                .filter(|l| {
+                    !P::ALL
+                        .iter()
+                        .all(|p| l.contains(p.title()) || l.contains(&p.title().to_uppercase()))
+                })
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            for m in MetricId::ALL
+                .iter()
+                .filter(|m| m.group() != MetricGroup::States)
+            {
+                let word = name_on(*m, id);
+                let rate_percentile =
+                    id == PageId::Tab(Tab::Traffic) && matches!(m, MetricId::P50 | MetricId::P95);
+                // Device's endpoint table names the fields an endpoint
+                // carries (`RSRP, RSRQ, SINR, cell ids`): a name, no value.
+                let field_name = id == PageId::Tab(Tab::Device) && m.group() == MetricGroup::Radio;
+                if !has_word(&body, word) || rate_percentile || field_name {
+                    continue;
+                }
+                if id == PageId::Tab(Tab::Bands) {
+                    drawn_on_bands.push(*m);
+                }
+                if !numbers_on(id).contains(m) {
+                    unlisted.push(format!("{id:?} draws {m:?} as {word:?}"));
+                }
+            }
+        }
+        assert!(unlisted.is_empty(), "drawn and not listed: {unlisted:#?}");
+        // The session draws the Bands table, so the check above had figures
+        // to find there.
+        assert!(
+            drawn_on_bands.contains(&MetricId::Sinr) && drawn_on_bands.contains(&MetricId::Rsrp),
+            "{drawn_on_bands:?}"
+        );
+    }
+
+    /// Every Network page has a line of its own in NETWORK PAGES.
+    #[test]
+    fn every_network_page_has_a_brief() {
+        for p in crate::help_pages::network_pages() {
+            assert!(
+                !crate::help_pages::page_brief(p).trim().is_empty(),
+                "{p:?} has no brief"
+            );
+        }
+    }
+
     /// The radio ruler is a scale, not a fill: at most `RULER_CELLS` wide and
     /// one column clear of the right edge, at every size.
     #[test]
