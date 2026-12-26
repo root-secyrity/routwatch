@@ -168,6 +168,11 @@ pub enum HelpItem {
     },
     /// A figure or a state of the Metrics list.
     Metric(crate::help_metrics::MetricId),
+    /// A Network page `Enter` opens; `here` for the page in view.
+    Goto {
+        page: crate::help_pages::PageId,
+        here: bool,
+    },
 }
 
 impl HelpItem {
@@ -311,6 +316,12 @@ pub fn help_hits(app: &crate::app::App, query: &str) -> Vec<HelpHit> {
                         out.push(hit(keys, text));
                     }
                     HelpItem::Odd { sign, text } if has(&[sign, text]) => out.push(hit(sign, text)),
+                    HelpItem::Goto { page, here } => {
+                        let (name, text) = (goto_name(*page), goto_text(*page, *here));
+                        if has(&[&name, &text]) {
+                            out.push(hit(&name, &text));
+                        }
+                    }
                     HelpItem::Metric(id) => {
                         let h = metric_help(*id, &Limits::CODE);
                         if has(&[
@@ -486,7 +497,7 @@ pub fn metric_row(id: crate::help_metrics::MetricId) -> u16 {
 }
 
 /// The item the selection rests on in the section on screen.
-fn selected_item(app: &crate::app::App) -> Option<HelpItem> {
+pub fn selected_item(app: &crate::app::App) -> Option<HelpItem> {
     let blocks = section_blocks(app);
     let selectable = help_selectable(&blocks);
     let sel = clamp_sel(&selectable, app.help_off as usize);
@@ -566,6 +577,44 @@ pub fn step_selection(app: &mut crate::app::App, delta: i16) {
     app.help_off = at as u16;
 }
 
+/// Where This page starts its selection: the first step or key, never a
+/// row of the Network page list above them.
+pub fn page_start(app: &crate::app::App) -> u16 {
+    let blocks = page_blocks(app);
+    let mut row = 0u16;
+    for b in &blocks {
+        row += 1;
+        for item in &b.items {
+            if item.selectable() && !matches!(item, HelpItem::Goto { .. }) {
+                return row;
+            }
+            row += 1;
+        }
+    }
+    0
+}
+
+/// A Network page as the page bar names it, Topology with its view.
+fn goto_name(page: crate::help_pages::PageId) -> String {
+    use crate::help_pages::PageId;
+    use crate::network::view::NetworkPage;
+    match page {
+        PageId::Net(p) => p.title().to_string(),
+        PageId::Topo(v) => format!("{} {}", NetworkPage::Topology.title(), v.label()),
+        _ => String::new(),
+    }
+}
+
+/// What a row of the Network page list says: the page in view says so.
+fn goto_text(page: crate::help_pages::PageId, here: bool) -> String {
+    let brief = crate::help_pages::page_brief(page);
+    if here {
+        format!("you are here · {brief}")
+    } else {
+        brief.to_string()
+    }
+}
+
 /// Whether This page is on screen: chosen, and offered where the help is.
 fn on_page(app: &crate::app::App) -> bool {
     app.help_part == crate::app::HelpPart::Page && crate::keys::help_has_page(app)
@@ -590,6 +639,21 @@ pub fn page_blocks(app: &crate::app::App) -> Vec<HelpBlock> {
         }],
     );
     let mut blocks = vec![answer];
+    let pages = crate::help_pages::network_pages();
+    if id == crate::help_pages::PageId::Classic || pages.contains(&id) {
+        let mut list = block(
+            "NETWORK PAGES",
+            pages
+                .into_iter()
+                .map(|page| HelpItem::Goto {
+                    page,
+                    here: page == id,
+                })
+                .collect(),
+        );
+        list.tag = "· Enter opens its help".to_string();
+        blocks.push(list);
+    }
     if !help.steps.is_empty() {
         let mut items: Vec<HelpItem> = help
             .steps
@@ -1604,6 +1668,39 @@ impl Screen<'_> {
                     full: id.brief(),
                 };
                 row_lines(&row, key_w, room, true, t, selected)
+            }
+            HelpItem::Goto { page, here } => {
+                let names = crate::help_pages::network_pages()
+                    .into_iter()
+                    .map(goto_name);
+                let name_w = names.map(|n| n.chars().count()).max().unwrap_or(0);
+                let name_w = name_w.min((width as usize).saturating_sub(12));
+                let room = (width as usize).saturating_sub(name_w + 3).max(4);
+                let name_style = if selected {
+                    Style::default()
+                        .fg(t.inverse)
+                        .bg(t.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+                };
+                let text_style = Style::default().fg(if *here { t.title } else { t.fg });
+                let mut chunks = wrap_words(&goto_text(*page, *here), room);
+                if chunks.is_empty() {
+                    chunks.push(String::new());
+                }
+                chunks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let lead = if i == 0 {
+                            Span::styled(format!(" {:<name_w$} ", goto_name(*page)), name_style)
+                        } else {
+                            Span::raw(" ".repeat(name_w + 2))
+                        };
+                        Line::from(vec![lead, Span::raw(" "), Span::styled(c, text_style)])
+                    })
+                    .collect()
             }
             HelpItem::Text { text, dim } => {
                 let style = Style::default().fg(if *dim { t.dim } else { t.fg });

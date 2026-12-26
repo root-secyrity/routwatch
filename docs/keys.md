@@ -255,7 +255,7 @@ to paste here.
 | `j k / ↑ ↓` | help; replay too | move the selected row; in Metrics, read on through a long explanation first |
 | `PgUp / PgDn` | help; replay too | move the selection one window |
 | `/` | help; replay too | search the help: keys, metrics, states and steps |
-| `Enter` | help | on a number or a sign of This page, open its entry in Metrics |
+| `Enter` | help | on a number or a sign of This page, open its entry in Metrics; on a Network page, open that page with its help |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 
 ### EVENT FEED (overlay)
@@ -348,6 +348,9 @@ three sections, and `←` `→` step through them and wrap:
   Network pages (Topology as its MAP, HOST and PATH views), DNS, Align and Bands it adds the
   steps of the page's main task and what a strange reading means. NUMBERS HERE lists the figures
   the page shows, and `Enter` on one of them, or on a sign Metrics explains, opens its entry.
+  On Classic and every Network page, NETWORK PAGES lists the Network pages with a line on each,
+  the page in view marked `you are here`; `Enter` on another one opens that page and keeps the
+  help open on its This page, without measuring anything.
   It is offered in the full view of a live session only.
 - **Metrics** lists the radio figures (SINR, RSRP, RSRQ, RSSI), the network figures (RTT, P50,
   P95, P99, jitter, loss), the DNS figures (repeated name, new names, confidence) and the states

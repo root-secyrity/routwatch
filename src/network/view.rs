@@ -263,6 +263,9 @@ pub enum TopoView {
 }
 
 impl TopoView {
+    /// Every view, in the order `z` steps through them.
+    pub const ALL: [TopoView; 3] = [TopoView::Map, TopoView::Host, TopoView::Path];
+
     pub fn label(self) -> &'static str {
         match self {
             TopoView::Map => "MAP",

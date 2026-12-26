@@ -806,7 +806,7 @@ fn help_section_contexts() -> Vec<Ctx> {
             a.help_off = (0..rows.len())
                 .find(|i| {
                     a.help_off = *i as u16;
-                    keys::help_enter_opens(a)
+                    routwatch::ui::help::selected_metric(a).is_some()
                 })
                 .expect("Latency's This page lists a number") as u16;
         }),
@@ -820,6 +820,22 @@ fn help_section_contexts() -> Vec<Ctx> {
             replay: true,
             size: (120, 40),
         },
+        ctx("help This page on a Network page", |a| {
+            net(1, T::Map)(a);
+            a.help = true;
+            a.help_part = HelpPart::Page;
+            let rows = routwatch::ui::help::selectable_rows(a);
+            a.help_off = (0..rows.len())
+                .find(|i| {
+                    a.help_off = *i as u16;
+                    matches!(
+                        routwatch::ui::help::selected_item(a),
+                        Some(routwatch::ui::help::HelpItem::Goto { here: false, .. })
+                    )
+                })
+                .expect("Latency's This page lists the other Network pages")
+                as u16;
+        }),
     ]
 }
 
@@ -1241,6 +1257,118 @@ fn no_request_from_the_help() {
             assert_eq!(run(open), run("none"), "{open} {k:?}");
         }
     }
+    // On a Network page, Enter on another page's row opens that page and
+    // sends nothing.
+    let (tx, rx) = channel();
+    let mut a = rich();
+    a.extras = None;
+    net(1, routwatch::network::view::TopoView::Map)(&mut a);
+    for k in [ch('?'), ch('k'), key(KeyCode::Enter)] {
+        press(&mut a, &tx, k);
+    }
+    assert!(a.help);
+    assert_ne!(a.net.page, 1, "Enter on a page row stayed on Latency");
+    assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// Enter on a row of NETWORK PAGES opens that page from every Network page
+/// and from Classic, the help open on its This page from the first step or
+/// key and the top of the section; on the page in view it does nothing and
+/// the status row does not offer it. Nothing is sent and no run starts. A
+/// fresh open and a return through the sections start at the same row.
+#[test]
+fn enter_moves_between_network_pages() {
+    use routwatch::app::HelpPart;
+    use routwatch::help_pages::{network_pages, page_id, show_page, PageId};
+    use routwatch::ui::help::{page_start, selectable_rows, selected_item, HelpItem};
+    let mut from_all = network_pages();
+    from_all.push(PageId::Classic);
+    for from in from_all {
+        for to in network_pages() {
+            let (tx, rx) = channel();
+            let mut a = rich();
+            a.extras = None;
+            a.select_tab(Tab::Network);
+            if from == PageId::Classic {
+                a.net.classic = true;
+            } else {
+                show_page(&mut a, from);
+            }
+            press(&mut a, &tx, ch('?'));
+            assert_eq!(a.help_off, page_start(&a), "{from:?}: a fresh open");
+            let runs = a.net.active().count();
+            let rows = selectable_rows(&a);
+            let at = (0..rows.len())
+                .find(|i| {
+                    a.help_off = *i as u16;
+                    matches!(selected_item(&a), Some(HelpItem::Goto { page, .. }) if page == to)
+                })
+                .unwrap_or_else(|| panic!("{from:?} lists no row for {to:?}"))
+                as u16;
+            a.help_off = at;
+            let place = |a: &App| (page_id(a), a.net.page, a.net.classic, a.net.topo.view);
+            let before = place(&a);
+            let (own, global) = routwatch::keys::status_hints(&a);
+            let offered = own.iter().chain(&global).any(|h| h.starts_with("Enter"));
+            press(&mut a, &tx, key(KeyCode::Enter));
+            assert!(a.help, "{from:?} -> {to:?}: the help closed");
+            assert_eq!(a.help_part, HelpPart::Page, "{from:?} -> {to:?}");
+            if from == to {
+                assert!(!offered, "{from:?}: Enter offered on the page in view");
+                assert_eq!(
+                    place(&a),
+                    before,
+                    "{from:?}: Enter on the page in view moved"
+                );
+                assert_eq!(a.help_off, at, "{from:?}: the selection moved");
+            } else {
+                assert!(offered, "{from:?} -> {to:?}: Enter not offered");
+                assert_eq!(page_id(&a), to, "{from:?} -> {to:?}");
+                assert!(!a.net.classic);
+                assert_eq!(a.help_off, page_start(&a), "{from:?} -> {to:?}: start row");
+                assert_eq!(a.help_top.get(), 0, "{from:?} -> {to:?}: window top");
+            }
+            assert_eq!(sent(&rx), Vec::<String>::new(), "{from:?} -> {to:?}");
+            assert_eq!(
+                a.net.active().count(),
+                runs,
+                "{from:?} -> {to:?}: a run started"
+            );
+        }
+    }
+    // Back to This page through the other sections: the same start row.
+    let (tx, _rx) = channel();
+    let mut a = rich();
+    net(1, routwatch::network::view::TopoView::Map)(&mut a);
+    press(&mut a, &tx, ch('?'));
+    for k in [
+        ch('k'),
+        key(KeyCode::Right),
+        key(KeyCode::Right),
+        key(KeyCode::Right),
+    ] {
+        press(&mut a, &tx, k);
+    }
+    assert_eq!(a.help_part, HelpPart::Page);
+    assert_eq!(a.help_off, page_start(&a), "a return through the sections");
+    // `/` finds a page row, and its Enter stands on the row without moving.
+    press(&mut a, &tx, ch('/'));
+    for c in "topology map".chars() {
+        press(&mut a, &tx, ch(c));
+    }
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert_eq!(a.help_part, HelpPart::Page);
+    assert_eq!(
+        page_id(&a),
+        PageId::Net(routwatch::network::view::NetworkPage::Latency)
+    );
+    assert!(matches!(
+        selected_item(&a),
+        Some(HelpItem::Goto {
+            page: PageId::Topo(routwatch::network::view::TopoView::Map),
+            ..
+        })
+    ));
 }
 
 // --- docs/keys.md lists the table, and the table lists docs/keys.md ---

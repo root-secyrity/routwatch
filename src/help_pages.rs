@@ -32,15 +32,51 @@ impl PageId {
                 continue;
             }
             out.push(PageId::Classic);
-            for p in P::ALL {
-                if p == P::Topology {
-                    out.extend([T::Map, T::Host, T::Path].map(PageId::Topo));
-                } else {
-                    out.push(PageId::Net(p));
-                }
-            }
+            out.extend(network_pages());
         }
         out
+    }
+}
+
+/// The Network pages in the order of the page bar, Topology as its views.
+pub fn network_pages() -> Vec<PageId> {
+    P::ALL
+        .into_iter()
+        .flat_map(|p| match p {
+            P::Topology => T::ALL.map(PageId::Topo).to_vec(),
+            p => vec![PageId::Net(p)],
+        })
+        .collect()
+}
+
+/// One line on what a Network page shows, for the help's list of them.
+/// Empty for a page outside that list.
+pub fn page_brief(id: PageId) -> &'static str {
+    match id {
+        PageId::Net(P::Overview) => "reply time, loss, last speed test and radio",
+        PageId::Net(P::Latency) => "each reply from one host, and how many are lost",
+        PageId::Net(P::Speed) => "download, upload, and the delay while busy",
+        PageId::Topo(T::Map) => "what is connected to what",
+        PageId::Topo(T::Host) => "this machine's own link and addresses",
+        PageId::Topo(T::Path) => "each hop on the way to a host",
+        PageId::Net(P::Correlation) => "events beside radio and reply times",
+        PageId::Net(P::Diagnostics) => "why a target fails",
+        _ => "",
+    }
+}
+
+/// Put the session on a Network page as the page keys do: the page, the
+/// Topology view and the end of Classic. Nothing is measured or sent.
+pub fn show_page(a: &mut App, id: PageId) {
+    let (page, view) = match id {
+        PageId::Net(p) => (p, None),
+        PageId::Topo(v) => (P::Topology, Some(v)),
+        _ => return,
+    };
+    a.net.classic = false;
+    a.net.page = page.index();
+    if let Some(v) = view {
+        a.net.topo.view = v;
     }
 }
 

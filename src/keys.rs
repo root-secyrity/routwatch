@@ -663,12 +663,15 @@ pub fn help_searching(a: &App) -> bool {
         .is_some_and(|i| i.kind == crate::app::InputKind::HelpSearch)
 }
 
-/// Whether `Enter` in the help opens a Metrics entry: This page is on screen
-/// and its selected row is a number or a sign Metrics explains.
+/// Whether `Enter` in the help opens something: This page is on screen and
+/// its selected row is a number or a sign Metrics explains, or a Network
+/// page other than the one in view.
 pub fn help_enter_opens(a: &App) -> bool {
+    use crate::ui::help::{selected_item, selected_metric, HelpItem};
     a.help_part == crate::app::HelpPart::Page
         && help_has_page(a)
-        && crate::ui::help::selected_metric(a).is_some()
+        && (selected_metric(a).is_some()
+            || matches!(selected_item(a), Some(HelpItem::Goto { here: false, .. })))
 }
 
 /// This page is offered where the page's keys answer: the full view of a
@@ -962,7 +965,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Key('/')], "/", Layers(&[KeyLayer::Help]), "/ search", "search", "search the help: keys, metrics, states and steps")
         .in_replay(),
-    row(&[ENTER], "Enter", Layers(&[KeyLayer::Help]), "Enter explain", "explain", "on a number or a sign of This page, open its entry in Metrics")
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Help]), "Enter open", "open", "on a number or a sign of This page, open its entry in Metrics; on a Network page, open that page with its help")
         .when(help_enter_opens),
     // --- event feed ---
     row(&[Key('i'), ESC], "i / Esc", Layers(&[KeyLayer::Events]), "i or Esc close", "close", "close the entry box first, then the feed"),

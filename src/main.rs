@@ -5003,16 +5003,16 @@ fn help_open(app: &mut App) {
 }
 
 /// The help follows a tab switch or a change of section: This page from its
-/// first row, Metrics on the entry it holds (its first on a change of
-/// section), All keys from the tab's heading. An explanation starts at its
-/// first line.
+/// first step or key, Metrics on the entry it holds (its first on a change
+/// of section), All keys from the tab's heading. An explanation starts at
+/// its first line.
 fn help_follow(app: &mut App) {
     use routwatch::app::HelpPart;
     app.help_part = routwatch::ui::help::shown_part(app);
     let rows = routwatch::ui::help::selectable_rows(app);
     let first = rows.iter().position(|s| *s).unwrap_or(0) as u16;
     app.help_off = match app.help_part {
-        HelpPart::Page => first,
+        HelpPart::Page => routwatch::ui::help::page_start(app),
         HelpPart::Metrics if rows.get(app.help_off as usize) == Some(&true) => app.help_off,
         HelpPart::Metrics => first,
         HelpPart::Keys => help_section(app),
@@ -5116,7 +5116,13 @@ fn help_key(app: &mut App, code: KeyCode) -> bool {
             app.open_input(routwatch::app::InputKind::HelpSearch);
         }
         KeyCode::Enter if routwatch::keys::help_enter_opens(app) => {
-            if let Some(id) = routwatch::ui::help::selected_metric(app) {
+            use routwatch::ui::help::HelpItem;
+            if let Some(HelpItem::Goto { page, .. }) = routwatch::ui::help::selected_item(app) {
+                // Another Network page, with the help still open on it.
+                routwatch::help_pages::show_page(app, page);
+                app.help_part = routwatch::app::HelpPart::Page;
+                help_follow(app);
+            } else if let Some(id) = routwatch::ui::help::selected_metric(app) {
                 app.help_part = routwatch::app::HelpPart::Metrics;
                 app.help_off = routwatch::ui::help::metric_row(id);
                 help_follow(app);

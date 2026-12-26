@@ -5408,6 +5408,113 @@ mod tests {
         }
     }
 
+    /// NETWORK PAGES lists every Network page on each of them and on Classic,
+    /// whole at five sizes: each name with its whole line, never cut, the
+    /// name and its line starting together below two columns, and the page
+    /// in view marked in words. The count follows the page list and the
+    /// Topology views.
+    #[test]
+    fn network_pages_list_every_page() {
+        use crate::app::HelpPart;
+        use crate::help_pages::{network_pages, page_brief, PageId};
+        use crate::network::view::{NetworkPage, TopoView};
+        use crate::ui::help::{page_blocks, selected_item, step_selection, HelpItem};
+        let flat = |s: &str| {
+            s.replace(['│', '|'], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let pages = network_pages();
+        assert_eq!(
+            pages.len(),
+            NetworkPage::ALL.len() - 1 + TopoView::ALL.len()
+        );
+        let name = |p: PageId| match p {
+            PageId::Net(n) => n.title().to_string(),
+            PageId::Topo(v) => format!("Topology {}", v.label()),
+            _ => unreachable!(),
+        };
+        let mut froms = pages.clone();
+        froms.push(PageId::Classic);
+        for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+            for from in &froms {
+                let mut app = fixture_app();
+                put_on(&mut app, *from);
+                app.help = true;
+                app.help_part = HelpPart::Page;
+                let goto: Vec<(PageId, bool)> = page_blocks(&app)
+                    .iter()
+                    .flat_map(|b| b.items.iter())
+                    .filter_map(|i| match i {
+                        HelpItem::Goto { page, here } => Some((*page, *here)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(goto.iter().map(|g| g.0).collect::<Vec<_>>(), pages);
+                let marked: Vec<PageId> = goto.iter().filter(|g| g.1).map(|g| g.0).collect();
+                let want: Vec<PageId> = pages.iter().copied().filter(|p| p == from).collect();
+                assert_eq!(marked, want, "{from:?}: the page in view");
+                app.help_off = 0;
+                let mut seen = String::new();
+                let mut lines_seen: Vec<String> = Vec::new();
+                for _ in 0..40 {
+                    let text = render_to_string(&app, w, h);
+                    let lines: Vec<&str> = text.lines().collect();
+                    for line in &lines[2..lines.len() - 1] {
+                        assert!(!line.contains('…'), "{w}x{h} {from:?}: cut: {line:?}");
+                        let col: String = if w >= crate::ui::help::TWO_COLUMNS {
+                            line.chars().take(usize::from((w - 3) / 2)).collect()
+                        } else {
+                            line.to_string()
+                        };
+                        seen.push_str(&col);
+                        seen.push(' ');
+                        lines_seen.push(col);
+                    }
+                    if !matches!(selected_item(&app), Some(HelpItem::Goto { .. }))
+                        && app.help_off > 0
+                    {
+                        break;
+                    }
+                    step_selection(&mut app, 1);
+                }
+                let seen = flat(&seen);
+                for (p, here) in &goto {
+                    let brief = page_brief(*p);
+                    let line = if *here {
+                        format!("{} you are here · {brief}", name(*p))
+                    } else {
+                        format!("{} {brief}", name(*p))
+                    };
+                    assert!(
+                        seen.contains(&line),
+                        "{w}x{h} {from:?}: {line:?} not whole in\n{seen}"
+                    );
+                    if w < crate::ui::help::TWO_COLUMNS {
+                        let first = if *here {
+                            "you"
+                        } else {
+                            brief.split(' ').next().unwrap()
+                        };
+                        assert!(
+                            lines_seen
+                                .iter()
+                                .any(|l| flat(l).contains(&format!("{} {first}", name(*p)))),
+                            "{w}x{h} {from:?}: {:?} and its line start apart",
+                            name(*p)
+                        );
+                    }
+                }
+            }
+        }
+        // Other tabs carry no such list.
+        let mut app = fixture_app();
+        app.help = true;
+        app.help_part = HelpPart::Page;
+        assert!(!render_to_string(&app, 120, 40).contains("NETWORK PAGES"));
+    }
+
     /// A limit reaches the screen: the RSRP explanation prints the bands the
     /// code judges by.
     #[test]

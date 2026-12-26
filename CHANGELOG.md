@@ -22,6 +22,9 @@ page in view, explains every figure and searches itself**
   and the DNS judgement limits. A changed limit changes the text. The radio bands are display
   bands of this tool, not a 3GPP rule, and the DNS limits are provisional; the help says both.
 - **`Enter` on a number or a sign of This page opens its entry in Metrics.**
+- **This page lists the Network pages on Classic and every Network page**: NETWORK PAGES names
+  each page with a line on what it shows and marks the one in view; `Enter` on another opens it
+  with the help still open on its This page. Nothing is measured or sent.
 - **`/` searches the open help**: keys, Metrics entries, states, steps and signs, any case, each
   result named by its section. `↑`/`↓` move the result, `Enter` opens it, `Esc` returns to the row
   the search began on. Every letter goes to the field, `q` and digits included; the text is
