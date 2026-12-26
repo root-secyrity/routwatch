@@ -936,13 +936,14 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('i')], "i", Layers(&[KeyLayer::Settings]), "i identity", "report identity", "include the device identity in the next report, or not"),
     row(&[Key('w')], "w", Layers(&[KeyLayer::Settings]), "w save", "save", "save the settings to the config file"),
     // --- help ---
-    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k move", "move", "move the selected row; the window follows it")
-        .in_replay(),
-    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
+    // Closing and the sections lead: a narrow status row keeps its first hints.
+    row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
         .in_replay(),
     row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Help]), "←/→ section", "This page / All keys", "switch between This page and All keys")
         .when(help_has_page),
-    row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Help]), "j/k move", "move", "move the selected row; the window follows it")
+        .in_replay(),
+    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
         .in_replay(),
     // --- event feed ---
     row(&[Key('i'), ESC], "i / Esc", Layers(&[KeyLayer::Events]), "i or Esc close", "close", "close the entry box first, then the feed"),

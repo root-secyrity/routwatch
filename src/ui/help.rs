@@ -52,6 +52,15 @@ const STEP_KEYS: usize = 7;
 /// Column the sign of a strange reading is padded to.
 const ODD_SIGN: usize = 18;
 
+/// Spaces between a sign and its meaning, so a sign as wide as its column
+/// never reads as the first word of the sentence.
+const ODD_GAP: usize = 2;
+
+/// The description room from which one narrow column prints a key's full
+/// text. Two columns always print it: there the short text would hide what
+/// a wider screen has room to say.
+const WIDE_ROOM: usize = 66;
+
 /// `help_top` value that asks the next frame to put the selected row's block
 /// at the top of the window, as a fresh open or a tab switch wants.
 pub const TOP_OF_SECTION: u16 = u16::MAX;
@@ -318,6 +327,7 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &crate::app::App, frame_h: u1
         note: note(app),
         page: on_page(app).then(|| crate::help_pages::you_are_on(crate::help_pages::page_id(app))),
         offers_page: crate::keys::help_has_page(app),
+        wide: area.width >= TWO_COLUMNS,
         sel: app.help_off,
         top: &app.help_top,
         cap: &app.help_cap,
@@ -344,6 +354,7 @@ pub fn draw(
         note: footer(allow_write).to_string(),
         page: None,
         offers_page: false,
+        wide: area.width >= TWO_COLUMNS,
         sel: off,
         top: &top,
         cap,
@@ -361,6 +372,8 @@ struct Screen<'a> {
     page: Option<String>,
     /// Whether This page is offered beside All keys.
     offers_page: bool,
+    /// Two columns: every key row prints its full text.
+    wide: bool,
     sel: u16,
     top: &'a Cell<u16>,
     cap: &'a Cell<u16>,
@@ -745,7 +758,14 @@ impl Screen<'_> {
                 let key_w = KEY_COL.min(width.saturating_sub(10));
                 let room = width.saturating_sub(key_w + 2).max(4) as usize;
                 let row = KeyRow { keys, short, full };
-                row_lines(&row, key_w, room, room >= 66, t, selected)
+                row_lines(
+                    &row,
+                    key_w,
+                    room,
+                    self.wide || room >= WIDE_ROOM,
+                    t,
+                    selected,
+                )
             }
             HelpItem::Step { n, keys, text } => {
                 let lead = format!(" {n:<2} ");
@@ -794,7 +814,7 @@ impl Screen<'_> {
                 // A sign wider than its column takes a line of its own, so it
                 // is never cut.
                 let own_line = sign.chars().count() > sign_w;
-                let indent = if own_line { 3 } else { sign_w + 2 };
+                let indent = if own_line { 3 } else { 1 + sign_w + ODD_GAP };
                 let room = (width as usize).saturating_sub(indent).max(4);
                 if own_line {
                     out.push(Line::from(vec![
@@ -807,7 +827,7 @@ impl Screen<'_> {
                         out.push(Line::from(vec![
                             Span::raw(" "),
                             Span::styled(format!("{sign:<sign_w$}"), sign_style),
-                            Span::raw(" "),
+                            Span::raw(" ".repeat(ODD_GAP)),
                             Span::styled(c, Style::default().fg(t.fg)),
                         ]));
                     } else {
@@ -1046,7 +1066,7 @@ mod tests {
 
     /// The room a 120 column panel gives a description, and the rooms an 80
     /// column one and the narrowest panel give.
-    const WIDE: usize = 66;
+    const WIDE: usize = WIDE_ROOM;
     const NARROW: usize = 18;
 
     #[test]
@@ -1073,6 +1093,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A sign that shares a line with its meaning leaves two spaces at least
+    /// before it, on every page at 80 and 120 columns, so the sign never reads
+    /// as the first word of the sentence.
+    #[test]
+    fn odd_signs_keep_two_spaces() {
+        use crate::help_pages::{page_help, PageId};
+        let theme = Theme::get("terminal");
+        let top = Cell::new(0);
+        let cap = Cell::new(1);
+        for width in [80u16, 120] {
+            let screen = Screen {
+                theme: &theme,
+                ascii: false,
+                roomy: true,
+                note: String::new(),
+                page: None,
+                offers_page: false,
+                wide: width >= TWO_COLUMNS,
+                sel: 0,
+                top: &top,
+                cap: &cap,
+            };
+            let room = if width >= TWO_COLUMNS {
+                (width - GAP) / 2
+            } else {
+                width
+            };
+            for id in PageId::all() {
+                for (sign, text) in page_help(id).odd {
+                    let item = HelpItem::Odd { sign, text };
+                    let first: String = screen.item_lines(&item, room, false)[0]
+                        .spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect();
+                    let Some(rest) = first.trim_start().strip_prefix(sign) else {
+                        panic!("{id:?} {width}: the sign leads: {first:?}");
+                    };
+                    if rest.trim().is_empty() {
+                        continue; // the sign took a line of its own
+                    }
+                    assert!(rest.starts_with("  "), "{id:?} {width}: {first:?}");
+                }
+            }
+        }
+    }
+
+    /// The step texts read as the round 2 review asked.
+    #[test]
+    fn the_step_texts_read_as_reviewed() {
+        use crate::help_pages::{page_help, PageId};
+        use crate::network::view::NetworkPage as P;
+        let has = |p: P, text: &str| {
+            page_help(PageId::Net(p))
+                .steps
+                .iter()
+                .any(|s| s.text == text)
+        };
+        assert!(has(
+            P::Diagnostics,
+            "where both do not fit, swap the activity and the attempts list"
+        ));
+        assert!(has(P::Latency, "open DNS and time it beside these replies"));
     }
 
     #[test]

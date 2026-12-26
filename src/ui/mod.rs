@@ -865,12 +865,15 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     ];
     // Bands: the mask and the write's own progress belong on this row. The
     // panel spells the same keys above, but this row survives when the panel is
-    // too short to draw one, and the mask is what `a` is about.
+    // too short to draw one, and the mask is what `a` is about. The open help
+    // needs the room for its way out, and the mask is not what it is about.
     if app.tab == crate::app::Tab::Bands && area.width >= 80 {
-        spans.push(Span::styled(
-            format!(" · 0x{}", app.band_mask_hex()),
-            Style::default().fg(t.dim),
-        ));
+        if !app.help {
+            spans.push(Span::styled(
+                format!(" · 0x{}", app.band_mask_hex()),
+                Style::default().fg(t.dim),
+            ));
+        }
         if app.write.is_busy() {
             spans.push(Span::styled(
                 format!(" · {}", app.write.label()),
@@ -5124,6 +5127,82 @@ mod tests {
 
     /// No help line is cut at 80x24, on any tab, in any palette, ASCII
     /// included; 60x12 still draws the help with a key row and its window line.
+    /// From two columns every key row prints its full text, wrapped, on both
+    /// sections: widening the screen never hides what a narrow one says.
+    #[test]
+    fn every_full_text_shows_from_100_columns() {
+        use crate::app::HelpPart;
+        use crate::ui::help::{blocks_for, help_selectable, page_blocks, HelpItem};
+        let flat = |s: &str| {
+            s.replace(['│', '|'], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (w, h) in [(100u16, 28u16), (120, 40), (140, 50)] {
+            let cw = ((w - 3) / 2) as usize;
+            for part in [HelpPart::Page, HelpPart::Keys] {
+                for tab in Tab::ALL {
+                    let mut app = fixture_app();
+                    app.tab = tab;
+                    app.help = true;
+                    app.help_part = part;
+                    let blocks = match part {
+                        HelpPart::Page => page_blocks(&app),
+                        HelpPart::Keys => blocks_for(false),
+                    };
+                    let mut seen = String::new();
+                    for (i, on) in help_selectable(&blocks).into_iter().enumerate() {
+                        if !on {
+                            continue;
+                        }
+                        app.help_off = i as u16;
+                        let text = render_to_string(&app, w, h);
+                        let lines: Vec<&str> = text.lines().collect();
+                        for col in 0..2 {
+                            let mut column = String::new();
+                            for line in &lines[2..lines.len() - 1] {
+                                let cells: Vec<char> = line.chars().collect();
+                                let from = (col * (cw + 3)).min(cells.len());
+                                let to = (from + cw).min(cells.len());
+                                column.extend(&cells[from..to]);
+                                column.push(' ');
+                            }
+                            seen.push_str(&flat(&column));
+                            seen.push_str(" ¶ ");
+                        }
+                    }
+                    for b in &blocks {
+                        for item in &b.items {
+                            if let HelpItem::Key { keys, full, .. } = item {
+                                assert!(
+                                    seen.contains(&flat(full)),
+                                    "{w}x{h} {part:?} {tab:?}: {keys} lost {full:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The help's status row starts with the way out and the sections, so an
+    /// 80 column screen shows both on every tab.
+    #[test]
+    fn the_help_close_keys_fit_80_columns() {
+        for tab in Tab::ALL {
+            let mut app = fixture_app();
+            app.tab = tab;
+            app.help = true;
+            let text = render_to_string(&app, 80, 24);
+            let status = text.lines().last().unwrap_or_default();
+            for want in ["? or Esc close", "←/→ section"] {
+                assert!(status.contains(want), "{tab:?}: {want} missing: {status:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_help_fits_80x24_and_draws_at_60x12() {
         for name in crate::theme::names() {

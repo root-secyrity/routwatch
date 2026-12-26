@@ -249,10 +249,10 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
+| `? / Esc` | help; replay too | close the help |
+| `← →` | help | switch between This page and All keys |
 | `j k / ↑ ↓` | help; replay too | move the selected row; the window follows it |
 | `PgUp / PgDn` | help; replay too | move the selection one window |
-| `← →` | help | switch between This page and All keys |
-| `? / Esc` | help; replay too | close the help |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 
 ### EVENT FEED (overlay)

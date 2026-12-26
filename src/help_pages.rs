@@ -152,7 +152,7 @@ fn full(id: PageId) -> PageHelp {
                 HelpStep { keys: "u", press: &[K('u'), Host], text: "type a host, for example 1.1.1.1" },
                 HelpStep { keys: "Enter", press: &[ENTER], text: "select it" },
                 HelpStep { keys: "Enter", press: &[ENTER], text: "start the run" },
-                HelpStep { keys: "8 m", press: &[K('8'), K('m')], text: "on DNS, m times your DNS against these replies" },
+                HelpStep { keys: "8 m", press: &[K('8'), K('m')], text: "open DNS and time it beside these replies" },
             ],
             why: "The default target is your gateway, so it only times your own network.",
             odd: &[
@@ -242,7 +242,7 @@ fn full(id: PageId) -> PageHelp {
             goal: "find why a target fails",
             steps: &[
                 HelpStep { keys: "Enter", press: &[ENTER], text: "start a run on the selected target" },
-                HelpStep { keys: "a", press: &[K('a')], text: "swap the activity and the attempts list" },
+                HelpStep { keys: "a", press: &[K('a')], text: "where both do not fit, swap the activity and the attempts list" },
                 HelpStep { keys: "x", press: &[K('x')], text: "cancel the run" },
             ],
             why: "Each protocol defines its own loss; a local drop is never loss.",
