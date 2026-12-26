@@ -668,6 +668,8 @@ pub enum InputKind {
     /// Search the open help. The text lives in the field alone: it closes
     /// with the field and is never logged.
     HelpSearch,
+    /// Search the open list; Enter keeps it while the list is open.
+    ListSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1036,6 +1038,20 @@ pub struct App {
     pub settings_open: bool,
     /// The `:` menu of the tab in view, while it is open.
     pub menu: Option<crate::viewers::MenuState>,
+    /// The list the menu opened, while it is open.
+    pub list: Option<crate::viewers::ListState>,
+    /// The rows each panel drew on the last frame, for the menu.
+    pub panel_counts: crate::viewers::PanelCounts,
+    /// The first row of the open list in view, and the rows it shows: set
+    /// by the draw, read by the keys.
+    pub list_top: std::cell::Cell<usize>,
+    pub list_page: std::cell::Cell<usize>,
+    /// Entries ever added to `event_log`: an entry's number never changes,
+    /// so a list can hold on to it while newer ones arrive.
+    pub event_seq: u64,
+    /// The saved event log this session may read: set by the live screen
+    /// only, so a replay, a preview and a test never read this machine's.
+    pub events_file: Option<std::path::PathBuf>,
     /// The merge preset `x` asked about: `y` deletes it, `n` or Esc keeps it.
     pub preset_delete: Option<usize>,
     /// A replay waits on this frame until space is pressed again.
@@ -1281,6 +1297,12 @@ impl App {
             events_back: 0,
             settings_open: false,
             menu: None,
+            list: None,
+            panel_counts: Default::default(),
+            list_top: std::cell::Cell::new(0),
+            list_page: std::cell::Cell::new(1),
+            event_seq: 0,
+            events_file: None,
             preset_delete: None,
             replay_paused: false,
             config_path: None,
@@ -1560,6 +1582,7 @@ impl App {
             level,
             msg: msg.into(),
         });
+        self.event_seq += 1;
         while self.event_log.len() > 200 {
             self.event_log.pop_back();
         }
@@ -3693,7 +3716,16 @@ impl App {
             .map(|(m, _)| m.as_str())
     }
 
-    /// `:` on the screen: the menu of this tab's commands, on its first row.
+    /// Enter on a list in the menu: the menu closes and the list opens.
+    pub fn open_list(&mut self, kind: crate::viewers::ListKind) {
+        self.menu = None;
+        self.list = Some(crate::viewers::ListState::new(kind));
+        self.list_top.set(0);
+        crate::viewers::repin(self);
+    }
+
+    /// `:` on the screen: the menu of this tab's lists and commands, on its
+    /// first row.
     pub fn open_menu(&mut self) {
         self.menu = Some(crate::viewers::MenuState {
             sel: 0,
@@ -3729,6 +3761,13 @@ impl App {
             InputKind::RestartConfirm => ("type REBOOT to restart the router", String::new()),
             InputKind::ClientSearch => ("search name, IP or MAC", self.client_query.clone()),
             InputKind::HelpSearch => ("search the help", String::new()),
+            InputKind::ListSearch => (
+                "search the list",
+                self.list
+                    .as_ref()
+                    .map(|l| l.query.clone())
+                    .unwrap_or_default(),
+            ),
         };
         self.input = Some(Input { kind, label, value });
     }

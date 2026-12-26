@@ -10,8 +10,8 @@ in view answers and its keys, with what each figure means and this list a `→` 
 two away, and `/` searches all of it.
 
 Only the window on top takes a key: a text field, then a write in flight, a
-confirmation, a write result, the settings, the `:` menu, the help, the event
-feed and the radio details, and the screen itself last. Outside the full view
+confirmation, a write result, the settings, the `:` menu, a list it opened,
+the help, the event feed and the radio details, and the screen itself last. Outside the full view
 only the keys of the "any view" rows answer; a section key says `this key
 needs the full view: V`.
 
@@ -20,6 +20,14 @@ same table: each row names its key, what it does, and `asks first` when a
 review, a typed word or `y` comes before anything is sent or deleted. `Enter`
 on a row, or the row's own key, closes the menu and presses that key, so a
 command chosen there passes the same confirmations as one pressed directly.
+
+The menu also opens the whole of a panel that shows a part: every day of the
+LEDGER on Traffic (a month a page, newest first, with the month's total), the
+EVENTS / ERRORS of this session or of the saved log on Dashboard (the file is
+read when it is chosen and never written; a replay and a preview do not read
+it), and every KNOWN, NOT CONNECTED device on Clients. A panel that hides rows
+says so in its title, `34 of 118 · : opens`. A list asks nothing of the
+router.
 
 The tables below are generated from the key table in `src/keys.rs`, and the
 test `docs_keys_md_is_the_table` fails when they differ, printing the block
@@ -259,8 +267,23 @@ to paste here.
 |---|---|---|
 | `Esc / :` | command menu; replay too | close the menu |
 | `j k / ↑ ↓` | command menu; replay too | move over the menu's rows |
-| `Enter` | command menu; replay too | close the menu and press the selected command's key, as a direct press would |
+| `Enter` | command menu; replay too | open the selected list, or close the menu and press the selected command's key, as a direct press would |
 | `a letter` | command menu; replay too | the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here |
+
+### LIST (overlay)
+
+| Key | Where | Action |
+|---|---|---|
+| `Esc` | list; replay too | close the full text first, then the list |
+| `j k / ↑ ↓` | list; replay too | move the selected row; a row that arrives does not move it |
+| `PgUp / PgDn` | list; replay too | move the selection one window |
+| `Home / End` | list; replay too | the first or the last row |
+| `← →` | list; replay too | a newer or an older month of the ledger |
+| `← →` | list; replay too | this session's log or the saved log; the file is read when it is chosen, never written |
+| `f` | list; replay too | all, errors, warnings in this session; all, then each kind in the saved log |
+| `/` | list; replay too | search the rows, any case; Enter keeps it, Esc puts the last one back |
+| `Enter` | list; replay too | the selected event's whole text, and back to the list |
+| `c` | list; replay too | copy the MAC of the selected device, as c does in Clients |
 
 ### HELP (overlay)
 

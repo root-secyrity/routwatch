@@ -121,6 +121,23 @@ pub fn row_key(mac: Option<&str>, ip: Option<&str>, wifi: bool) -> Option<String
     })
 }
 
+/// The router's known devices that no device list names now: the panel's
+/// rows and the list viewer's, in the router's order.
+pub fn known_hosts(app: &App) -> Vec<&crate::model::KnownHost> {
+    let Some(snap) = &app.snap else {
+        return Vec::new();
+    };
+    let present: std::collections::HashSet<String> = all_host_rows(app)
+        .iter()
+        .filter_map(|r| crate::app::mac_key(r.mac()))
+        .collect();
+    snap.known_hosts
+        .iter()
+        .flatten()
+        .filter(|k| crate::app::mac_key(k.mac.as_deref()).is_none_or(|m| !present.contains(&m)))
+        .collect()
+}
+
 /// Every device of the snapshot, one row per MAC: the Wi-Fi list in the
 /// display order, then the cable list in the same sort where it applies. A
 /// MAC both documents list is the Wi-Fi row, so the count matches the one the
@@ -575,16 +592,7 @@ pub fn clients(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     let sel = app.selected_host(&rows);
     let picked = sel.and_then(|i| rows.get(i).copied());
-    let present: std::collections::HashSet<String> = all
-        .iter()
-        .filter_map(|r| crate::app::mac_key(r.mac()))
-        .collect();
-    let known: Vec<&crate::model::KnownHost> = snap
-        .known_hosts
-        .iter()
-        .flatten()
-        .filter(|k| crate::app::mac_key(k.mac.as_deref()).is_none_or(|m| !present.contains(&m)))
-        .collect();
+    let known = known_hosts(app);
     let inspect = picked.map_or_else(
         || {
             vec![Line::from(Span::styled(
@@ -631,7 +639,7 @@ pub fn clients(f: &mut Frame, area: Rect, app: &App) {
         presence_panel(f, a, app, &presence);
     }
     if let Some(a) = areas.known {
-        known_panel(f, a, &known, t);
+        known_panel(f, a, app, &known);
     }
 }
 
@@ -1269,7 +1277,8 @@ fn presence_panel(f: &mut Frame, area: Rect, app: &App, rows: &[Presence]) {
     f.render_widget(Paragraph::new(lines).block(boxed(title, t)), area);
 }
 
-fn known_panel(f: &mut Frame, area: Rect, known: &[&crate::model::KnownHost], t: &Theme) {
+fn known_panel(f: &mut Frame, area: Rect, app: &App, known: &[&crate::model::KnownHost]) {
+    let t = &app.theme;
     let w = area.width.saturating_sub(4) as usize;
     let groups = known_groups(w);
     let rows = area.height.saturating_sub(3) as usize;
@@ -1308,13 +1317,21 @@ fn known_panel(f: &mut Frame, area: Rect, known: &[&crate::model::KnownHost], t:
         }
         lines.push(Line::from(truncate(line.trim_end(), w)));
     }
-    let mut title = format!(
-        "KNOWN, NOT CONNECTED · {} · the router's list, not active · no time sent",
-        known.len()
-    );
-    if shown < known.len() {
-        title += &format!(" · {shown} shown");
-    }
+    app.panel_counts.set(crate::viewers::ListKind::Known, shown);
+    let count = known.len().to_string();
+    let parts = [
+        "KNOWN, NOT CONNECTED",
+        count.as_str(),
+        "the router's list, not active",
+        "no time sent",
+    ];
+    let title = if shown >= known.len() {
+        parts.join(" · ")
+    } else if app.view == crate::app::View::Full {
+        crate::ui::dialog::with_hint(&parts, shown, known.len(), area.width)
+    } else {
+        format!("{} · {shown} shown", parts.join(" · "))
+    };
     f.render_widget(Paragraph::new(lines).block(boxed(title, t)), area);
 }
 

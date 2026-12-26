@@ -9,9 +9,10 @@
 //!
 //! Only the top window takes a key ([`top_layer`]): a text field, then a write
 //! in flight, a confirmation, a settled write result, the settings, the `:`
-//! menu, the help, the event feed and the radio details, in that order, and
-//! the screen itself last. Outside the full view only the global keys answer; a key that would
-//! act on the tab says so with [`FULL_VIEW_NOTE`].
+//! menu, a list it opened, the help, the event feed and the radio details, in
+//! that order, and the screen itself last. Outside the full view only the
+//! global keys answer; a key that would act on the tab says so with
+//! [`FULL_VIEW_NOTE`].
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -84,6 +85,7 @@ pub enum KeyLayer {
     Settled,
     Settings,
     Menu,
+    List,
     Help,
     Events,
     RadioDetails,
@@ -130,6 +132,8 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::Settings
     } else if a.menu.is_some() {
         KeyLayer::Menu
+    } else if a.list.is_some() {
+        KeyLayer::List
     } else if a.help {
         KeyLayer::Help
     } else if a.events_open {
@@ -354,6 +358,7 @@ fn layer_title(l: KeyLayer) -> &'static str {
         KeyLayer::Settled => "write result",
         KeyLayer::Settings => "settings",
         KeyLayer::Menu => "command menu",
+        KeyLayer::List => "list",
         KeyLayer::Help => "help",
         KeyLayer::Events => "event feed",
         KeyLayer::RadioDetails => "radio details",
@@ -482,23 +487,27 @@ pub type Section = (&'static str, Vec<&'static KeyEntry>);
 /// A row of the `:` menu.
 #[derive(Clone, Copy)]
 pub enum MenuRow {
+    /// A list of the tab: Enter opens it.
+    List(crate::viewers::ListKind),
     /// A command: the row whose key the menu presses.
     Key(&'static KeyEntry),
 }
 
 impl MenuRow {
-    /// The command's row of the table.
+    /// The command's row of the table; none for a list.
     pub fn entry(self) -> Option<&'static KeyEntry> {
         match self {
             MenuRow::Key(e) => Some(e),
+            MenuRow::List(_) => None,
         }
     }
 }
 
-/// The commands of the tab in view, as the `:` menu lists them: the rows
+/// The `:` menu of the tab in view: its list, then its commands, the rows
 /// marked run or asks that answer now on the screen in the full view, each
 /// only where it is the row its own key reaches, the page's own first.
 pub fn menu_rows(a: &App) -> Vec<MenuRow> {
+    let lists = crate::viewers::ListKind::on(a.tab).map(MenuRow::List);
     let mut rows: Vec<&'static KeyEntry> = KEY_TABLE
         .iter()
         .filter(|e| {
@@ -512,7 +521,10 @@ pub fn menu_rows(a: &App) -> Vec<MenuRow> {
         })
         .collect();
     rows.sort_by_key(|e| std::cmp::Reverse(e.scope.bar_rank()));
-    rows.into_iter().map(MenuRow::Key).collect()
+    lists
+        .into_iter()
+        .chain(rows.into_iter().map(MenuRow::Key))
+        .collect()
 }
 
 /// The keys of the page in view, as the help's This page lists them: the rows
@@ -611,6 +623,7 @@ fn sections(replay: bool) -> Vec<(String, Vec<&'static KeyEntry>)> {
     for layer in [
         KeyLayer::Settings,
         KeyLayer::Menu,
+        KeyLayer::List,
         KeyLayer::Help,
         KeyLayer::Events,
         KeyLayer::RadioDetails,
@@ -791,6 +804,28 @@ pub fn help_has_page(a: &App) -> bool {
 }
 fn on_bands(a: &App) -> bool {
     a.tab == Tab::Bands
+}
+fn open_list(a: &App) -> Option<&crate::viewers::ListState> {
+    a.list.as_ref()
+}
+/// A list is open on its rows, not on one event's full text.
+fn list_browsing(a: &App) -> bool {
+    open_list(a).is_some_and(|l| !l.full)
+}
+fn list_ledger(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::Ledger)
+}
+fn events_list(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::Events)
+}
+fn list_events(a: &App) -> bool {
+    events_list(a) && list_browsing(a)
+}
+fn list_known(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::Known)
+}
+fn list_searchable(a: &App) -> bool {
+    list_known(a) || list_events(a)
 }
 fn replay_paused(a: &App) -> bool {
     a.replay_paused
@@ -1154,9 +1189,39 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Menu]), "↑/↓ move", "move", "move over the menu's rows")
         .in_replay(),
-    row(&[ENTER], "Enter", Layers(&[KeyLayer::Menu]), "Enter run", "run the row", "close the menu and press the selected command's key, as a direct press would")
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Menu]), "Enter open or run", "open or run", "open the selected list, or close the menu and press the selected command's key, as a direct press would")
         .in_replay(),
     row(&[Typed], "a letter", Layers(&[KeyLayer::Menu]), "", "run that command", "the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here")
+        .in_replay(),
+    // --- a list ---
+    row(&[ESC], "Esc", Layers(&[KeyLayer::List]), "Esc close", "close", "close the full text first, then the list")
+        .in_replay(),
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::List]), "↑/↓ move", "move", "move the selected row; a row that arrives does not move it")
+        .when(list_browsing)
+        .in_replay(),
+    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::List]), "PgUp/PgDn page", "a page", "move the selection one window")
+        .when(list_browsing)
+        .in_replay(),
+    row(&[Code(KeyCode::Home), Code(KeyCode::End)], "Home / End", Layers(&[KeyLayer::List]), "Home/End ends", "first / last row", "the first or the last row")
+        .when(list_browsing)
+        .in_replay(),
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::List]), "←/→ month", "newer / older month", "a newer or an older month of the ledger")
+        .when(list_ledger)
+        .in_replay(),
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::List]), "←/→ source", "session / saved log", "this session's log or the saved log; the file is read when it is chosen, never written")
+        .when(list_events)
+        .in_replay(),
+    row(&[Key('f')], "f", Layers(&[KeyLayer::List]), "f filter", "next filter", "all, errors, warnings in this session; all, then each kind in the saved log")
+        .when(list_events)
+        .in_replay(),
+    row(&[Key('/')], "/", Layers(&[KeyLayer::List]), "/ search", "search", "search the rows, any case; Enter keeps it, Esc puts the last one back")
+        .when(list_searchable)
+        .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter full text", "full text", "the selected event's whole text, and back to the list")
+        .when(events_list)
+        .in_replay(),
+    row(&[Key('c')], "c", Layers(&[KeyLayer::List]), "c copy MAC", "copy the MAC", "copy the MAC of the selected device, as c does in Clients")
+        .when(list_known)
         .in_replay(),
     // --- help ---
     // Closing and the sections lead: a narrow status row keeps its first hints.
@@ -1367,11 +1432,15 @@ mod tests {
     fn the_menu_lists_commands_of_the_tab_only() {
         let mut a = app();
         a.tab = Tab::Traffic;
-        let keys: Vec<&str> = menu_rows(&a)
+        let rows = menu_rows(&a);
+        assert!(matches!(
+            rows[0],
+            MenuRow::List(crate::viewers::ListKind::Ledger)
+        ));
+        let keys: Vec<&str> = rows
             .iter()
-            .map(|r| match r {
-                MenuRow::Key(e) => e.keys,
-            })
+            .filter_map(|r| r.entry())
+            .map(|e| e.keys)
             .collect();
         assert_eq!(keys, ["d", "b", "z / D"]);
         // A movement key is no command.

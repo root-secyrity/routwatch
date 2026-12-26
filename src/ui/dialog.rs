@@ -82,6 +82,22 @@ pub fn fit_parts(parts: &[&str], width: usize) -> String {
     out
 }
 
+/// A panel title that names the rows it hides and how to reach them:
+/// `parts` (the panel's own name first) then `shown of total · : opens`. The
+/// panel's describing words drop first, from the end; when even its name and
+/// the hint do not fit, the hint drops whole and the title is `parts`.
+pub fn with_hint(parts: &[&str], shown: usize, total: usize, panel_width: u16) -> String {
+    let hint = format!("{shown} of {total}{SEP}: opens");
+    let room = panel_width.saturating_sub(4) as usize;
+    for keep in (1..=parts.len()).rev() {
+        let title = format!("{}{SEP}{hint}", parts[..keep].join(SEP));
+        if width_of(&title) <= room {
+            return title;
+        }
+    }
+    parts.join(SEP)
+}
+
 /// The cell before a row: a marker on the selected one, so a selection does
 /// not rest on colour alone.
 pub fn marker(app: &App, selected: bool) -> &'static str {

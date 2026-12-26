@@ -12,6 +12,7 @@ use super::{replay_key, ReplayKey};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use routwatch::app::{App, InputKind, Tab, View};
 use routwatch::keys::{self, KeyEntry};
+use routwatch::viewers::ListKind;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -757,6 +758,13 @@ fn contexts() -> Vec<Ctx> {
                 a.open_menu();
             }),
         ),
+        (
+            "replay events list",
+            Box::new(|a: &mut App| {
+                with_events(a, 60);
+                a.open_list(ListKind::Events);
+            }),
+        ),
     ];
     for (name, setup) in replays {
         out.push(Ctx {
@@ -771,6 +779,7 @@ fn contexts() -> Vec<Ctx> {
         });
     }
     out.extend(menu_contexts());
+    out.extend(list_contexts());
     out.extend(help_section_contexts());
     out
 }
@@ -790,6 +799,70 @@ fn menu_contexts() -> Vec<Ctx> {
         a.open_menu();
     }));
     out
+}
+
+/// `n` warnings in the session log, every fifth an error.
+fn with_events(a: &mut App, n: usize) {
+    for i in 0..n {
+        let level = if i % 5 == 0 {
+            routwatch::app::LogLevel::Error
+        } else {
+            routwatch::app::LogLevel::Warn
+        };
+        a.log(level, format!("synthetic event {i}"));
+    }
+}
+
+/// A ledger of `n` days to the fixture's day, so the list has months.
+fn with_days(a: &mut App, n: i64) {
+    let now = a.snap.as_ref().map_or(0, |s| s.generated_at);
+    let today = routwatch::usage::local_day(now).num;
+    a.usage.days = (0..n)
+        .map(|i| routwatch::usage::DayBucket {
+            day: today - n + 1 + i,
+            dl: 1_000_000 + i as u64 * 7_919,
+            ul: 50_000,
+        })
+        .collect();
+    a.usage.last_at = now;
+}
+
+/// Each list open on its tab with rows to move over, the events list on
+/// its saved source and on one event's full text, and a list's search.
+fn list_contexts() -> Vec<Ctx> {
+    vec![
+        ctx("ledger list", |a| {
+            a.select_tab(Tab::Traffic);
+            with_days(a, 70);
+            a.open_list(ListKind::Ledger);
+        }),
+        ctx("events list", |a| {
+            with_events(a, 60);
+            a.open_list(ListKind::Events);
+        }),
+        ctx("events list saved", |a| {
+            with_events(a, 3);
+            a.open_list(ListKind::Events);
+            let (tx, _rx) = channel();
+            press(a, &tx, key(KeyCode::Right));
+        }),
+        ctx("events list full text", |a| {
+            with_events(a, 3);
+            a.open_list(ListKind::Events);
+            let (tx, _rx) = channel();
+            press(a, &tx, key(KeyCode::Enter));
+        }),
+        ctx("known list", |a| {
+            a.select_tab(Tab::Clients);
+            a.open_list(ListKind::Known);
+        }),
+        ctx("known list search", |a| {
+            a.select_tab(Tab::Clients);
+            a.open_list(ListKind::Known);
+            let (tx, _rx) = channel();
+            press(a, &tx, ch('/'));
+        }),
+    ]
 }
 
 /// The help's own sections, last so the slices above keep their contexts:
@@ -884,7 +957,7 @@ fn unseen(a: &App) -> String {
             (a.band_cursor, a.help_off, a.help_part, a.radio_details_off),
             (a.help_detail, a.help_hit, a.help_back),
             (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
-            (a.replay_paused, &a.menu),
+            (a.replay_paused, &a.menu, &a.list),
         )
     )
 }
@@ -901,6 +974,8 @@ fn opposite(k: KeyEvent) -> Option<KeyEvent> {
         KeyCode::Char('k') => ch('j'),
         KeyCode::Up => key(KeyCode::Down),
         KeyCode::PageUp => key(KeyCode::PageDown),
+        KeyCode::Home => key(KeyCode::End),
+        KeyCode::Left => key(KeyCode::Right),
         KeyCode::Char('<') => ch('>'),
         _ => return None,
     })
@@ -1590,8 +1665,12 @@ fn menu_commands_act_as_their_keys() {
             continue;
         }
         let rows = keys::menu_rows(&probe);
-        for (i, row) in rows.iter().enumerate() {
-            let e = row.entry().expect("a command row");
+        // A list row opens its list, which the list tests cover.
+        for (i, e) in rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.entry().map(|e| (i, e)))
+        {
             let (code, mods) = e.chords[0].key_event().expect("a pressable chord");
             let direct = KeyEvent::new(code, mods);
             let want = outcome(&c, &[direct]);
@@ -1696,4 +1775,234 @@ fn the_menu_draws_whole_rows() {
             assert!(frame.contains("MENU"), "{tab:?} {w}x{h}\n{frame}");
         }
     }
+}
+
+// --- the lists ---
+
+/// Opening a list from the menu and every key inside it sends nothing to
+/// the worker and opens no write, live and in a replay; `c` copies through
+/// the Clients path, which the key sandbox turns into a note.
+#[test]
+fn a_list_sends_nothing_and_writes_nothing() {
+    use routwatch::write::WriteState;
+    let keys_in_list = [
+        ch('j'),
+        ch('k'),
+        key(KeyCode::PageDown),
+        key(KeyCode::PageUp),
+        key(KeyCode::End),
+        key(KeyCode::Home),
+        key(KeyCode::Right),
+        key(KeyCode::Left),
+        ch('f'),
+        ch('c'),
+        key(KeyCode::Enter),
+        key(KeyCode::Esc),
+        ch('/'),
+        ch('x'),
+        key(KeyCode::Enter),
+        key(KeyCode::Esc),
+    ];
+    for replay in [false, true] {
+        for tab in [Tab::Traffic, Tab::Dashboard, Tab::Clients] {
+            let mut a = rich();
+            if replay {
+                a.net.replay = Some(0);
+            }
+            with_events(&mut a, 30);
+            with_days(&mut a, 70);
+            a.select_tab(tab);
+            let (tx, rx) = channel();
+            let go = |a: &mut App, k: KeyEvent| {
+                if replay {
+                    replay_key(a, k);
+                } else {
+                    press(a, &tx, k);
+                }
+                let _ = routwatch::ui::render_to_string(a, 100, 28);
+            };
+            go(&mut a, ch(':'));
+            go(&mut a, key(KeyCode::Enter));
+            assert!(a.list.is_some(), "{tab:?} replay={replay}");
+            for k in keys_in_list {
+                go(&mut a, k);
+            }
+            assert_eq!(sent(&rx), Vec::<String>::new(), "{tab:?} replay={replay}");
+            assert!(
+                matches!(a.write, WriteState::Idle),
+                "{tab:?} replay={replay}"
+            );
+            assert!(!a.quit);
+            assert!(
+                a.list.as_ref().is_none_or(|l| l.saved.is_none()),
+                "{tab:?}: no saved log is read without the live screen's path"
+            );
+        }
+    }
+}
+
+/// Tab and the digits do nothing in a list, q and Ctrl+C quit.
+#[test]
+fn a_list_holds_its_keys() {
+    let (tx, _rx) = channel();
+    for k in [key(KeyCode::Tab), ch('3'), ch('0')] {
+        let mut a = rich();
+        a.select_tab(Tab::Clients);
+        a.open_list(ListKind::Known);
+        let before = (a.list.clone(), a.tab);
+        press(&mut a, &tx, k);
+        assert_eq!((a.list.clone(), a.tab), before, "{k:?}");
+    }
+    for k in [ch('q'), ctrl_c()] {
+        let mut a = rich();
+        a.open_list(ListKind::Events);
+        press(&mut a, &tx, k);
+        assert!(a.quit, "{k:?}");
+    }
+}
+
+/// A list's window keeps one box over its months, sources, filters and
+/// searches at every size, every theme and both graph styles, draws its
+/// rows whole (an event's message may be cut: Enter shows it all), and
+/// names its rows below the window.
+#[test]
+fn a_list_keeps_its_size_and_draws_whole_rows() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let box_of = |a: &App, w: u16, h: u16| -> (String, (usize, usize)) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| routwatch::ui::draw(f, a)).unwrap();
+        let buf = term.backend().buffer();
+        let text: Vec<String> = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let body = routwatch::ui::body_rect(ratatui::layout::Rect::new(0, 0, w, h));
+        // The box's top-left corner: the corner before the list's title.
+        let title = a.list.as_ref().map_or("", |l| l.kind.title());
+        let at = (body.y..body.bottom())
+            .find_map(|y| {
+                let row = &text[y as usize];
+                let x = row.find(&format!("┌ {title}"))?;
+                Some((row[..x].chars().count(), y as usize))
+            })
+            .unwrap_or((usize::MAX, usize::MAX));
+        (text.join("\n"), at)
+    };
+    for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+        for theme in routwatch::theme::names() {
+            for graph in [
+                routwatch::theme::GraphStyle::Braille,
+                routwatch::theme::GraphStyle::Ascii,
+            ] {
+                let mut a = rich();
+                a.theme = routwatch::theme::by_name(theme);
+                a.graph = graph;
+                with_events(&mut a, 40);
+                with_days(&mut a, 70);
+                let (tx, _rx) = channel();
+                for (tab, kind, steps) in [
+                    (
+                        Tab::Traffic,
+                        ListKind::Ledger,
+                        vec![key(KeyCode::Right), key(KeyCode::Right)],
+                    ),
+                    (
+                        Tab::Dashboard,
+                        ListKind::Events,
+                        vec![ch('f'), key(KeyCode::Right), ch('f')],
+                    ),
+                    (
+                        Tab::Clients,
+                        ListKind::Known,
+                        vec![ch('/'), ch('o'), key(KeyCode::Enter)],
+                    ),
+                ] {
+                    a.select_tab(tab);
+                    a.open_list(kind);
+                    let (frame, first) = box_of(&a, w, h);
+                    let what = format!("{kind:?} {theme} {graph:?} {w}x{h}");
+                    assert!(frame.contains(kind.title()), "{what}\n{frame}");
+                    assert_ne!(first.0, usize::MAX, "{what}: no box\n{frame}");
+                    for k in steps {
+                        press(&mut a, &tx, k);
+                        let (frame, at) = box_of(&a, w, h);
+                        assert_eq!(at, first, "{what}: the box moved after {k:?}\n{frame}");
+                        if kind != ListKind::Events {
+                            let inside: Vec<&str> =
+                                frame.lines().filter(|l| l.contains('│')).collect();
+                            for l in inside {
+                                let start = l.find('│').unwrap();
+                                let end = l.rfind('│').unwrap();
+                                assert!(!l[start..end].contains('…'), "{what}: {l}");
+                            }
+                        }
+                    }
+                    let rows = routwatch::viewers::list_rows(&a);
+                    // A whole month is one page where the screen holds the
+                    // ledger's window.
+                    if kind == ListKind::Ledger && h >= 40 {
+                        assert_eq!(rows.len(), 31, "{what}: a long month in view");
+                        assert!(a.list_page.get() >= rows.len(), "{what}: the month is cut");
+                    }
+                    let shown = a.list_page.get().min(rows.len());
+                    if rows.len() > shown {
+                        let more = format!("{} more", rows.len() - shown);
+                        assert!(
+                            frame.contains(&more) || box_of(&a, w, h).0.contains(&more),
+                            "{what}: {more}"
+                        );
+                    }
+                    press(&mut a, &tx, key(KeyCode::Esc));
+                    assert!(a.list.is_none(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// A panel that shows part of its rows says how many of how many and how
+/// to see them all; one that shows them all says nothing more, and a
+/// narrow panel drops the hint whole.
+#[test]
+fn a_panel_names_the_rows_it_hides() {
+    let mut a = rich();
+    with_events(&mut a, 120);
+    with_days(&mut a, 120);
+    for (tab, name, kind) in [
+        (Tab::Dashboard, "EVENTS / ERRORS", ListKind::Events),
+        (Tab::Traffic, "LEDGER", ListKind::Ledger),
+    ] {
+        a.select_tab(tab);
+        let frame = routwatch::ui::render_to_string(&a, 120, 40);
+        let title = frame
+            .lines()
+            .find(|l| l.contains(name))
+            .unwrap_or_else(|| panic!("{name}\n{frame}"));
+        let shown = a.panel_counts.get(kind).expect("the panel was drawn");
+        let total = routwatch::viewers::list_len(&a, kind);
+        assert!(shown < total, "{name}: {shown} of {total}");
+        assert!(
+            title.contains(&format!("{shown} of {total} · : opens")),
+            "{title}"
+        );
+        // The menu row says the same count.
+        let (tx, _rx) = channel();
+        press(&mut a, &tx, ch(':'));
+        let menu = routwatch::ui::render_to_string(&a, 120, 40);
+        assert!(menu.contains(&format!("{shown} of {total}")), "{menu}");
+        press(&mut a, &tx, key(KeyCode::Esc));
+    }
+    // All rows shown: no hint.
+    let mut a = rich();
+    a.event_log.clear();
+    with_events(&mut a, 2);
+    let frame = routwatch::ui::render_to_string(&a, 120, 40);
+    assert!(!frame.contains(": opens"), "{frame}");
+    // A hint that does not fit drops whole.
+    let t = routwatch::ui::dialog::with_hint(&["EVENTS / ERRORS"], 4, 200, 30);
+    assert_eq!(t, "EVENTS / ERRORS");
+    let t = routwatch::ui::dialog::with_hint(&["LEDGER", "local", "per day"], 9, 200, 40);
+    assert_eq!(t, "LEDGER · local · 9 of 200 · : opens");
+    let t = routwatch::ui::dialog::with_hint(&["LEDGER", "local", "per day"], 9, 200, 36);
+    assert_eq!(t, "LEDGER · 9 of 200 · : opens");
 }

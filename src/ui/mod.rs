@@ -12,6 +12,7 @@ pub mod help;
 pub mod hosts_view;
 pub mod inbox_view;
 pub mod kitty;
+pub mod list_view;
 pub mod menu_view;
 pub mod network;
 pub mod plot;
@@ -136,6 +137,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         return;
     }
     let (header, tabbar, body, status) = screen_areas(area);
+    app.panel_counts.reset();
 
     draw_header(f, header, app);
     if let Some(tabbar) = tabbar {
@@ -164,6 +166,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.menu.is_some() {
         menu_view::draw_menu(f, body, app);
+    }
+    if app.list.is_some() {
+        list_view::draw_list(f, body, app);
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -820,6 +825,16 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // The keys come from the table rows that answer now, so the row never
     // offers a key the window on top would drop.
     let (own, tail) = crate::keys::status_hints(app);
+    // A dialog's last line names its keys, so the status row under it keeps
+    // only the way out.
+    let own = if matches!(
+        crate::keys::top_layer(app),
+        crate::keys::KeyLayer::Menu | crate::keys::KeyLayer::List
+    ) {
+        Vec::new()
+    } else {
+        own
+    };
     let joined = |parts: &[&str]| parts.iter().map(|p| format!(" · {p}")).collect::<String>();
     // `i events` and `: menu` are discoverability, not a way out: the short
     // tail keeps only the keys that leave or explain.
@@ -1030,6 +1045,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
         crate::app::InputKind::DnsTestName => "Enter set · Esc cancel · a domain name",
         crate::app::InputKind::ClientSearch => "Enter keeps it · empty clears · Esc cancel",
         crate::app::InputKind::HelpSearch => "Esc back · Enter shows it · ↑/↓ result",
+        crate::app::InputKind::ListSearch => "Enter keeps it · Esc puts the last one back",
         crate::app::InputKind::RestartConfirm => {
             "Enter runs it · Esc cancels · this drops the connection"
         }

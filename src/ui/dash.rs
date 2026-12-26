@@ -531,10 +531,12 @@ fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
         }
     }
     let mut newest = true;
+    let mut drawn = 0;
     for entry in app.event_log.iter() {
         if left == 0 {
             break;
         }
+        drawn += 1;
         let colour = match entry.level {
             crate::app::LogLevel::Error => t.danger,
             crate::app::LogLevel::Warn => t.warn,
@@ -568,10 +570,15 @@ fn events(f: &mut Frame, area: Rect, app: &App, lines_wanted: usize) {
             left -= 1;
         }
     }
-    f.render_widget(
-        Paragraph::new(lines).block(panel("EVENTS / ERRORS".into(), t)),
-        area,
-    );
+    app.panel_counts
+        .set(crate::viewers::ListKind::Events, drawn);
+    let total = app.event_log.len();
+    let title = if drawn < total && app.view == crate::app::View::Full {
+        crate::ui::dialog::with_hint(&["EVENTS / ERRORS"], drawn, total, area.width)
+    } else {
+        "EVENTS / ERRORS".to_string()
+    };
+    f.render_widget(Paragraph::new(lines).block(panel(title, t)), area);
 }
 
 /// The dashboard panels and the columns they take: one column under

@@ -281,7 +281,7 @@ pub fn traffic(f: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let today = usage::local_day(s.generated_at).num;
-    let days = ledger_days(&app.usage, today);
+    let days = ledger_days(&app.usage, today, Some(LEDGER_PANEL_DAYS));
     let gaps = gap_lines(&app.usage);
     let cadence = app.radio_cadence_ms().max(1);
     let budget = Budget::new(app, s);
@@ -1079,10 +1079,19 @@ fn gap_overlap(u: &Usage, from: u64, to: u64) -> u64 {
         .sum()
 }
 
+/// The days the Traffic panel's ledger goes back; the list viewer shows them
+/// all.
+pub(crate) const LEDGER_PANEL_DAYS: i64 = 40;
+
 /// The ledger's days, newest first, from today back to the first day it holds
-/// (at most a cycle's worth). `now` places today's midnight; a day before the
-/// oldest kept gap cannot be called fully watched, so it says `-`.
-pub(crate) fn ledger_days_at(u: &Usage, today: i64, midnight: u64) -> Vec<LedgerDay> {
+/// (at most `back` days when given). `midnight` places today's start; a day
+/// before the oldest kept gap cannot be called fully watched, so it says `-`.
+pub(crate) fn ledger_days_at(
+    u: &Usage,
+    today: i64,
+    midnight: u64,
+    back: Option<i64>,
+) -> Vec<LedgerDay> {
     let Some(first) = u.days.iter().map(|b| b.day).filter(|d| *d <= today).min() else {
         return Vec::new();
     };
@@ -1091,7 +1100,7 @@ pub(crate) fn ledger_days_at(u: &Usage, today: i64, midnight: u64) -> Vec<Ledger
     } else {
         0
     };
-    let first = first.max(today - 40);
+    let first = back.map_or(first, |b| first.max(today - b));
     (first..=today)
         .rev()
         .map(|day| {
@@ -1127,11 +1136,11 @@ pub(crate) fn ledger_days_at(u: &Usage, today: i64, midnight: u64) -> Vec<Ledger
         .collect()
 }
 
-fn ledger_days(u: &Usage, today: i64) -> Vec<LedgerDay> {
+pub(crate) fn ledger_days(u: &Usage, today: i64, back: Option<i64>) -> Vec<LedgerDay> {
     let now = u.last_at.max(1);
     let (_, _, _, hh, mm, ss) = crate::signal_history::local_parts(now);
     let into = u64::from(hh) * 3600 + u64::from(mm) * 60 + u64::from(ss);
-    ledger_days_at(u, today, now.saturating_sub(into))
+    ledger_days_at(u, today, now.saturating_sub(into), back)
 }
 
 fn day_label(day: i64) -> String {
@@ -1152,6 +1161,9 @@ fn ledger_panel(f: &mut Frame, area: Rect, app: &App, days: &[LedgerDay], s: &Sn
     ))];
     // The cycle row closes the panel, so the days get what is left.
     let room = inner.saturating_sub(2);
+    let shown = days.len().min(room);
+    app.panel_counts
+        .set(crate::viewers::ListKind::Ledger, shown);
     for d in days.iter().take(room) {
         let (a, b, c) = match d.bytes {
             Some((dl, ul)) => (bytes(dl), bytes(ul), bytes(dl.saturating_add(ul))),
@@ -1194,10 +1206,14 @@ fn ledger_panel(f: &mut Frame, area: Rect, app: &App, days: &[LedgerDay], s: &Sn
             dim,
         ),
     ]));
-    f.render_widget(
-        Paragraph::new(lines).block(boxed("LEDGER · local · per day".into(), t)),
-        area,
-    );
+    let total = crate::viewers::ledger_len(app);
+    let parts = ["LEDGER", "local", "per day"];
+    let title = if shown < total && app.view == crate::app::View::Full {
+        crate::ui::dialog::with_hint(&parts, shown, total, area.width)
+    } else {
+        parts.join(" · ")
+    };
+    f.render_widget(Paragraph::new(lines).block(boxed(title, t)), area);
 }
 
 /// The kept gaps, newest first, and where the ledger starts.
@@ -1949,7 +1965,7 @@ mod tests {
             from: midnight - 2 * 86_400 - 60,
             to: midnight - 86_400,
         }];
-        let days = ledger_days_at(&u, 20_486, midnight);
+        let days = ledger_days_at(&u, 20_486, midnight, Some(LEDGER_PANEL_DAYS));
         let by_day = |d: i64| days.iter().find(|x| x.day == d).expect("day").clone();
         assert_eq!(by_day(20_484).bytes, None, "{days:?}");
         assert_eq!(by_day(20_484).watched, "unwatched");

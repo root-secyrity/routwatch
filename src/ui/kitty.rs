@@ -343,6 +343,7 @@ impl Layers {
             || app.help
             || app.events_open
             || app.menu.is_some()
+            || app.list.is_some()
             || app.settings_open
             || app.speed_confirm
             || app.reset_confirm

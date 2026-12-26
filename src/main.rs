@@ -3877,6 +3877,7 @@ fn run_tui(mut app: App, cfg: config::Config, password: String) -> Result<(), Ap
     // The ledger lives beside the recordings, under the user's data dir. One
     // writer at a time: a second window runs read-only rather than racing.
     let usage_path = routwatch::usage::path();
+    app.events_file = routwatch::events::path();
     let (tx, rx) = worker::spawn(cfg, password, app.allow_write);
 
     install_stop_handler();
@@ -4329,6 +4330,44 @@ enum ReplayKey {
     Nothing,
 }
 
+/// The open list's search field is on top.
+fn list_searching(app: &App) -> bool {
+    app.input
+        .as_ref()
+        .is_some_and(|i| i.kind == InputKind::ListSearch)
+}
+
+/// A key in the list's search field: the list narrows as it is typed, Enter
+/// keeps the text, Esc puts the kept one back.
+fn list_search_key(app: &mut App, k: KeyEvent) {
+    match k.code {
+        KeyCode::Esc => app.input = None,
+        KeyCode::Enter => {
+            if let Some((_, value)) = app.input_take() {
+                if let Some(l) = app.list.as_mut() {
+                    l.query = value;
+                    l.sel = 0;
+                    l.pin = None;
+                }
+                routwatch::viewers::repin(app);
+            }
+        }
+        KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::ALT) => app.input_push(c),
+        _ => {}
+    }
+}
+
+/// A key in an open list. Its copy goes through the Clients tab's path.
+fn list_step(app: &mut App, code: KeyCode) {
+    let page = app.list_page.get();
+    if let Some(routwatch::viewers::ListAction::Copy(value)) =
+        routwatch::viewers::list_key(app, code, page)
+    {
+        copy_value(app, &value);
+    }
+}
+
 /// A key in the `:` menu: closing and moving are done here; a command
 /// closes the menu and comes back as the key to press, for the caller's own
 /// handler (the live screen's or the replay's).
@@ -4339,12 +4378,14 @@ fn menu_step(app: &mut App, k: KeyEvent) -> Option<KeyEvent> {
         KeyCode::Esc | KeyCode::Char(':') => app.menu = None,
         KeyCode::Char('j') | KeyCode::Down => menu.step(1, rows.len()),
         KeyCode::Char('k') | KeyCode::Up => menu.step(-1, rows.len()),
-        KeyCode::Enter => {
-            let entry = rows.get(menu.sel)?.entry()?;
-            let (code, mods) = entry.chords.first()?.key_event()?;
-            app.menu = None;
-            return Some(KeyEvent::new(code, mods));
-        }
+        KeyCode::Enter => match *rows.get(menu.sel)? {
+            routwatch::keys::MenuRow::List(kind) => app.open_list(kind),
+            routwatch::keys::MenuRow::Key(entry) => {
+                let (code, mods) = entry.chords.first()?.key_event()?;
+                app.menu = None;
+                return Some(KeyEvent::new(code, mods));
+            }
+        },
         // The key of a command does what Enter on its row does.
         _ => {
             if rows
@@ -4382,6 +4423,10 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
         help_search_key(app, k);
         return ReplayKey::Draw;
     }
+    if list_searching(app) {
+        list_search_key(app, k);
+        return ReplayKey::Draw;
+    }
     let code = normalise_key(k.code);
     if code == KeyCode::Char('q') {
         return ReplayKey::Quit;
@@ -4402,6 +4447,10 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
                 Some(run) => replay_key(app, run),
                 None => ReplayKey::Draw,
             };
+        }
+        KeyLayer::List => {
+            list_step(app, code);
+            return ReplayKey::Draw;
         }
         _ => {}
     }
@@ -5208,6 +5257,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         help_search_key(app, k);
         return;
     }
+    if list_searching(app) {
+        list_search_key(app, k);
+        return;
+    }
     if layer == KeyLayer::Input {
         match k.code {
             KeyCode::Esc => app.input = None,
@@ -5245,8 +5298,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                         InputKind::ClientSearch => {
                             app.client_query = value.trim().to_string();
                         }
-                        // Answered by help_search_key before this match.
-                        InputKind::HelpSearch => {}
+                        // help_search_key and list_search_key take these
+                        // kinds earlier in handle_key; this arm is unreached.
+                        InputKind::HelpSearch | InputKind::ListSearch => {}
                         InputKind::RestartConfirm => {
                             if !app.allow_write {
                                 app.note(format!("restart not sent: {}", worker::WRITES_OFF));
@@ -5302,6 +5356,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             if let Some(run) = menu_step(app, k) {
                 handle_key(app, run, tx);
             }
+            return;
+        }
+        KeyLayer::List => {
+            list_step(app, code);
             return;
         }
         // The help keeps its window over the section in view: Tab and the
@@ -5839,11 +5897,16 @@ fn copy_selected(app: &mut App) {
         app.note("selected client has no MAC/IP");
         return;
     };
+    copy_value(app, &value);
+}
+
+/// Copy `value` to the clipboard and say which tool took it, or why not.
+fn copy_value(app: &mut App, value: &str) {
     if key_sandbox() {
         app.note(format!("sandbox: {value} not copied"));
         return;
     }
-    match clipboard_copy(&value) {
+    match clipboard_copy(value) {
         Some(tool) => app.note(format!("copied {value} ({tool})")),
         None => app.note(format!(
             "clipboard unavailable (install wl-clipboard or xclip) · {value}"

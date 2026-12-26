@@ -48,6 +48,19 @@ pub enum EventKind {
 }
 
 impl EventKind {
+    /// Every kind, in the order the event list's filter steps through them.
+    pub const EVERY: [EventKind; 9] = [
+        EventKind::Write,
+        EventKind::Renew,
+        EventKind::Wan,
+        EventKind::ReadFail,
+        EventKind::Signal,
+        EventKind::Config,
+        EventKind::Tm,
+        EventKind::Cell,
+        EventKind::Budget,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             EventKind::Write => "write",
