@@ -78,7 +78,7 @@ release binary stays under 10 MiB and builds the same source in five containers
 (debian 12, ubuntu 22.04, ubuntu 24.04, fedora 41, alpine 3.20) to catch a libc
 or toolchain surprise early.
 
-`make test` currently runs 1372 unit + 120 binary + 174 CLI tests (the CLI files are
+`make test` currently runs 1372 unit + 124 binary + 174 CLI tests (the CLI files are
 published; the unit tests read `fixtures/`). That number is a promise:
 change it here, in the same PR that changes the count. It counts what passed:
 the library target lists seven more than it runs: `src/speedtest.rs` carries
@@ -88,7 +88,7 @@ active endurance soak, `src/record.rs` the recording endurance run, and
 (`cargo test --lib -- --ignored <name>` runs one), and `tests/live_probe.rs`
 carries nine, so the CLI figure excludes them. A release build (`cargo test --release`, which
 the Arch recipes run in `check()`) also skips the two pre-draw hangup tests in
-`tests/pty_hangup.rs`, whose window exists in debug builds only: 1664 pass there and 18 are
+`tests/pty_hangup.rs`, whose window exists in debug builds only: 1668 pass there and 18 are
 ignored.
 
 One test suite at a time: two concurrent runs share the `target/` directory and the

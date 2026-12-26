@@ -665,6 +665,9 @@ pub enum InputKind {
     RestartConfirm,
     /// Narrow the Clients list by name, IP or MAC.
     ClientSearch,
+    /// Search the open help. The text lives in the field alone: it closes
+    /// with the field and is never logged.
+    HelpSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -899,6 +902,10 @@ pub struct App {
     /// Explanation lines the last frame's window held: what PgUp and PgDn
     /// read on by.
     pub help_detail_page: std::cell::Cell<u16>,
+    /// The selected result of a help search.
+    pub help_hit: u16,
+    /// The section and row a help search began on, for Esc to return to.
+    pub help_back: Option<(HelpPart, u16)>,
     pub client_sel: usize,
     pub error_log: VecDeque<String>,
     /// Incidents derived from the logs on disk. Read at start and on a slow
@@ -1202,6 +1209,8 @@ impl App {
             help_detail: 0,
             help_detail_left: std::cell::Cell::new(0),
             help_detail_page: std::cell::Cell::new(1),
+            help_hit: 0,
+            help_back: None,
             client_sel: 0,
             error_log: VecDeque::new(),
             incidents: Vec::new(),
@@ -3708,6 +3717,7 @@ impl App {
             InputKind::DnsTestName => ("dns test name", self.dns.name.clone()),
             InputKind::RestartConfirm => ("type REBOOT to restart the router", String::new()),
             InputKind::ClientSearch => ("search name, IP or MAC", self.client_query.clone()),
+            InputKind::HelpSearch => ("search the help", String::new()),
         };
         self.input = Some(Input { kind, label, value });
     }

@@ -4346,6 +4346,11 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
         }
         Admit::No => return ReplayKey::Nothing,
     }
+    // The help's search owns the keyboard here too: `q` is a letter in it.
+    if keys::help_searching(app) {
+        help_search_key(app, k);
+        return ReplayKey::Draw;
+    }
     let code = normalise_key(k.code);
     if code == KeyCode::Char('q') {
         return ReplayKey::Quit;
@@ -5021,6 +5026,66 @@ fn help_follow(app: &mut App) {
     app.help_detail_left.set(0);
 }
 
+/// A key in the help's search field: letters type, the arrows move the
+/// result, Enter opens it where it lives, Esc returns to the row the search
+/// began on. The text goes with the field.
+fn help_search_key(app: &mut App, k: KeyEvent) {
+    use routwatch::app::HelpPart;
+    match k.code {
+        KeyCode::Up => app.help_hit = app.help_hit.saturating_sub(1),
+        KeyCode::Down => {
+            let query = app
+                .input
+                .as_ref()
+                .map_or(String::new(), |i| i.value.clone());
+            let n = routwatch::ui::help::help_hits(app, &query).len() as u16;
+            app.help_hit = (app.help_hit + 1).min(n.saturating_sub(1));
+        }
+        KeyCode::Enter => {
+            let query = app
+                .input
+                .as_ref()
+                .map_or(String::new(), |i| i.value.clone());
+            let hits = routwatch::ui::help::help_hits(app, &query);
+            let Some(hit) = hits.get(app.help_hit as usize).cloned() else {
+                return;
+            };
+            app.input = None;
+            app.help_back = None;
+            app.help_part = hit.part;
+            app.help_off = hit.row;
+            help_land(app);
+        }
+        KeyCode::Esc => {
+            app.input = None;
+            let (part, off) = app.help_back.take().unwrap_or((HelpPart::Keys, 0));
+            app.help_part = part;
+            app.help_off = off;
+            help_land(app);
+        }
+        KeyCode::Backspace => {
+            app.input_backspace();
+            app.help_hit = 0;
+        }
+        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::ALT) => {
+            app.input_push(c);
+            app.help_hit = 0;
+        }
+        _ => {}
+    }
+}
+
+/// The help shows a chosen row of a section: the window finds it, and an
+/// explanation starts at its first line.
+fn help_land(app: &mut App) {
+    app.help_top.set(match app.help_part {
+        routwatch::app::HelpPart::Metrics => 0,
+        _ => routwatch::ui::help::TOP_OF_SECTION,
+    });
+    app.help_detail = 0;
+    app.help_detail_left.set(0);
+}
+
 /// The keys the help screen owns; false for a key it leaves to the tab switch.
 fn help_key(app: &mut App, code: KeyCode) -> bool {
     let page = app.help_cap.get().max(1) as i16;
@@ -5043,6 +5108,12 @@ fn help_key(app: &mut App, code: KeyCode) -> bool {
             // A change of section starts on its first row.
             app.help_off = 0;
             help_follow(app);
+        }
+        KeyCode::Char('/') => {
+            app.help_back = Some((routwatch::ui::help::shown_part(app), app.help_off));
+            app.help_hit = 0;
+            app.help_top.set(0);
+            app.open_input(routwatch::app::InputKind::HelpSearch);
         }
         KeyCode::Enter if routwatch::keys::help_enter_opens(app) => {
             if let Some(id) = routwatch::ui::help::selected_metric(app) {
@@ -5089,6 +5160,10 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         || matches!(k.code, KeyCode::Char(c) if c.is_ascii_uppercase());
 
     // A text field owns the keyboard: `q` and the digits are letters here.
+    if layer == KeyLayer::Input && keys::help_searching(app) {
+        help_search_key(app, k);
+        return;
+    }
     if layer == KeyLayer::Input {
         match k.code {
             KeyCode::Esc => app.input = None,
@@ -5126,6 +5201,8 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                         InputKind::ClientSearch => {
                             app.client_query = value.trim().to_string();
                         }
+                        // Answered by help_search_key before this match.
+                        InputKind::HelpSearch => {}
                         InputKind::RestartConfirm => {
                             if !app.allow_write {
                                 app.note(format!("restart not sent: {}", worker::WRITES_OFF));
@@ -6636,6 +6713,133 @@ mod key_tests {
             app.help_off,
             routwatch::ui::help::metric_row(MetricId::Missing)
         );
+    }
+
+    /// Type into the open help's search.
+    fn search_for(app: &mut App, text: &str, tx: &std::sync::mpsc::Sender<WorkerCmd>) {
+        handle_key(app, key(KeyCode::Char('/')), tx);
+        assert!(routwatch::keys::help_searching(app));
+        for c in text.chars() {
+            handle_key(app, key(KeyCode::Char(c)), tx);
+        }
+    }
+
+    /// The search finds keys, metrics, states and steps, any case, and each
+    /// result names its section; Enter opens the result where it lives.
+    #[test]
+    fn search_finds_keys_metrics_states_and_steps() {
+        use routwatch::app::HelpPart;
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        app.select_tab(routwatch::app::Tab::Network);
+        app.net.classic = false;
+        app.net.page = 1;
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        for (query, part, name) in [
+            ("SINR", HelpPart::Metrics, "SINR"),
+            ("dropped on this", HelpPart::Metrics, "not delivered"),
+            ("tries tcp port", HelpPart::Page, "timeout"),
+            ("time it beside", HelpPart::Page, "8 m"),
+            ("radio details", HelpPart::Keys, "d"),
+        ] {
+            search_for(&mut app, query, &tx);
+            let hits = routwatch::ui::help::help_hits(&app, query);
+            let at = hits
+                .iter()
+                .position(|h| h.part == part && h.name == name)
+                .unwrap_or_else(|| panic!("{query}: {hits:#?}"));
+            let frame = routwatch::ui::render_to_string(&app, 120, 40);
+            assert!(frame.contains(hits[0].section()), "{query}\n{frame}");
+            for _ in 0..at {
+                handle_key(&mut app, key(KeyCode::Down), &tx);
+            }
+            handle_key(&mut app, key(KeyCode::Enter), &tx);
+            assert!(app.input.is_none(), "{query}: Enter closes the field");
+            assert_eq!(app.help_part, part, "{query}");
+            assert_eq!(app.help_off, hits[at].row, "{query}");
+        }
+    }
+
+    /// Every letter goes to the field, q, ? and the digits included, live and
+    /// in a replay; Ctrl+C still quits. `/` on Clients keeps its own search.
+    #[test]
+    fn search_takes_every_letter() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        search_for(&mut app, "q?3/j", &tx);
+        assert!(!app.quit && app.help);
+        assert_eq!(app.input.as_ref().map(|i| i.value.as_str()), Some("q?3/j"));
+        let mut replay = bare_app();
+        replay.net.replay = Some(Default::default());
+        super::replay_key(&mut replay, key(KeyCode::Char('?')));
+        super::replay_key(&mut replay, key(KeyCode::Char('/')));
+        for c in "q.? ".chars() {
+            assert_eq!(
+                super::replay_key(&mut replay, key(KeyCode::Char(c))),
+                super::ReplayKey::Draw,
+                "{c:?} in a replay search"
+            );
+        }
+        assert_eq!(
+            replay.input.as_ref().map(|i| i.value.as_str()),
+            Some("q.? ")
+        );
+        assert!(
+            !replay.replay_paused,
+            "space typed, the replay did not pause"
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            &tx,
+        );
+        assert!(app.quit, "Ctrl+C quits from the search");
+        let mut clients = bare_app();
+        clients.select_tab(routwatch::app::Tab::Clients);
+        handle_key(&mut clients, key(KeyCode::Char('/')), &tx);
+        assert_eq!(
+            clients.input.as_ref().map(|i| i.kind),
+            Some(routwatch::app::InputKind::ClientSearch)
+        );
+    }
+
+    /// Esc returns to the section and row the search began on, and the text
+    /// is gone with the field.
+    #[test]
+    fn search_esc_returns_to_the_row() {
+        use routwatch::app::HelpPart;
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        handle_key(&mut app, key(KeyCode::Right), &tx);
+        handle_key(&mut app, key(KeyCode::Char('j')), &tx);
+        let (part, off) = (app.help_part, app.help_off);
+        assert_eq!(part, HelpPart::Metrics);
+        search_for(&mut app, "keys", &tx);
+        handle_key(&mut app, key(KeyCode::Down), &tx);
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(app.help && app.input.is_none());
+        assert_eq!((app.help_part, app.help_off), (part, off));
+        handle_key(&mut app, key(KeyCode::Char('/')), &tx);
+        assert_eq!(app.input.as_ref().map(|i| i.value.as_str()), Some(""));
+    }
+
+    /// No result draws a line that says so, at every size, and Enter there
+    /// keeps the field open.
+    #[test]
+    fn search_with_no_match_says_so() {
+        let (tx, _rx) = channel();
+        let mut app = bare_app();
+        handle_key(&mut app, key(KeyCode::Char('?')), &tx);
+        search_for(&mut app, "zzzq", &tx);
+        for (w, h) in [(60u16, 12u16), (80, 24), (120, 40)] {
+            let frame = routwatch::ui::render_to_string(&app, w, h);
+            assert!(frame.contains("nothing matches zzzq"), "{w}x{h}\n{frame}");
+            assert!(frame.contains("0 found"), "{w}x{h}\n{frame}");
+        }
+        handle_key(&mut app, key(KeyCode::Enter), &tx);
+        assert!(routwatch::keys::help_searching(&app));
     }
 
     /// The `n`th key row after row `at` of the All keys list (headings are

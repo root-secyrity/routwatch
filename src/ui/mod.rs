@@ -996,9 +996,17 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
         crate::app::InputKind::DnsTestName => "Enter set · Esc cancel · a domain name",
         crate::app::InputKind::ClientSearch => "Enter keeps it · empty clears · Esc cancel",
+        crate::app::InputKind::HelpSearch => "Esc back · Enter shows it · ↑/↓ result",
         crate::app::InputKind::RestartConfirm => {
             "Enter runs it · Esc cancels · this drops the connection"
         }
+    };
+    // The help's search fits its hint between entries, never mid-word.
+    let hint = if input.kind == crate::app::InputKind::HelpSearch {
+        let used = input.label.chars().count() + input.value.chars().count() + 7;
+        hint_fit(hint, (area.width as usize).saturating_sub(used))
+    } else {
+        hint.to_string()
     };
     let line = Line::from(vec![
         Span::styled(

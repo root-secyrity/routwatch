@@ -250,6 +250,208 @@ pub fn offered_parts(app: &crate::app::App) -> Vec<crate::app::HelpPart> {
     }
 }
 
+/// One result of a help search: where it lives and what it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HelpHit {
+    pub part: crate::app::HelpPart,
+    /// The row it lives on in its section, headings counted.
+    pub row: u16,
+    /// The key, the name or the sign.
+    pub name: String,
+    pub text: String,
+}
+
+impl HelpHit {
+    pub fn section(&self) -> &'static str {
+        match self.part {
+            crate::app::HelpPart::Page => "This page",
+            crate::app::HelpPart::Metrics => "Metrics",
+            crate::app::HelpPart::Keys => "All keys",
+        }
+    }
+}
+
+/// The help rows that hold `query`, any case: the steps, signs, keys and
+/// numbers of This page where it is offered, the Metrics entries with
+/// every field of their explanations, and All keys. Empty for an empty query.
+pub fn help_hits(app: &crate::app::App, query: &str) -> Vec<HelpHit> {
+    use crate::app::HelpPart;
+    use crate::help_metrics::{metric_help, Limits};
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let has = |parts: &[&str]| parts.iter().any(|p| p.to_lowercase().contains(&q));
+    let mut out = Vec::new();
+    for part in offered_parts(app) {
+        let blocks = match part {
+            HelpPart::Page => page_blocks(app),
+            HelpPart::Metrics => metric_blocks(),
+            HelpPart::Keys => blocks_for(app.net.replay.is_some()),
+        };
+        let mut row = 0u16;
+        for b in &blocks {
+            row += 1;
+            for item in &b.items {
+                let hit = |name: &str, text: &str| HelpHit {
+                    part,
+                    row,
+                    name: name.to_string(),
+                    text: text.to_string(),
+                };
+                match item {
+                    HelpItem::Key { keys, full, .. } if has(&[keys, full]) => {
+                        out.push(hit(keys, full));
+                    }
+                    HelpItem::Step { keys, text, .. } if has(&[keys, text]) => {
+                        out.push(hit(keys, text));
+                    }
+                    HelpItem::Odd { sign, text } if has(&[sign, text]) => out.push(hit(sign, text)),
+                    HelpItem::Metric(id) => {
+                        let h = metric_help(*id, &Limits::CODE);
+                        if has(&[
+                            id.name(),
+                            id.brief(),
+                            &h.measures,
+                            &h.read,
+                            &h.absent,
+                            h.shown,
+                        ]) {
+                            out.push(hit(id.name(), id.brief()));
+                        }
+                    }
+                    _ => {}
+                }
+                row += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The results of the open help search, the selected one kept on screen.
+fn draw_hits(f: &mut Frame, area: Rect, app: &crate::app::App) {
+    f.render_widget(Clear, area);
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let t = &app.theme;
+    let query = app.input.as_ref().map_or("", |i| i.value.as_str());
+    let hits = help_hits(app, query);
+    let w = area.width as usize;
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            " HELP".to_string(),
+            Style::default().fg(t.title).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  search · {} found", hits.len()),
+            Style::default().fg(t.dim),
+        ),
+    ])];
+    let body_h = (area.height as usize).saturating_sub(2).max(1);
+    let sel = (app.help_hit as usize).min(hits.len().saturating_sub(1));
+    let mut drawn: Vec<(Line<'static>, Option<usize>)> = Vec::new();
+    if hits.is_empty() {
+        let say = if query.trim().is_empty() {
+            "type to search the keys, metrics, states and steps".to_string()
+        } else {
+            format!("nothing matches {query}: Backspace edits, Esc returns")
+        };
+        for c in wrap_words(&say, w.saturating_sub(1).max(1)) {
+            drawn.push((
+                Line::from(Span::styled(format!(" {c}"), Style::default().fg(t.dim))),
+                None,
+            ));
+        }
+    }
+    let sect_w = 10usize;
+    let name_w = 14usize.min(w / 4);
+    let room = w.saturating_sub(sect_w + name_w + 3).max(8);
+    for (i, h) in hits.iter().enumerate() {
+        let style = if i == sel {
+            Style::default()
+                .fg(t.inverse)
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(t.accent)
+        };
+        // A name wider than its column takes the text's place on the first line.
+        let long = h.name.chars().count() > name_w;
+        let mut text = wrap_words(&h.text, room);
+        if long {
+            text.insert(0, String::new());
+        }
+        for (j, c) in text.into_iter().enumerate() {
+            let line = if j == 0 {
+                let name = if long {
+                    h.name.clone()
+                } else {
+                    format!("{:<name_w$}", h.name)
+                };
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {:<sect_w$}", h.section()),
+                        Style::default().fg(t.dim),
+                    ),
+                    Span::styled(name, style),
+                    Span::styled(format!(" {c}"), Style::default().fg(t.fg)),
+                ])
+            } else {
+                Line::from(Span::styled(
+                    format!(" {}{c}", " ".repeat(sect_w + name_w + 1)),
+                    Style::default().fg(t.fg),
+                ))
+            };
+            drawn.push((line, Some(i)));
+        }
+    }
+    // The window starts on a result and holds the selected one whole.
+    let first = |i: usize| drawn.iter().position(|d| d.1 == Some(i)).unwrap_or(0);
+    let last = |i: usize| drawn.iter().rposition(|d| d.1 == Some(i)).unwrap_or(0);
+    let mut top = app.help_top.get() as usize;
+    if top > first(sel) {
+        top = first(sel);
+    }
+    while last(sel) >= top + body_h && top < first(sel) {
+        top = drawn
+            .iter()
+            .enumerate()
+            .skip(top + 1)
+            .find(|(k, d)| d.1 != drawn[*k - 1].1)
+            .map_or(first(sel), |(k, _)| k);
+    }
+    app.help_top.set(top as u16);
+    let end = (top + body_h).min(drawn.len());
+    lines.extend(drawn[top.min(end)..end].iter().map(|d| d.0.clone()));
+    while lines.len() < (area.height as usize).saturating_sub(1) {
+        lines.push(Line::from(""));
+    }
+    lines.truncate((area.height as usize).saturating_sub(1));
+    let below = hits.len().saturating_sub(
+        drawn[..end]
+            .iter()
+            .filter_map(|d| d.1)
+            .max()
+            .map_or(0, |m| m + 1),
+    );
+    let (_, down) = if app.graph.is_ascii() {
+        ("^", "v")
+    } else {
+        ("▲", "▼")
+    };
+    lines.push(Line::from(Span::styled(
+        if below > 0 {
+            format!(" {down} {below} more results")
+        } else {
+            String::new()
+        },
+        Style::default().fg(t.dim),
+    )));
+    f.render_widget(Paragraph::new(lines), area);
+}
+
 /// The Metrics section: one block per group.
 pub fn metric_blocks() -> Vec<HelpBlock> {
     crate::help_metrics::metric_list()
@@ -464,6 +666,10 @@ fn note(app: &crate::app::App) -> String {
 /// Draw the help screen into `area`, the body between the tab bar and the
 /// status row.
 pub fn draw_screen(f: &mut Frame, area: Rect, app: &crate::app::App, frame_h: u16) {
+    if crate::keys::help_searching(app) {
+        draw_hits(f, area, app);
+        return;
+    }
     let blocks = section_blocks(app);
     let part = shown_part(app);
     let metric = (part == crate::app::HelpPart::Metrics)

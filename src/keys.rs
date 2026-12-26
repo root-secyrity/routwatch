@@ -656,6 +656,13 @@ fn ctrl_quits(a: &App) -> bool {
 fn typed_text(a: &App) -> bool {
     a.input.as_ref().is_some_and(|i| !i.value.is_empty())
 }
+/// A help search is open: its field takes the keys.
+pub fn help_searching(a: &App) -> bool {
+    a.input
+        .as_ref()
+        .is_some_and(|i| i.kind == crate::app::InputKind::HelpSearch)
+}
+
 /// Whether `Enter` in the help opens a Metrics entry: This page is on screen
 /// and its selected row is a number or a sign Metrics explains.
 pub fn help_enter_opens(a: &App) -> bool {
@@ -953,6 +960,8 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::Help]), "PgUp/PgDn page", "a page", "move the selection one window")
         .in_replay(),
+    row(&[Key('/')], "/", Layers(&[KeyLayer::Help]), "/ search", "search", "search the help: keys, metrics, states and steps")
+        .in_replay(),
     row(&[ENTER], "Enter", Layers(&[KeyLayer::Help]), "Enter explain", "explain", "on a number or a sign of This page, open its entry in Metrics")
         .when(help_enter_opens),
     // --- event feed ---
@@ -986,11 +995,19 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- a write in flight: only Ctrl+C answers, with why it waits ---
     row(&[Ctrl('c')], "Ctrl+C", Layers(&[KeyLayer::Busy]), "", "says why it waits", "says the write is in progress; nothing quits until it settles"),
     // --- a text field ---
-    row(&[Typed], "letters", Layers(&[KeyLayer::Input]), "", "type", "type into the field; q and digits are letters here"),
+    // A replay opens one field, the help's search, so the field's rows answer there.
+    row(&[Typed], "letters", Layers(&[KeyLayer::Input]), "", "type", "type into the field; q and digits are letters here")
+        .in_replay(),
     row(&[Code(KeyCode::Backspace)], "Backspace", Layers(&[KeyLayer::Input]), "", "delete a letter", "delete the last character")
-        .when(typed_text),
-    row(&[ENTER], "Enter", Layers(&[KeyLayer::Input]), "", "use the value", "use the value"),
-    row(&[ESC], "Esc", Layers(&[KeyLayer::Input]), "", "cancel", "close the field"),
+        .when(typed_text)
+        .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Input]), "", "use the value", "use the value; in a help search, open the result")
+        .in_replay(),
+    row(&[ESC], "Esc", Layers(&[KeyLayer::Input]), "", "cancel", "close the field; a help search returns to its row")
+        .in_replay(),
+    row(&[Code(KeyCode::Up), Code(KeyCode::Down)], "↑ ↓", Layers(&[KeyLayer::Input]), "", "move the result", "move the selected result of a help search")
+        .when(help_searching)
+        .in_replay(),
 ];
 
 #[cfg(test)]

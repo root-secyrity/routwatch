@@ -253,6 +253,7 @@ to paste here.
 | `← →` | help; replay too | step through This page, Metrics and All keys; This page only in the full view |
 | `j k / ↑ ↓` | help; replay too | move the selected row; in Metrics, read on through a long explanation first |
 | `PgUp / PgDn` | help; replay too | move the selection one window |
+| `/` | help; replay too | search the help: keys, metrics, states and steps |
 | `Enter` | help | on a number or a sign of This page, open its entry in Metrics |
 | `0..9 / Tab` | help, event feed, radio details; replay too | switch section with the window open; the help follows, the radio details close off a radio tab |
 
@@ -300,10 +301,11 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `letters` | text field | type into the field; q and digits are letters here |
-| `Backspace` | text field | delete the last character |
-| `Enter` | text field | use the value |
-| `Esc` | text field | close the field |
+| `letters` | text field; replay too | type into the field; q and digits are letters here |
+| `Backspace` | text field; replay too | delete the last character |
+| `Enter` | text field; replay too | use the value; in a help search, open the result |
+| `Esc` | text field; replay too | close the field; a help search returns to its row |
+| `↑ ↓` | text field; replay too | move the selected result of a help search |
 
 ### REPLAY
 

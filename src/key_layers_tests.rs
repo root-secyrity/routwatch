@@ -777,7 +777,26 @@ fn help_section_contexts() -> Vec<Ctx> {
         a.help_part = HelpPart::Metrics;
         a.help_off = 1;
     };
+    let search = |a: &mut App| {
+        a.help = true;
+        a.help_back = Some((HelpPart::Keys, 1));
+        a.open_input(routwatch::app::InputKind::HelpSearch);
+        for c in "se".chars() {
+            a.input_push(c);
+        }
+    };
     vec![
+        ctx("help search", search),
+        Ctx {
+            name: "replay help search".into(),
+            setup: Box::new(move |a| {
+                a.net.preview = false;
+                a.net.replay = Some(Default::default());
+                search(a);
+            }),
+            replay: true,
+            size: (120, 40),
+        },
         ctx("help Metrics", metrics),
         ctx("help This page on a number", |a| {
             net(1, T::Map)(a);
@@ -822,7 +841,7 @@ fn unseen(a: &App) -> String {
             (a.net.topo.iface, a.net.topo.segment),
             (a.client_sel, a.dash_sel, a.dns_preset, a.sms.cursor),
             (a.band_cursor, a.help_off, a.help_part, a.radio_details_off),
-            a.help_detail,
+            (a.help_detail, a.help_hit, a.help_back),
             (a.preset_cursor, &a.theme.id, a.paused, a.refresh_ms),
             a.replay_paused,
         )
