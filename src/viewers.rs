@@ -619,8 +619,6 @@ pub fn query(a: &App) -> String {
     }
 }
 
-/// The rows of the open list in view: the month, the source and filter, and
-/// the search applied.
 /// The key of the TARGETS row that opens the run form.
 const NEW_HOST: &str = "+ new host";
 
@@ -677,6 +675,8 @@ fn last_run_median(
     crate::network::stats::LatencyStats::of(kind, &run).p50_ms
 }
 
+/// The rows of the open list in view: the month, the source and filter, and
+/// the search applied.
 pub fn list_rows(a: &App) -> Vec<ListRow> {
     let Some(l) = &a.list else {
         return Vec::new();

@@ -84,7 +84,7 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
     }
 }
 
-/// The label column: the longest label and two spaces.
+/// The label column: the longest label and a gap before the value.
 fn label_width(f: &FormState) -> usize {
     f.fields
         .iter()

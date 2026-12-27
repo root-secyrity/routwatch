@@ -891,7 +891,7 @@ fn list_contexts() -> Vec<Ctx> {
     ]
 }
 
-/// A form with a text field, a choice and the three buttons of a run.
+/// A form with a text field, a choice and the buttons of a run.
 fn test_form() -> FormState {
     FormState::new(
         FormKind::LatencyRun,
@@ -2429,9 +2429,8 @@ fn form_start_is_the_old_route() {
     assert_eq!(a.net.active().count(), before);
 }
 
-/// TARGETS reaches every stored stream and the new-host row; Enter starts
-/// the selected one, space only selects, a replay only selects, and Enter
-/// on the new-host row opens the run form.
+/// Every stored stream and the new-host row are reached, and each acts as
+/// its key says, live and in a replay.
 #[test]
 fn every_target_is_reached() {
     use routwatch::network::store::STREAMS;
