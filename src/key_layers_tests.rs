@@ -195,10 +195,7 @@ fn k5_settings_close_quit_and_take_letters_in_either_case() {
 
 // --- the probe pool ---
 
-/// Two sessions of this crate count their probes apart. The binary's test
-/// crate links the library built without `cfg(test)`, so without
-/// `isolate_probes` a run started here would refuse the speed test of every
-/// test running beside it.
+/// Two sessions of this crate count their probes apart (`NetworkView::isolate_probes`).
 #[test]
 fn two_sessions_never_share_the_probe_pool() {
     use routwatch::network::engine::MeasureMode;
@@ -2034,7 +2031,7 @@ fn a_panel_names_the_rows_it_hides() {
     assert_eq!(t, "LEDGER · 9 of 200 · : opens");
 }
 
-// --- round 4 review: I1, I4, I5 ---
+// --- the status row's menu key and the list's own keys ---
 
 /// From 80 columns on, every tab names `: menu` just before `q quit`, live
 /// and in a replay; the section's keys and `i events` give it the room.
