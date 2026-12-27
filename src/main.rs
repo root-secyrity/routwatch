@@ -4174,7 +4174,7 @@ fn dns_key(app: &mut App, code: KeyCode) -> bool {
         KeyCode::Char('m') => app.begin_dns_measure(),
         KeyCode::Char('x') if app.dns.stop() => app.note("DNS measurement stopped"),
         KeyCode::Char('x') => app.note("no DNS measurement is running"),
-        KeyCode::Char('n') => app.open_input(InputKind::DnsTestName),
+        KeyCode::Char('n') => app.open_form(routwatch::viewers::FormKind::DnsName),
         _ => return false,
     }
     true
@@ -4384,12 +4384,15 @@ fn menu_step(app: &mut App, k: KeyEvent) -> Option<KeyEvent> {
             routwatch::keys::MenuRow::List(kind) => app.open_list(kind),
             routwatch::keys::MenuRow::Key(entry) => {
                 app.menu = None;
-                if let Some(kind) = routwatch::viewers::opens_window(app, entry) {
-                    app.open_choice(kind);
-                    return None;
+                match routwatch::viewers::opens_window(app, entry) {
+                    Some(routwatch::viewers::Opens::Choice(kind)) => app.open_choice(kind),
+                    Some(routwatch::viewers::Opens::Form(kind)) => app.open_form(kind),
+                    None => {
+                        let (code, mods) = entry.chords.first()?.key_event()?;
+                        return Some(KeyEvent::new(code, mods));
+                    }
                 }
-                let (code, mods) = entry.chords.first()?.key_event()?;
-                return Some(KeyEvent::new(code, mods));
+                return None;
             }
         },
         // The key of a command does what Enter on its row does.
@@ -8963,28 +8966,114 @@ mod key_tests {
         let _ = std::fs::remove_dir_all(&app.dns.root);
     }
 
+    /// Type `name` on the DNS form's own line, then press button `b`:
+    /// Measure, Set name only or Cancel.
+    fn dns_form(app: &mut App, name: &str, b: usize) {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        typed(app, "n");
+        while !routwatch::viewers::form_typing(app) {
+            handle_key(app, key(KeyCode::Down), &tx);
+        }
+        for _ in 0..260 {
+            handle_key(app, key(KeyCode::Backspace), &tx);
+        }
+        typed(app, name);
+        handle_key(app, key(KeyCode::Down), &tx);
+        for _ in 0..b {
+            handle_key(app, key(KeyCode::Right), &tx);
+        }
+        handle_key(app, key(KeyCode::Enter), &tx);
+    }
+
     #[test]
     fn dns_tab_n_sets_the_name_of_this_session() {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let mut app = dns_app(&socket, "name");
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let enter = |app: &mut App, text: &str| {
-            typed(app, "n");
-            while app.input.as_ref().is_some_and(|i| !i.value.is_empty()) {
-                app.input_backspace();
-            }
-            typed(app, text);
-            handle_key(app, key(KeyCode::Enter), &tx);
-        };
-        enter(&mut app, "lab.example.");
+        dns_form(&mut app, "lab.example.", 1);
         assert_eq!(app.dns.name, "lab.example");
-        enter(&mut app, "bad..name");
+        assert!(app.form.is_none());
+        dns_form(&mut app, "bad..name", 1);
         assert_eq!(
             app.dns.name, "lab.example",
             "a refused name changes nothing"
         );
-        assert!(app.live_notice().unwrap().contains("test name"));
+        let err = app.form.as_ref().and_then(|f| f.error.clone()).unwrap();
+        assert!(err.1.contains("test name"), "{err:?}");
         assert!(app.dns.seconds().is_none(), "a name does not start a run");
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    /// `n` and the menu's two DNS rows open one form; Measure measures with
+    /// the name it holds, and the form offers the session's names again.
+    #[test]
+    fn the_dns_form_measures_or_sets_the_name() {
+        let (socket, _seen) = dns_responder();
+        let mut app = dns_app(&socket, "form");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        for k in ["m", "n"] {
+            app.open_menu();
+            let m = app.menu.as_mut().unwrap();
+            m.sel = m
+                .rows
+                .iter()
+                .position(|r| r.entry().is_some_and(|e| e.keys == k))
+                .unwrap();
+            handle_key(&mut app, key(KeyCode::Enter), &tx);
+            let kind = app.form.as_ref().map(|f| f.kind);
+            assert_eq!(kind, Some(routwatch::viewers::FormKind::DnsName), "{k}");
+            handle_key(&mut app, key(KeyCode::Esc), &tx);
+            assert!(app.form.is_none() && app.dns.seconds().is_none(), "{k}");
+        }
+        assert_eq!(app.dns.name, routwatch::network::dns::DNS_TEST_NAME);
+        dns_form(&mut app, "lab.example", 1);
+        dns_form(&mut app, "two.example", 0);
+        assert!(app.form.is_none() && app.dns.seconds().is_some());
+        assert_eq!(app.dns.name, "two.example");
+        typed(&mut app, "x");
+        typed(&mut app, "n");
+        let f = app.form.clone().unwrap();
+        let routwatch::viewers::FormField::Pick { options, .. } = &f.fields[0] else {
+            panic!("{f:?}")
+        };
+        assert_eq!(options, &["example.com", "two.example", "lab.example"]);
+        assert_eq!(f.text(0), Some("two.example"));
+        // The count the explanation and the key's own text give is the
+        // engine's.
+        let n = routwatch::network::dns::MAX_QUERIES;
+        let m = routwatch::keys::KEY_TABLE
+            .iter()
+            .find(|e| e.short == "measure DNS");
+        assert!(m.unwrap().full.contains(&format!("at most {n} queries")));
+        let _ = std::fs::remove_dir_all(&app.dns.root);
+    }
+
+    /// A refused Measure says why inside the form and leaves the name, the
+    /// session's names and the run as they were.
+    #[test]
+    fn a_refused_dns_form_keeps_the_name() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut app = dns_app(&socket, "refused");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        type Setup = fn(&mut App);
+        let cases: [(Setup, &str); 3] = [
+            (|a| a.speed_running = true, "speed test"),
+            (|a| a.net.preview = true, "preview"),
+            (|a| a.dns.start().unwrap(), "already running"),
+        ];
+        for (setup, why) in cases {
+            setup(&mut app);
+            let running = app.dns.seconds().is_some();
+            dns_form(&mut app, "new.example", 0);
+            let err = app.form.as_ref().and_then(|f| f.error.clone());
+            assert!(err.is_some_and(|e| e.1.contains(why)), "{why}");
+            assert_eq!(app.dns.name, routwatch::network::dns::DNS_TEST_NAME);
+            assert_eq!(app.dns.seconds().is_some(), running, "{why}");
+            handle_key(&mut app, key(KeyCode::Esc), &tx);
+            assert!(app.form.is_none());
+            (app.speed_running, app.net.preview) = (false, false);
+            app.dns.stop();
+        }
+        assert!(app.dns.recent.is_empty(), "{:?}", app.dns.recent);
         let _ = std::fs::remove_dir_all(&app.dns.root);
     }
 

@@ -1209,11 +1209,11 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Plain('f'), Shift('f')], "f / F", Tabs(&[Tab::Device]), "f/F wifi", "Wi-Fi radio 1 / 2", "switch the first or second Wi-Fi radio, then y; read back to verify")
         .asks(),
     // --- DNS ---
-    row(&[Key('m')], "m", Tabs(&[Tab::Dns]), "m measure", "measure DNS", "time this host's DNS server (about 30 queries, sent only by this key)")
+    row(&[Key('m')], "m", Tabs(&[Tab::Dns]), "m measure", "measure DNS", "time this host's DNS server (at most 32 queries, sent only by this key)")
         .run(),
     row(&[Key('x')], "x", Tabs(&[Tab::Dns]), "x stop", "stop the run", "stop the DNS measurement and keep the last result; says so when none runs")
         .run(),
-    row(&[Key('n')], "n", Tabs(&[Tab::Dns]), "n test name", "set the test name", "type the domain name the measurement asks for")
+    row(&[Key('n')], "n", Tabs(&[Tab::Dns]), "n test name", "set the test name", "choose or type the name the measurement asks for, in a form that can measure with it")
         .run(),
     row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dns]), "j/k choose", "choose a preset", "move over the DNS presets")
         .when(dns_shown)

@@ -15,6 +15,7 @@ mod wire;
 pub use resolvers::{resolvers_from, DnsServer, ResolverKind, ResolverList};
 pub use run::{
     dns_gate, run_dns, DnsGroup, DnsPlanRun, DnsQuery, DnsReport, DnsSoftware, DnsStats,
+    MAX_QUERIES,
 };
 pub use session::DnsSession;
 pub use verdict::{

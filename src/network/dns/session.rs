@@ -36,9 +36,15 @@ pub struct DnsSession {
     pub report: Option<(DnsReport, u64)>,
     /// The last run was stopped by the user.
     pub stopped: bool,
+    /// The names measured or set in this session, newest first, without the
+    /// default: the DNS form offers them. Never written to a file.
+    pub recent: Vec<String>,
     list_at: Option<Instant>,
     running: Option<Running>,
 }
+
+/// The names `recent` keeps.
+const RECENT: usize = 4;
 
 impl Default for DnsSession {
     fn default() -> Self {
@@ -51,6 +57,7 @@ impl Default for DnsSession {
             list: None,
             report: None,
             stopped: false,
+            recent: Vec::new(),
             list_at: None,
             running: None,
         }
@@ -58,6 +65,16 @@ impl Default for DnsSession {
 }
 
 impl DnsSession {
+    /// Keep `name` first among the session's names: no repeat, never the
+    /// default, at most `RECENT`.
+    pub fn remember_name(&mut self, name: &str) {
+        self.recent.retain(|n| n != name);
+        if name != DNS_TEST_NAME {
+            self.recent.insert(0, name.to_string());
+            self.recent.truncate(RECENT);
+        }
+    }
+
     /// Whole seconds the current run has taken.
     pub fn seconds(&self) -> Option<u64> {
         self.running.as_ref().map(|r| r.started.elapsed().as_secs())
@@ -104,6 +121,8 @@ impl DnsSession {
             })
             .map_err(|e| format!("the measurement did not start: {e}"))?;
         self.stopped = false;
+        let name = self.name.clone();
+        self.remember_name(&name);
         self.running = Some(Running {
             result,
             cancel,

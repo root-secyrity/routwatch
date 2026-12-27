@@ -662,7 +662,8 @@ pub enum InputKind {
     Target,
     PingHost,
     Dns,
-    /// The name the DNS measurement asks for.
+    /// The name the DNS measurement asks for. No key opens it: `n` opens the
+    /// DNS form. It stays in the public enum the published crate exposes.
     DnsTestName,
     /// Type the word that unlocks the restart. Never a keystroke.
     RestartConfirm,
@@ -3831,14 +3832,22 @@ impl App {
         Ok(())
     }
 
+    /// Why no DNS measurement may start now, for `m` and the DNS form alike.
+    pub fn dns_refusal(&self) -> Option<&'static str> {
+        if self.net.preview || self.net.replay.is_some() {
+            Some("a preview or replay never measures DNS")
+        } else if self.speed_running || self.speed_confirm {
+            Some("a speed test is running: measure DNS after it")
+        } else {
+            None
+        }
+    }
+
     /// `m` on the DNS tab. Every refusal is a note, and nothing was sent then.
     pub fn begin_dns_measure(&mut self) {
-        let started = if self.net.preview || self.net.replay.is_some() {
-            Err("a preview or replay never measures DNS".to_string())
-        } else if self.speed_running || self.speed_confirm {
-            Err("a speed test is running: measure DNS after it".to_string())
-        } else {
-            self.dns.start()
+        let started = match self.dns_refusal() {
+            Some(why) => Err(why.to_string()),
+            None => self.dns.start(),
         };
         match started {
             Ok(()) => self.note("measuring DNS · x stops"),

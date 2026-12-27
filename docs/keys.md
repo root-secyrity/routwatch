@@ -236,9 +236,9 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `z / D` | Traffic, DNS | hand out the router's own DNS again, then y; D does the same |
-| `m` | DNS | time this host's DNS server (about 30 queries, sent only by this key) |
+| `m` | DNS | time this host's DNS server (at most 32 queries, sent only by this key) |
 | `x` | DNS | stop the DNS measurement and keep the last result; says so when none runs |
-| `n` | DNS | type the domain name the measurement asks for |
+| `n` | DNS | choose or type the name the measurement asks for, in a form that can measure with it |
 | `j k / ↑ ↓` | DNS | move over the DNS presets |
 | `Enter / a` | DNS | apply the selected preset as a write; the Custom row opens the field |
 | `d` | DNS | type the DNS pair the router hands out, then y |

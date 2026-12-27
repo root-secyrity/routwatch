@@ -930,6 +930,16 @@ fn form_contexts() -> Vec<Ctx> {
             latency(a);
             a.open_form(FormKind::LatencyRun);
         }),
+        ctx("DNS form on a name", |a| {
+            a.select_tab(Tab::Dns);
+            a.dns.remember_name("lab.example");
+            a.open_form(FormKind::DnsName);
+        }),
+        ctx("DNS form on its text", |a| {
+            a.select_tab(Tab::Dns);
+            a.dns.name = "lab.example".into();
+            a.open_form(FormKind::DnsName);
+        }),
         ctx("targets list", |a| {
             targets(a);
             a.open_list(ListKind::ProbeTargets);

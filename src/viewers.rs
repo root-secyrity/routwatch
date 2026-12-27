@@ -36,6 +36,8 @@ impl MenuState {
 pub enum FormKind {
     /// A new latency run: the host, the protocol and the mode.
     LatencyRun,
+    /// The DNS test name, to measure with or only to keep.
+    DnsName,
 }
 
 /// One field of a form.
@@ -53,10 +55,26 @@ pub enum FormField {
         options: Vec<&'static str>,
         chosen: usize,
     },
+    /// One of `options` or a text typed under them, one per line: Up and
+    /// Down walk them and the line under the focus is the one chosen.
+    /// `chosen == options.len()` is the typed text, which takes the letters,
+    /// at most `cap` of them.
+    Pick {
+        label: &'static str,
+        options: Vec<String>,
+        chosen: usize,
+        value: String,
+        cursor: usize,
+        cap: usize,
+    },
 }
 
 /// The characters a text field holds, as the one-line field before it.
 const FORM_TEXT_CAP: usize = 64;
+
+/// The characters a typed DNS name holds: the longest name DNS carries, so
+/// `check_test_name` refuses a long one in its own words.
+const PICK_TEXT_CAP: usize = 253;
 
 /// A form while it is open. `focus` counts the fields, then the button row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,10 +115,16 @@ impl FormState {
         }
     }
 
-    /// The text of field `i`, when it is a text field.
+    /// The text of field `i`: a text field's, or a pick's chosen line.
     pub fn text(&self, i: usize) -> Option<&str> {
         match self.fields.get(i)? {
             FormField::Text { value, .. } => Some(value),
+            FormField::Pick {
+                options,
+                chosen,
+                value,
+                ..
+            } => Some(options.get(*chosen).unwrap_or(value)),
             FormField::Choice { .. } => None,
         }
     }
@@ -109,7 +133,7 @@ impl FormState {
     pub fn chosen(&self, i: usize) -> Option<usize> {
         match self.fields.get(i)? {
             FormField::Choice { chosen, .. } => Some(*chosen),
-            FormField::Text { .. } => None,
+            _ => None,
         }
     }
 
@@ -122,13 +146,53 @@ impl FormState {
             0
         }
     }
+
+    /// The text the focus types into and its cap, when it is on one.
+    fn typed(&mut self) -> Option<(&mut String, &mut usize, usize)> {
+        match self.fields.get_mut(self.focus)? {
+            FormField::Text { value, cursor, .. } => Some((value, cursor, FORM_TEXT_CAP)),
+            FormField::Pick {
+                options,
+                chosen,
+                value,
+                cursor,
+                cap,
+                ..
+            } if *chosen == options.len() => Some((value, cursor, *cap)),
+            _ => None,
+        }
+    }
+
+    /// Up or Down: over a pick's lines first, then between the fields and
+    /// the buttons.
+    fn walk(&mut self, down: bool) {
+        let focus = self.focus;
+        if let Some(FormField::Pick {
+            options, chosen, ..
+        }) = self.fields.get_mut(focus)
+        {
+            let next = if down {
+                (*chosen < options.len()).then(|| *chosen + 1)
+            } else {
+                chosen.checked_sub(1)
+            };
+            if let Some(next) = next {
+                *chosen = next;
+                clear_error(self, focus);
+                return;
+            }
+        }
+        self.focus = if down {
+            (focus + 1).min(self.fields.len())
+        } else {
+            focus.saturating_sub(1)
+        };
+    }
 }
 
-/// The focus of the open form is a text field, which takes every letter.
+/// The focus of the open form is on text, which takes every letter.
 pub fn form_typing(a: &App) -> bool {
-    a.form
-        .as_ref()
-        .is_some_and(|f| matches!(f.fields.get(f.focus), Some(FormField::Text { .. })))
+    a.form.clone().is_some_and(|mut f| f.typed().is_some())
 }
 
 /// A key in the open form. Esc and the last button close it with no trace;
@@ -139,7 +203,6 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
     let Some(f) = a.form.as_mut() else {
         return;
     };
-    let n = f.fields.len();
     if !matches!(code, K::Char(_)) || !typing {
         f.fresh = false;
     }
@@ -155,30 +218,32 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
                 form_button(a, b);
             }
         }
-        K::Up => f.focus = f.focus.saturating_sub(1),
-        K::Down => f.focus = (f.focus + 1).min(n),
-        K::Char('k') if !typing => f.focus = f.focus.saturating_sub(1),
-        K::Char('j') if !typing => f.focus = (f.focus + 1).min(n),
+        K::Up => f.walk(false),
+        K::Down => f.walk(true),
+        K::Char('k') if !typing => f.walk(false),
+        K::Char('j') if !typing => f.walk(true),
         K::Left | K::Right => {
             let by = if code == K::Right { 1 } else { -1 };
             let focus = f.focus;
-            match f.fields.get_mut(focus) {
-                Some(FormField::Text { value, cursor, .. }) => {
-                    let len = value.chars().count();
-                    *cursor = (*cursor as isize + by).clamp(0, len as isize) as usize;
+            if let Some((value, cursor, _)) = f.typed() {
+                let len = value.chars().count();
+                *cursor = (*cursor as isize + by).clamp(0, len as isize) as usize;
+            } else {
+                match f.fields.get_mut(focus) {
+                    Some(FormField::Choice {
+                        options, chosen, ..
+                    }) => {
+                        *chosen = step(by, options.len().max(1), *chosen);
+                        clear_error(f, focus);
+                    }
+                    None => f.button = step(by, f.buttons.len().max(1), f.button),
+                    _ => {}
                 }
-                Some(FormField::Choice {
-                    options, chosen, ..
-                }) => {
-                    *chosen = step(by, options.len().max(1), *chosen);
-                    clear_error(f, focus);
-                }
-                None => f.button = step(by, f.buttons.len().max(1), f.button),
             }
         }
         K::Backspace if typing => {
             let focus = f.focus;
-            if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(focus) {
+            if let Some((value, cursor, _)) = f.typed() {
                 if *cursor > 0 {
                     let at = byte_at(value, *cursor - 1);
                     value.remove(at);
@@ -190,12 +255,12 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
         K::Char(c) if typing => {
             let focus = f.focus;
             let fresh = std::mem::take(&mut f.fresh);
-            if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(focus) {
+            if let Some((value, cursor, cap)) = f.typed() {
                 if fresh {
                     value.clear();
                     *cursor = 0;
                 }
-                if value.chars().count() < FORM_TEXT_CAP && !c.is_control() {
+                if value.chars().count() < cap && !c.is_control() {
                     let at = byte_at(value, *cursor);
                     value.insert(at, c);
                     *cursor += 1;
@@ -227,10 +292,37 @@ fn form_button(a: &mut App, button: usize) {
     };
     let done = match kind {
         FormKind::LatencyRun => latency_run(a, button == 0),
+        FormKind::DnsName => dns_name(a, button == 0),
     };
     if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
         f.error = Some(e);
     }
+}
+
+/// The DNS form's Measure (`measure`) or Set name only. The name passes
+/// `check_test_name`, and a measurement every refusal of `m`, before the
+/// session's name changes, so a refused form leaves the name as it was.
+/// Success closes the form and says so as `m` and the prompt did.
+fn dns_name(a: &mut App, measure: bool) -> Result<(), (usize, String)> {
+    let raw = a.form.as_ref().and_then(|f| f.text(0)).unwrap_or_default();
+    let name = crate::network::dns::check_test_name(raw.trim()).map_err(|e| (0, e))?;
+    if measure {
+        if let Some(why) = a.dns_refusal() {
+            return Err((0, why.into()));
+        }
+        let kept = std::mem::replace(&mut a.dns.name, name);
+        if let Err(why) = a.dns.start() {
+            a.dns.name = kept;
+            return Err((0, why));
+        }
+        a.note("measuring DNS · x stops");
+    } else {
+        a.note(format!("test name {name} · m measures"));
+        a.dns.remember_name(&name);
+        a.dns.name = name;
+    }
+    a.form = None;
+    Ok(())
 }
 
 /// The modes a run form offers, in the order `m` steps through them.
@@ -278,6 +370,34 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
                 vec!["Start", "Select only", "Cancel"],
             )
         }
+        FormKind::DnsName => {
+            // The default first, then the session's names; the name in
+            // force is the line chosen, or the typed one when it left the list.
+            let mut options = vec![crate::network::dns::DNS_TEST_NAME.to_string()];
+            options.extend(a.dns.recent.iter().cloned());
+            let chosen = options
+                .iter()
+                .position(|o| *o == a.dns.name)
+                .unwrap_or(options.len());
+            let value = if chosen == options.len() {
+                a.dns.name.clone()
+            } else {
+                String::new()
+            };
+            FormState::new(
+                kind,
+                "Measure DNS",
+                vec![FormField::Pick {
+                    label: "Test name",
+                    cursor: value.chars().count(),
+                    value,
+                    options,
+                    chosen,
+                    cap: PICK_TEXT_CAP,
+                }],
+                vec!["Measure", "Set name only", "Cancel"],
+            )
+        }
     }
 }
 
@@ -316,6 +436,23 @@ pub fn form_refusals(kind: FormKind) -> Vec<String> {
                 "At most {} continuous streams",
                 crate::network::engine::MAX_CONTINUOUS
             ));
+            out
+        }
+        FormKind::DnsName => {
+            let long = "a".repeat(PICK_TEXT_CAP);
+            let mut out: Vec<String> = ["192.0.2.1", &long, "a..b"]
+                .iter()
+                .filter_map(|n| crate::network::dns::check_test_name(n).err())
+                .collect();
+            out.extend(
+                [
+                    "a preview or replay never measures DNS",
+                    "a speed test is running: measure DNS after it",
+                    "a DNS measurement is already running",
+                    "the stopped measurement is still ending: try again",
+                ]
+                .map(String::from),
+            );
             out
         }
     }
@@ -508,16 +645,28 @@ pub fn menu_value(a: &App, e: &crate::keys::KeyEntry) -> Option<String> {
     })
 }
 
+/// The window Enter on a menu command opens instead of pressing its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Choice(ChoiceKind),
+    Form(FormKind),
+}
+
 /// The window Enter on a menu command opens instead of pressing its key;
 /// the key itself keeps its effect, in the menu and outside it.
-pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<ChoiceKind> {
+pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<Opens> {
     use crate::network::view::NetworkPage as P;
+    if a.tab == Tab::Dns && matches!(e.keys, "m" | "n") {
+        return Some(Opens::Form(FormKind::DnsName));
+    }
     if a.tab != Tab::Network || a.net.classic {
         return None;
     }
     match (a.net.page_kind()?, e.keys) {
-        (P::Latency | P::Correlation | P::Diagnostics, "w") => Some(ChoiceKind::Window),
-        (P::Latency, "m") => Some(ChoiceKind::Mode),
+        (P::Latency | P::Correlation | P::Diagnostics, "w") => {
+            Some(Opens::Choice(ChoiceKind::Window))
+        }
+        (P::Latency, "m") => Some(Opens::Choice(ChoiceKind::Mode)),
         _ => None,
     }
 }

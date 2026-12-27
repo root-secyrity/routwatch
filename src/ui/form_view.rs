@@ -12,7 +12,7 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::ui::dialog::{self, Dialog};
-use crate::ui::tabs::wrap_to_cells;
+use crate::ui::tabs::{truncate, wrap_to_cells};
 use crate::ui::widgets::{pad, width_of};
 use crate::viewers::{form_refusals, protocol, FormField, FormKind, FormState};
 
@@ -23,6 +23,7 @@ const NOTE_INDENT: usize = 3;
 pub fn note_rows(kind: FormKind) -> usize {
     match kind {
         FormKind::LatencyRun => 2,
+        FormKind::DnsName => 0,
     }
 }
 
@@ -64,6 +65,7 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
             let about = crate::viewers::mode_about(mode);
             vec![(RUN_HOST, replaces), (RUN_MODE, about)]
         }
+        FormKind::DnsName => Vec::new(),
     }
 }
 
@@ -73,6 +75,7 @@ fn label_width(f: &FormState) -> usize {
         .iter()
         .map(|x| match x {
             FormField::Text { label, .. } | FormField::Choice { label, .. } => width_of(label),
+            FormField::Pick { .. } => 0,
         })
         .max()
         .unwrap_or(0)
@@ -191,16 +194,79 @@ pub fn error_rows(kind: FormKind, width: usize) -> usize {
 }
 
 /// The rows a form takes in `rect`: its fields, notes and error rows, a
-/// blank and the buttons, inside the frame, the more line and the key line.
-/// It changes with the terminal alone.
+/// blank and the buttons, its explanation beside them or under them, inside
+/// the frame, the more line and the key line. It changes with the terminal
+/// alone.
 pub fn form_height(f: &FormState, rect: Rect) -> u16 {
-    let width = dialog::text_width(rect);
-    (f.fields.len() + note_rows(f.kind) + error_rows(f.kind, width) + 2 + 4) as u16
+    let about = explained(f.kind);
+    let split = dialog::pane_split(rect).filter(|_| about.is_some());
+    let width = split.map_or(dialog::text_width(rect), |(left, _)| left);
+    let rows = field_rows(f) + note_rows(f.kind) + error_rows(f.kind, width) + 2;
+    let rows = match (about, split) {
+        (Some((pane, _)), Some((_, pw))) => rows.max(pane_text(&pane, pw).len()),
+        (Some(_), None) => rows + 3,
+        _ => rows,
+    };
+    (rows + 4) as u16
+}
+
+/// The lines the fields take: one each, a pick its heading, its lines and
+/// the typed line's field.
+fn field_rows(f: &FormState) -> usize {
+    f.fields
+        .iter()
+        .map(|x| match x {
+            FormField::Pick { options, .. } => options.len() + 3,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The last line of a pick, the one whose field takes a typed text.
+const TYPE_ANOTHER: &str = "type another…";
+
+/// What a form explains beside its fields, or in two lines under them in a
+/// narrow window: the pane's lines and the narrow text. The run form says
+/// what it needs in its notes.
+fn explained(kind: FormKind) -> Option<(Vec<String>, String)> {
+    use crate::network::dns::MAX_QUERIES;
+    match kind {
+        FormKind::LatencyRun => None,
+        FormKind::DnsName => Some((
+            vec![
+                "About".into(),
+                String::new(),
+                "The name every resolver is asked for. Use one you know exists.".into(),
+                String::new(),
+                format!("sends   at most {MAX_QUERIES} queries"),
+                "router  nothing written".into(),
+                String::new(),
+                "The name lasts for this session.".into(),
+            ],
+            format!(
+                "Asked of every resolver: at most {MAX_QUERIES} queries, nothing written to the router, kept for this session."
+            ),
+        )),
+    }
+}
+
+/// `about` wrapped to a pane `width` cells wide.
+fn pane_text(about: &[String], width: usize) -> Vec<String> {
+    about
+        .iter()
+        .flat_map(|l| wrap_to_cells(l, width, usize::MAX))
+        .collect()
 }
 
 /// The form's lines in order, the index of the line the focus is on, and
-/// the last line of an error when one is shown.
-fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, Option<usize>) {
+/// the last line of an error when one is shown. `under` is the explanation
+/// a narrow window puts above the buttons.
+fn lines<'a>(
+    app: &App,
+    f: &FormState,
+    width: usize,
+    under: Option<&str>,
+) -> (Vec<Line<'a>>, usize, Option<usize>) {
     let t = &app.theme;
     let fg = Style::default().fg(t.fg);
     let dim = Style::default().fg(t.dim);
@@ -214,13 +280,15 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, O
         if focused {
             at = out.len();
         }
-        let label = match field {
-            FormField::Text { label, .. } | FormField::Choice { label, .. } => *label,
-        };
         let style = if focused {
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
         } else {
             fg
+        };
+        let label = match field {
+            FormField::Text { label, .. }
+            | FormField::Choice { label, .. }
+            | FormField::Pick { label, .. } => *label,
         };
         let mut spans = vec![Span::styled(
             format!("{}{}", dialog::marker(app, focused), pad(label, lw)),
@@ -234,6 +302,54 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, O
             FormField::Choice {
                 options, chosen, ..
             } => spans.push(Span::styled(choice_text(options, *chosen), fg)),
+            FormField::Pick {
+                options,
+                chosen,
+                value,
+                cursor,
+                ..
+            } => {
+                out.push(Line::from(Span::styled(format!(" {label}"), style)));
+                let typed = options.len();
+                let names = options.iter().map(String::as_str).chain([TYPE_ANOTHER]);
+                for (j, o) in names.enumerate() {
+                    let here = focused && j == *chosen;
+                    if here {
+                        at = out.len();
+                    }
+                    let dot = match (j == *chosen, app.graph.is_ascii()) {
+                        (true, false) => "●",
+                        (false, false) => "○",
+                        (true, true) => "*",
+                        (false, true) => "o",
+                    };
+                    let head = format!("{}{dot} ", dialog::marker(app, here));
+                    let tag = if j == 0 { "default" } else { "" };
+                    // A typed name too long for its line is cut there; the
+                    // field under the last line shows it whole.
+                    let room = width.saturating_sub(width_of(&head) + width_of(tag) + 2);
+                    let text = if j < typed {
+                        truncate(o, room)
+                    } else {
+                        o.to_string()
+                    };
+                    let gap =
+                        width.saturating_sub(width_of(&head) + width_of(&text) + width_of(tag));
+                    out.push(Line::from(Span::styled(
+                        format!("{head}{text}{}{tag}", " ".repeat(gap)),
+                        if here { dialog::selected_style(t) } else { fg },
+                    )));
+                }
+                // The typed text's field keeps its line while a name above
+                // is chosen, so choosing never moves the rows.
+                let indent = NOTE_INDENT + 1;
+                let mut field = vec![Span::raw(" ".repeat(indent))];
+                if *chosen == typed {
+                    let room = width.saturating_sub(indent);
+                    field.extend(text_spans(value, *cursor, room, (focused, f.fresh), fg));
+                }
+                spans = field;
+            }
         }
         out.push(Line::from(spans));
         if let Some((_, msg)) = f.error.as_ref().filter(|(e, _)| *e == i) {
@@ -256,9 +372,15 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, O
     }
     // The lines an absent error and absent notes would take stay blank, so
     // the button row keeps its place.
-    let fixed = f.fields.len() + note_rows(f.kind) + error_rows(f.kind, width);
+    let fixed = field_rows(f) + note_rows(f.kind) + error_rows(f.kind, width);
     while out.len() < fixed {
         out.push(Line::from(""));
+    }
+    if let Some(text) = under {
+        out.push(Line::from(""));
+        let mut two = wrap_to_cells(text, width, 2);
+        two.resize(2, String::new());
+        out.extend(two.into_iter().map(|l| Line::from(Span::styled(l, dim))));
     }
     out.push(Line::from(""));
     let on_buttons = f.focus >= f.fields.len();
@@ -281,9 +403,15 @@ pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
         return;
     };
     let rect = dialog::fitted_rect(body, |r| form_height(form, r));
-    let width = dialog::text_width(rect);
+    let about = explained(form.kind);
+    let split = dialog::pane_split(rect).filter(|_| about.is_some());
+    let width = split.map_or(dialog::text_width(rect), |(left, _)| left);
     let room = dialog::room(rect).max(1);
-    let (all, at, err_end) = lines(app, form, width);
+    let under = about
+        .as_ref()
+        .filter(|_| split.is_none())
+        .map(|a| a.1.as_str());
+    let (all, at, err_end) = lines(app, form, width, under);
     // A short body scrolls the rows so an error, else the focused row,
     // stays in view.
     let at = err_end.unwrap_or(at);
@@ -292,6 +420,25 @@ pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
         .min(all.len().saturating_sub(room));
     let shown: Vec<Line> = all.iter().skip(top).take(room).cloned().collect();
     let hidden = all.len().saturating_sub(top + room);
+    let shown = match (split, about) {
+        (Some((lw, pw)), Some((pane, _))) => {
+            let t = &app.theme;
+            let pane = pane_text(&pane, pw)
+                .into_iter()
+                .enumerate()
+                .map(|(k, l)| {
+                    let style = if k == 0 {
+                        Style::default().fg(t.title).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(t.dim)
+                    };
+                    Line::from(Span::styled(l, style))
+                })
+                .collect();
+            dialog::with_pane(app, shown, lw, pane, room)
+        }
+        _ => shown,
+    };
     let (keys, _) = crate::keys::status_hints(app);
     let title = if width_of(form.title) <= dialog::title_room(rect) {
         form.title.to_string()
@@ -522,29 +669,50 @@ mod tests {
                     }
                     a.form.as_mut().unwrap().error = Some((0, "not a host name or address".into()));
                     frames.push(("error".into(), frame(&a, w, h)));
-                    let rect = frames[0].1 .0;
-                    for (name, (at, rows)) in &frames {
-                        assert_eq!(*at, rect, "{what} {name}: the box moved");
-                        let inside: Vec<String> = rows[at.y as usize..at.bottom() as usize]
-                            .iter()
-                            .map(|r| {
-                                r.chars()
-                                    .skip(at.x as usize)
-                                    .take(at.width as usize)
-                                    .collect()
-                            })
-                            .collect();
-                        assert!(
-                            inside.iter().all(|r| !r.contains('…')),
-                            "{what} {name}: cut\n{}",
-                            inside.join("\n")
-                        );
-                        if w >= 80 {
-                            let last = &inside[inside.len() - 2];
+                    // The DNS form with a typed name too long for its line,
+                    // offered and typed.
+                    let long = format!("{}.example.net", "a".repeat(70));
+                    a.dns.remember_name(&long);
+                    a.dns.name = format!("a{long}");
+                    a.open_form(FormKind::DnsName);
+                    let mut dns = Vec::new();
+                    for focus in 0..=1 {
+                        a.form.as_mut().unwrap().focus = focus;
+                        dns.push((format!("DNS focus {focus}"), frame(&a, w, h)));
+                    }
+                    let refused = form_refusals(FormKind::DnsName)[2].clone();
+                    a.form.as_mut().unwrap().error = Some((0, refused));
+                    dns.push(("DNS error".into(), frame(&a, w, h)));
+                    for frames in [frames, dns] {
+                        let rect = frames[0].1 .0;
+                        for (name, (at, rows)) in &frames {
+                            assert_eq!(*at, rect, "{what} {name}: the box moved");
+                            let inside: Vec<String> = rows[at.y as usize..at.bottom() as usize]
+                                .iter()
+                                .map(|r| {
+                                    r.chars()
+                                        .skip(at.x as usize)
+                                        .take(at.width as usize)
+                                        .collect()
+                                })
+                                .collect();
+                            // The ellipsis is only in the typed line's label
+                            // and in a typed name its line cannot hold.
                             assert!(
-                                last.contains("Esc close") && last.contains("Enter press"),
-                                "{what} {name}: {last}"
+                                inside
+                                    .iter()
+                                    .all(|r| !r.replace("type another…", "").contains('…')
+                                        || r.contains("aaaa")),
+                                "{what} {name}: cut\n{}",
+                                inside.join("\n")
                             );
+                            if w >= 80 {
+                                let last = &inside[inside.len() - 2];
+                                assert!(
+                                    last.contains("Esc close") && last.contains("Enter press"),
+                                    "{what} {name}: {last}"
+                                );
+                            }
                         }
                     }
                     a.form = None;
@@ -698,22 +866,26 @@ mod tests {
     /// at every size.
     #[test]
     fn every_form_error_is_whole() {
-        let messages = refusals();
-        for (w, h) in SIZES {
-            for msg in &messages {
-                for field in [0usize, 2] {
-                    let mut a = app();
-                    a.open_form(FormKind::LatencyRun);
-                    let f = a.form.as_mut().unwrap();
-                    f.focus = 3;
-                    f.error = Some((field, msg.clone()));
-                    let (_, rows) = frame(&a, w, h);
-                    let last = msg.split_whitespace().last().unwrap();
-                    assert!(
-                        rows.iter().any(|r| r.contains(last)),
-                        "{w}x{h} field {field}: {last:?} of {msg:?} missing\n{}",
-                        rows.join("\n")
-                    );
+        for (kind, fields) in [
+            (FormKind::LatencyRun, &[0usize, 2][..]),
+            (FormKind::DnsName, &[0][..]),
+        ] {
+            for (w, h) in SIZES {
+                for msg in &form_refusals(kind) {
+                    for field in fields {
+                        let mut a = app();
+                        a.open_form(kind);
+                        let f = a.form.as_mut().unwrap();
+                        f.focus = f.fields.len();
+                        f.error = Some((*field, msg.clone()));
+                        let (_, rows) = frame(&a, w, h);
+                        let last = msg.split_whitespace().last().unwrap();
+                        assert!(
+                            rows.iter().any(|r| r.contains(last)),
+                            "{kind:?} {w}x{h} field {field}: {last:?} of {msg:?} missing\n{}",
+                            rows.join("\n")
+                        );
+                    }
                 }
             }
         }

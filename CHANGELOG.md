@@ -64,6 +64,12 @@ page in view, explains every figure and searches itself**
   force in brackets, with a line on what the selected one does. `Enter` uses it, `Esc` keeps the
   value in force. The letters `w` and `m` still step the value at once, in the menu and outside
   it. It works in a replay.
+- **`n` on DNS opens the test name form**, as `Enter` on `measure DNS` or `set the test name` in
+  the `:` menu does: `example.com`, the names measured or set in this session (newest first,
+  four at most, kept for the session only) and a line to type another. `Measure` checks the name
+  and measures with it, `Set name only` keeps it; a refusal (a preview, a speed test, a run in
+  progress, a name that is not one) shows in the form and changes nothing. The form says the run
+  sends at most 32 queries and writes nothing to the router. `m` still measures at once.
 
 ### Changed
 

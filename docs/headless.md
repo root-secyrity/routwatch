@@ -341,7 +341,7 @@ routwatch ping 1.1.1.1 --count 5          # from this machine, not the router
 routwatch preview --tab bands --size 100x30   # one frame, no TTY needed
 ```
 
-`dns --measure` runs on this machine, like `ping`, and sends about 30 queries. It
+`dns --measure` runs on this machine, like `ping`, and sends at most 32 queries. It
 measures the first server of `/etc/resolv.conf`, or the server behind the stub of
 systemd-resolved, one query at a time:
 

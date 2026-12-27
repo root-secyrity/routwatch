@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 /// Queries in each group.
 const GROUP: usize = 10;
+/// The queries a run sends at most: the warm-up, three groups and the
+/// software question. A reply cut to fit a datagram is asked again over TCP
+/// within its own query.
+pub const MAX_QUERIES: usize = 3 * GROUP + 2;
 /// Timeouts in a row that end a group.
 const GIVE_UP: usize = 3;
 /// Answers a group needs before it has figures.
@@ -317,8 +321,7 @@ struct Dice {
 impl Dice {
     fn roll() -> io::Result<Dice> {
         const LABEL: usize = 8;
-        // The warm-up, three groups and the software question.
-        const IDS: usize = 3 * GROUP + 2;
+        const IDS: usize = MAX_QUERIES;
         let mut raw = [0u8; 2 * IDS + 2 * GROUP * LABEL];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut raw)?;
         let (ids, labels) = raw.split_at(2 * IDS);
