@@ -121,7 +121,7 @@ to paste here.
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
 | `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
+| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 | `m` | Network Latency; replay too | mode of the next Enter: manual, periodic, continuous |
 | `f` | Network Latency; replay too | scale to the largest reply instead of the robust range |
 
@@ -180,7 +180,7 @@ to paste here.
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
 | `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
+| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 
 ### NETWORK · DIAGNOSTICS
 
@@ -191,7 +191,7 @@ to paste here.
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
 | `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
 | `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | type a new host to probe |
+| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 | `a` | Network Diagnostics; replay too | swap the activity and the attempts list where both do not fit |
 
 ### CLIENTS (Tab 5)
@@ -289,6 +289,9 @@ to paste here.
 | `← →` | list; replay too | this session's log or the saved log; the file is read when it is chosen, never written |
 | `f` | list; replay too | all, errors, warnings in this session; all, then each kind in the saved log |
 | `/` | list; replay too | search the rows, any case; Enter keeps it, Esc puts the last one back |
+| `Enter` | list | select the target and start its run; Enter on + new host opens the run form |
+| `Enter space` | list; replay too | select the target the page reads |
+| `space` | list | select the target without starting a run |
 | `Enter` | list; replay too | the selected event's whole text; nothing on an empty list |
 | `c` | list; replay too | copy the MAC of the selected device, as c does in Clients |
 | `PgUp / PgDn` | list; replay too | move the selection one window, or scroll the full text one |

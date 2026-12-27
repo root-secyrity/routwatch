@@ -78,6 +78,10 @@ pub struct FormState {
     /// an error and the buttons, so neither a choice nor an error moves the
     /// box.
     pub want: (u16, u16),
+    /// The text the form opened with is untouched: the first letter typed
+    /// replaces it, so a new host is typed without clearing the old one;
+    /// any other key keeps it for editing.
+    pub fresh: bool,
 }
 
 impl FormState {
@@ -99,6 +103,7 @@ impl FormState {
             button: 0,
             error: None,
             want: (crate::ui::form_view::WIDTH, (rows + 4) as u16),
+            fresh: true,
         }
     }
 
@@ -145,6 +150,9 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
         return;
     };
     let n = f.fields.len();
+    if !matches!(code, K::Char(_)) || !typing {
+        f.fresh = false;
+    }
     let step =
         |by: isize, len: usize, at: usize| (at as isize + by).rem_euclid(len as isize) as usize;
     match code {
@@ -191,7 +199,12 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
         }
         K::Char(c) if typing => {
             let focus = f.focus;
+            let fresh = std::mem::take(&mut f.fresh);
             if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(focus) {
+                if fresh {
+                    value.clear();
+                    *cursor = 0;
+                }
                 if value.chars().count() < FORM_TEXT_CAP && !c.is_control() {
                     let at = byte_at(value, *cursor);
                     value.insert(at, c);
@@ -216,14 +229,113 @@ fn clear_error(f: &mut FormState, field: usize) {
     }
 }
 
-/// A button other than the closing one.
-fn form_button(a: &mut App, _button: usize) {
+/// A button other than the closing one. A refusal stays in the form, under
+/// the field it is about.
+fn form_button(a: &mut App, button: usize) {
     let Some(kind) = a.form.as_ref().map(|f| f.kind) else {
         return;
     };
-    match kind {
-        FormKind::LatencyRun => {}
+    let done = match kind {
+        FormKind::LatencyRun => latency_run(a, button == 0),
+    };
+    if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
+        f.error = Some(e);
     }
+}
+
+/// The modes a run form offers, in the order `m` steps through them.
+const RUN_MODES: [crate::network::engine::MeasureMode; 3] = [
+    crate::network::engine::MeasureMode::Manual,
+    crate::network::engine::MeasureMode::Periodic,
+    crate::network::engine::MeasureMode::Continuous,
+];
+
+/// The fields of the run form: the host, protocol and mode the screen holds
+/// now, so Enter with nothing changed starts the run the page shows.
+pub(crate) const RUN_HOST: usize = 0;
+pub(crate) const RUN_PROTOCOL: usize = 1;
+pub(crate) const RUN_MODE: usize = 2;
+
+/// A form of `kind`, filled from the session.
+pub fn new_form(a: &App, kind: FormKind) -> FormState {
+    use crate::network::ProbeKind;
+    match kind {
+        FormKind::LatencyRun => {
+            let key = a.net.key();
+            let host = key.map(|k| k.target.host.clone()).unwrap_or_default();
+            let tcp = key.is_some_and(|k| k.kind == ProbeKind::Tcp);
+            let mode = RUN_MODES.iter().position(|m| *m == a.net.mode).unwrap_or(0);
+            FormState::new(
+                kind,
+                "New latency run",
+                vec![
+                    FormField::Text {
+                        label: "Host",
+                        cursor: host.chars().count(),
+                        value: host,
+                    },
+                    FormField::Choice {
+                        label: "Protocol",
+                        options: vec!["ICMP", "TCP 443"],
+                        chosen: usize::from(tcp),
+                    },
+                    FormField::Choice {
+                        label: "Mode",
+                        options: RUN_MODES.iter().map(|m| m.label()).collect(),
+                        chosen: mode,
+                    },
+                ],
+                vec!["Start", "Select only", "Cancel"],
+            )
+        }
+    }
+}
+
+/// The run form's Start (`start`) or Select only, through the keys' own
+/// path in their order: the host as `u` and Enter chose it, the protocol
+/// as `o`, the mode as `m`, then the start as Enter. Nothing changes when a
+/// check refuses first; a refused start leaves the selection made, as the
+/// keys did. Success closes the form.
+pub fn latency_run(a: &mut App, start: bool) -> Result<(), (usize, String)> {
+    use crate::network::ProbeKind;
+    let Some(f) = a.form.as_ref() else {
+        return Ok(());
+    };
+    let host = f.text(RUN_HOST).unwrap_or_default().trim().to_string();
+    let kind = if f.chosen(RUN_PROTOCOL) == Some(1) {
+        ProbeKind::Tcp
+    } else {
+        ProbeKind::Icmp
+    };
+    let mode = RUN_MODES[f.chosen(RUN_MODE).unwrap_or(0).min(RUN_MODES.len() - 1)];
+    crate::network::probe::validate_target(&host).map_err(|e| (RUN_HOST, e))?;
+    a.net.replaced_by(&host, kind).map_err(|e| (RUN_HOST, e))?;
+    if start && a.speed_running {
+        return Err((
+            RUN_MODE,
+            "a speed test is running; start the run after it".into(),
+        ));
+    }
+    a.net.target(&host).map_err(|e| (RUN_HOST, e))?;
+    if a.net.key().map(|k| k.kind) != Some(kind) {
+        a.net.cycle(true);
+    }
+    while a.net.mode != mode {
+        a.net.cycle_mode();
+    }
+    if start {
+        if a.net.preview {
+            a.note("a preview never starts a measurement");
+        }
+        a.net.start();
+        let key = a.net.key().cloned();
+        let running = key.is_some_and(|k| a.net.active().any(|(_, r, _, _)| *r == k));
+        if !running {
+            return Err((RUN_MODE, a.net.status.clone()));
+        }
+    }
+    a.form = None;
+    Ok(())
 }
 
 /// A list the menu opens: each is the whole of a panel that shows a part.
@@ -235,16 +347,29 @@ pub enum ListKind {
     Events,
     /// Clients' KNOWN, NOT CONNECTED: every device the router remembers.
     Known,
+    /// The Network pages' TARGETS: every stream the session stores, to
+    /// select or start one, or to open the run form for a new host.
+    ProbeTargets,
 }
 
 impl ListKind {
-    /// The list of a tab, if it has one.
-    pub fn on(tab: Tab) -> Option<ListKind> {
-        match tab {
-            Tab::Traffic => Some(ListKind::Ledger),
-            Tab::Dashboard => Some(ListKind::Events),
-            Tab::Clients => Some(ListKind::Known),
-            _ => None,
+    /// The lists of the view on screen, in the order the menu lists them.
+    pub fn on(a: &App) -> Vec<ListKind> {
+        use crate::network::view::NetworkPage as P;
+        match a.tab {
+            Tab::Traffic => vec![ListKind::Ledger],
+            Tab::Dashboard => vec![ListKind::Events],
+            Tab::Clients => vec![ListKind::Known],
+            Tab::Network
+                if !a.net.classic
+                    && matches!(
+                        a.net.page_kind(),
+                        Some(P::Latency | P::Correlation | P::Diagnostics)
+                    ) =>
+            {
+                vec![ListKind::ProbeTargets]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -254,6 +379,7 @@ impl ListKind {
             ListKind::Ledger => "LEDGER",
             ListKind::Events => "EVENTS / ERRORS",
             ListKind::Known => "KNOWN, NOT CONNECTED",
+            ListKind::ProbeTargets => "TARGETS",
         }
     }
 
@@ -263,6 +389,7 @@ impl ListKind {
             ListKind::Ledger => "every day kept",
             ListKind::Events => "this session and the saved log",
             ListKind::Known => "every known device",
+            ListKind::ProbeTargets => "select, start or add a host",
         }
     }
 }
@@ -278,23 +405,30 @@ pub struct PanelCounts {
 }
 
 impl PanelCounts {
-    fn cell(&self, k: ListKind) -> &Cell<Option<usize>> {
+    /// The cell of a list a panel shows part of; none for a list no panel
+    /// draws.
+    fn cell(&self, k: ListKind) -> Option<&Cell<Option<usize>>> {
         match k {
-            ListKind::Ledger => &self.ledger,
-            ListKind::Events => &self.events,
-            ListKind::Known => &self.known,
+            ListKind::Ledger => Some(&self.ledger),
+            ListKind::Events => Some(&self.events),
+            ListKind::Known => Some(&self.known),
+            ListKind::ProbeTargets => None,
         }
     }
     pub fn reset(&self) {
         for k in [ListKind::Ledger, ListKind::Events, ListKind::Known] {
-            self.cell(k).set(None);
+            if let Some(c) = self.cell(k) {
+                c.set(None);
+            }
         }
     }
     pub fn set(&self, k: ListKind, n: usize) {
-        self.cell(k).set(Some(n));
+        if let Some(c) = self.cell(k) {
+            c.set(Some(n));
+        }
     }
     pub fn get(&self, k: ListKind) -> Option<usize> {
-        self.cell(k).get()
+        self.cell(k).and_then(Cell::get)
     }
 }
 
@@ -459,6 +593,7 @@ pub fn list_len(a: &App, kind: ListKind) -> usize {
         ListKind::Ledger => ledger_len(a),
         ListKind::Events => a.event_log.len(),
         ListKind::Known => crate::ui::hosts_view::known_hosts(a).len(),
+        ListKind::ProbeTargets => a.net.streams().len(),
     }
 }
 
@@ -486,6 +621,62 @@ pub fn query(a: &App) -> String {
 
 /// The rows of the open list in view: the month, the source and filter, and
 /// the search applied.
+/// The key of the TARGETS row that opens the run form.
+const NEW_HOST: &str = "+ new host";
+
+/// TARGETS: a row per stored stream with the median of its last run, then
+/// the row that opens the run form, which a replay does not list.
+fn target_rows(a: &App) -> Vec<ListRow> {
+    let mut rows: Vec<ListRow> = a
+        .net
+        .streams()
+        .into_iter()
+        .map(|(k, samples, _)| {
+            let median = last_run_median(k.kind, samples)
+                .map_or_else(|| "not measured".to_string(), |ms| format!("{ms:.0} ms"));
+            let id = target_id(k);
+            ListRow {
+                cells: vec![k.target.host.clone(), protocol(k.kind).into(), median],
+                text: id.clone(),
+                key: Some(RowKey::Id(id)),
+                ..ListRow::default()
+            }
+        })
+        .collect();
+    if a.net.replay.is_none() {
+        rows.push(ListRow {
+            cells: vec![NEW_HOST.into(), String::new(), String::new()],
+            text: NEW_HOST.into(),
+            key: Some(RowKey::Id(NEW_HOST.into())),
+            ..ListRow::default()
+        });
+    }
+    rows
+}
+
+/// A probe kind as the windows name it.
+pub fn protocol(kind: crate::network::ProbeKind) -> &'static str {
+    match kind {
+        crate::network::ProbeKind::Icmp => "ICMP",
+        crate::network::ProbeKind::Tcp => "TCP 443",
+    }
+}
+
+/// What a TARGETS row stands for, apart from where it stands.
+pub(crate) fn target_id(k: &crate::network::stats::WindowKey) -> String {
+    format!("{} {}", protocol(k.kind), k.target.host)
+}
+
+/// The median reply of a stream's newest run, when it has one.
+fn last_run_median(
+    kind: crate::network::ProbeKind,
+    samples: &[crate::network::NetworkSample],
+) -> Option<f64> {
+    let last = samples.iter().map(|s| s.run).max()?;
+    let run: Vec<_> = samples.iter().filter(|s| s.run == last).cloned().collect();
+    crate::network::stats::LatencyStats::of(kind, &run).p50_ms
+}
+
 pub fn list_rows(a: &App) -> Vec<ListRow> {
     let Some(l) = &a.list else {
         return Vec::new();
@@ -504,6 +695,7 @@ pub fn list_rows(a: &App) -> Vec<ListRow> {
                 .map(|s| saved_rows(s, l.filter))
                 .unwrap_or_default(),
         },
+        ListKind::ProbeTargets => target_rows(a),
         ListKind::Known => {
             // The router's list may repeat a device or send rows with no
             // MAC, IP or name, so a repeated id takes its occurrence number
@@ -701,6 +893,10 @@ pub fn list_title(a: &App) -> String {
             format!("EVENTS / ERRORS · {count} in the saved log")
         }
         (ListKind::Known, _) => format!("KNOWN, NOT CONNECTED · {count}"),
+        (ListKind::ProbeTargets, _) => format!(
+            "TARGETS · {count} of {} kept",
+            crate::network::store::STREAMS
+        ),
     }
 }
 
@@ -751,6 +947,13 @@ pub fn list_key(
         K::Esc if l.full => l.full = false,
         K::Esc => a.list = None,
         K::Enter if l.full => l.full = false,
+        K::Enter | K::Char(' ') if l.kind == ListKind::ProbeTargets => {
+            let start = code == K::Enter && a.net.replay.is_none();
+            if let Some(row) = rows.get(at) {
+                pick_target(a, row, start);
+            }
+            return None;
+        }
         K::Enter if l.kind == ListKind::Events && !rows.is_empty() => {
             l.full = true;
             l.full_top = 0;
@@ -808,6 +1011,33 @@ pub fn list_key(
     }
     repin(a);
     None
+}
+
+/// A TARGETS row chosen: the list closes, then the stream is selected and,
+/// with `start`, started as Enter on the page starts it; the new-host row
+/// opens the run form.
+fn pick_target(a: &mut App, row: &ListRow, start: bool) {
+    a.list = None;
+    if row.text == NEW_HOST {
+        a.open_form(FormKind::LatencyRun);
+        return;
+    }
+    let Some(key) = a
+        .net
+        .streams()
+        .into_iter()
+        .map(|(k, _, _)| k.clone())
+        .find(|k| row.key == Some(RowKey::Id(target_id(k))))
+    else {
+        return;
+    };
+    a.net.select_key(&key);
+    if start {
+        if a.net.preview {
+            a.note("a preview never starts a measurement");
+        }
+        a.net.start();
+    }
 }
 
 /// The month's line above its days, fitted to `width` cells: the month and,

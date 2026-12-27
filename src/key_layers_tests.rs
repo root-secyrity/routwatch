@@ -913,9 +913,40 @@ fn test_form() -> FormState {
 }
 
 /// A form with the focus on its text field, on its choice and on its
-/// buttons, the closing one selected so Enter has something to do.
+/// buttons, the closing one selected so Enter has something to do; the run
+/// form `u` opens; TARGETS live and in a replay.
 fn form_contexts() -> Vec<Ctx> {
-    vec![
+    fn latency(a: &mut App) {
+        use routwatch::network::view::{NetworkPage as P, TopoView};
+        net(P::Latency.index(), TopoView::Map)(a);
+    }
+    fn targets(a: &mut App) {
+        latency(a);
+        a.net.target("127.0.0.1").expect("loopback");
+        a.net.target("127.0.0.2").expect("loopback");
+    }
+    let mut out = vec![
+        ctx("run form", |a| {
+            latency(a);
+            a.open_form(FormKind::LatencyRun);
+        }),
+        ctx("targets list", |a| {
+            targets(a);
+            a.open_list(ListKind::ProbeTargets);
+        }),
+        Ctx {
+            name: "replay targets list".into(),
+            setup: Box::new(|a| {
+                targets(a);
+                a.net.preview = false;
+                a.net.replay = Some(Default::default());
+                a.open_list(ListKind::ProbeTargets);
+            }),
+            replay: true,
+            size: (120, 40),
+        },
+    ];
+    out.extend(vec![
         ctx("form text field", |a| a.form = Some(test_form())),
         ctx("form choice", |a| {
             let mut f = test_form();
@@ -928,7 +959,8 @@ fn form_contexts() -> Vec<Ctx> {
             f.button = 2;
             a.form = Some(f);
         }),
-    ]
+    ]);
+    out
 }
 
 /// The help's own sections, last so the slices above keep their contexts:
@@ -2284,4 +2316,200 @@ fn esc_leaves_no_trace() {
     assert_eq!(std::fs::read(&cfg).expect("config"), bytes);
     assert_eq!(sent(&rx), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- the run form and the targets list ---
+
+/// A live session on Latency, measuring nothing yet, its own probe pool.
+fn latency_app() -> App {
+    use routwatch::network::view::NetworkPage as P;
+    let mut a = app();
+    a.net.preview = false;
+    net(P::Latency.index(), routwatch::network::view::TopoView::Map)(&mut a);
+    a
+}
+
+/// Type `host` over whatever the run form's Host holds.
+fn retype(a: &mut App, tx: &Sender<WorkerCmd>, host: &str) {
+    for _ in 0..80 {
+        press(a, tx, key(KeyCode::Backspace));
+    }
+    for c in host.chars() {
+        press(a, tx, ch(c));
+    }
+}
+
+/// What a start leaves behind, compared across the two routes.
+fn run_state(a: &App) -> impl PartialEq + std::fmt::Debug {
+    (
+        a.net.key().cloned(),
+        a.net.mode,
+        a.net
+            .streams()
+            .iter()
+            .map(|(k, _, _)| (*k).clone())
+            .collect::<Vec<_>>(),
+        a.net
+            .active()
+            .map(|(_, k, _, _)| k.clone())
+            .collect::<Vec<_>>(),
+        a.net.status.clone(),
+        a.notice.as_ref().map(|n| n.0.clone()),
+        a.form.is_some(),
+    )
+}
+
+/// Start in the run form does what the keys did: `u` and a host with Enter,
+/// `o` when the protocol differs, `m` to the mode, then Enter. For a stored
+/// host and a new one, both protocols and every mode, on loopback only.
+#[test]
+fn form_start_is_the_old_route() {
+    for host in ["127.0.0.1", "127.0.0.2"] {
+        for tcp in [false, true] {
+            for m in 0..3usize {
+                let what = format!("{host} tcp={tcp} mode={m}");
+                let (tx, rx) = channel();
+                let mut by_form = latency_app();
+                by_form.net.target("127.0.0.1").expect("loopback");
+                press(&mut by_form, &tx, ch('u'));
+                assert!(by_form.form.is_some(), "{what}: u opens the form");
+                retype(&mut by_form, &tx, host);
+                press(&mut by_form, &tx, key(KeyCode::Down));
+                if tcp {
+                    press(&mut by_form, &tx, key(KeyCode::Right));
+                }
+                press(&mut by_form, &tx, key(KeyCode::Down));
+                for _ in 0..m {
+                    press(&mut by_form, &tx, key(KeyCode::Right));
+                }
+                press(&mut by_form, &tx, key(KeyCode::Enter));
+
+                let mut by_keys = latency_app();
+                by_keys.net.target("127.0.0.1").expect("loopback");
+                by_keys.open_input(InputKind::Target);
+                for c in host.chars() {
+                    press(&mut by_keys, &tx, ch(c));
+                }
+                press(&mut by_keys, &tx, key(KeyCode::Enter));
+                let want = if tcp {
+                    routwatch::network::ProbeKind::Tcp
+                } else {
+                    routwatch::network::ProbeKind::Icmp
+                };
+                if by_keys.net.key().map(|k| k.kind) != Some(want) {
+                    press(&mut by_keys, &tx, ch('o'));
+                }
+                for _ in 0..m {
+                    press(&mut by_keys, &tx, ch('m'));
+                }
+                press(&mut by_keys, &tx, key(KeyCode::Enter));
+
+                assert_eq!(run_state(&by_form), run_state(&by_keys), "{what}");
+                assert!(by_form.form.is_none(), "{what}: Start closes the form");
+                assert_eq!(sent(&rx), Vec::<String>::new(), "{what}");
+                by_form.net.cancel();
+                by_keys.net.cancel();
+            }
+        }
+    }
+    // With a speed test running the keys started nothing; the form says why
+    // and stays open.
+    let (tx, _rx) = channel();
+    let mut a = latency_app();
+    a.net.target("127.0.0.1").expect("loopback");
+    a.speed_running = true;
+    let before = a.net.active().count();
+    a.open_form(FormKind::LatencyRun);
+    press(&mut a, &tx, key(KeyCode::Enter));
+    let f = a.form.as_ref().expect("the form stays open");
+    assert!(f
+        .error
+        .as_ref()
+        .is_some_and(|(_, e)| e.contains("speed test")));
+    assert_eq!(a.net.active().count(), before);
+}
+
+/// TARGETS reaches every stored stream and the new-host row; Enter starts
+/// the selected one, space only selects, a replay only selects, and Enter
+/// on the new-host row opens the run form.
+#[test]
+fn every_target_is_reached() {
+    use routwatch::network::store::STREAMS;
+    let (tx, rx) = channel();
+    let hosts: Vec<String> = (1..=STREAMS).map(|i| format!("127.0.0.{i}")).collect();
+    let fill = |a: &mut App| {
+        for h in &hosts {
+            a.net.target(h).expect("loopback");
+        }
+    };
+    let mut a = latency_app();
+    fill(&mut a);
+    a.open_list(ListKind::ProbeTargets);
+    let title = routwatch::viewers::list_title(&a);
+    assert!(
+        title.contains(&format!("{STREAMS} of {STREAMS}")),
+        "{title}"
+    );
+    let rows = routwatch::viewers::list_rows(&a);
+    assert_eq!(
+        rows.len(),
+        STREAMS + 1,
+        "a row per stream and the new-host row"
+    );
+    // It opens on the stream the page reads, the last one chosen.
+    press(&mut a, &tx, key(KeyCode::Home));
+    let mut seen = Vec::new();
+    for _ in 0..rows.len() {
+        let at = routwatch::viewers::selected(a.list.as_ref().unwrap(), &rows);
+        seen.push(rows[at].cells[0].clone());
+        press(&mut a, &tx, key(KeyCode::Down));
+    }
+    let mut want: Vec<String> = hosts.clone();
+    want.push("+ new host".into());
+    assert_eq!(seen, want, "every row is reached in order");
+    // space selects the third stream and starts nothing.
+    let pick = |a: &mut App, n: usize, k: KeyEvent| {
+        a.open_list(ListKind::ProbeTargets);
+        press(a, &tx, key(KeyCode::Home));
+        for _ in 0..n {
+            press(a, &tx, key(KeyCode::Down));
+        }
+        press(a, &tx, k);
+    };
+    pick(&mut a, 2, ch(' '));
+    assert!(a.list.is_none());
+    assert_eq!(
+        a.net.key().map(|k| k.target.host.as_str()),
+        Some("127.0.0.3")
+    );
+    assert_eq!(a.net.active().count(), 0, "space only selects");
+    pick(&mut a, 4, key(KeyCode::Enter));
+    assert_eq!(
+        a.net.key().map(|k| k.target.host.as_str()),
+        Some("127.0.0.5")
+    );
+    assert_eq!(a.net.active().count(), 1, "Enter starts the selected one");
+    a.net.cancel();
+    pick(&mut a, STREAMS, key(KeyCode::Enter));
+    assert!(a.list.is_none());
+    assert_eq!(a.form.as_ref().map(|f| f.kind), Some(FormKind::LatencyRun));
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    // An empty store still offers the new-host row.
+    let mut e = latency_app();
+    e.open_list(ListKind::ProbeTargets);
+    assert_eq!(routwatch::viewers::list_rows(&e).len(), 1);
+    // A replay lists the streams only, and Enter selects without a run.
+    let mut r = latency_app();
+    fill(&mut r);
+    r.net.replay = Some(Default::default());
+    r.open_list(ListKind::ProbeTargets);
+    assert_eq!(routwatch::viewers::list_rows(&r).len(), STREAMS);
+    assert_eq!(replay_key(&mut r, key(KeyCode::Home)), ReplayKey::Draw);
+    assert_eq!(replay_key(&mut r, key(KeyCode::Enter)), ReplayKey::Draw);
+    assert!(r.list.is_none());
+    assert_eq!(
+        r.net.key().map(|k| k.target.host.as_str()),
+        Some("127.0.0.1")
+    );
+    assert_eq!(r.net.active().count(), 0, "a replay starts nothing");
 }

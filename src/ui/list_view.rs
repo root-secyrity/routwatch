@@ -27,6 +27,8 @@ fn want(kind: ListKind) -> (u16, u16) {
     match kind {
         ListKind::Ledger => (100, (31 + HEAD + 4) as u16),
         ListKind::Events | ListKind::Known => (100, 32),
+        // Every stream the store keeps and the new-host row, whole.
+        ListKind::ProbeTargets => (72, (crate::network::store::STREAMS + 1 + HEAD + 4) as u16),
     }
 }
 
@@ -41,6 +43,7 @@ fn columns(l: &ListState) -> (&'static [&'static str], &'static [i16]) {
         (ListKind::Events, EventSource::Session) => (&["at", "level", "message"], &[7, 6, 0]),
         (ListKind::Events, EventSource::Saved) => (&["when", "kind", "what"], &[17, 7, 0]),
         (ListKind::Known, _) => (&["name", "IP", "MAC"], &[0, 16, 17]),
+        (ListKind::ProbeTargets, _) => (&["host", "protocol", "last median"], &[0, 9, 13]),
     }
 }
 
@@ -113,6 +116,16 @@ fn head_line(app: &App, l: &ListState, width: usize) -> String {
             parts.extend(search);
             parts
         }
+        ListKind::ProbeTargets => {
+            if app.net.replay.is_some() {
+                vec!["the recording's targets".to_string()]
+            } else {
+                vec![
+                    "this session's targets".to_string(),
+                    "a ninth replaces the oldest idle one".to_string(),
+                ]
+            }
+        }
     };
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     dialog::fit_parts(&parts, width)
@@ -151,6 +164,7 @@ fn empty_text(app: &App, l: &ListState) -> String {
         (ListKind::Events, EventSource::Session) => "no event in this session yet".into(),
         (ListKind::Ledger, _) => "the ledger holds no day yet".into(),
         (ListKind::Known, _) => "every device the router knows is connected".into(),
+        (ListKind::ProbeTargets, _) => "the recording holds no target".into(),
     }
 }
 

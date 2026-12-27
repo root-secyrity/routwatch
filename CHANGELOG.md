@@ -45,9 +45,24 @@ page in view, explains every figure and searches itself**
   which scrolls), and every known device that is not
   connected (`/` searches, `c` copies the MAC). A panel that hides rows says how many in its
   title, `34 of 118 · : opens`. A list asks nothing of the router.
+- **Forms review several fields before a button acts**: `↑`/`↓` move between the fields and the
+  buttons, `←`/`→` change a choice or move the cursor, `Enter` presses the selected button (the
+  first from a field), `Esc` closes with nothing used. A text field takes every letter, `q` and
+  digits included, and the first letter replaces the text the form opened with. A refusal is
+  written under its field and the form stays open with the text kept.
+- **`u` on Latency, Correlation and Diagnostics opens the run form**: Host, Protocol (ICMP or
+  TCP 443) and Mode, filled from the target and mode in view, with a line on what the mode does,
+  and Start, Select only and Cancel. Start takes the same path as the keys did (the host, `o`,
+  `m`, then `Enter`). When the session already stores all the targets it keeps, the form
+  names the target a new host replaces before anything changes.
+- **TARGETS in the `:` menu of those pages** lists every stored target with its protocol and the
+  median of its last run (`not measured` before one); `Enter` selects and starts, `space` only
+  selects, a replay only selects, and `+ new host` opens the run form.
 
 ### Changed
 
+- **`u`, a host and `Enter` start the run** on Latency, Correlation and Diagnostics; the host
+  used to be selected first and started by a second `Enter`.
 - **Only the window on top takes a key**: a text field, a write in flight, a confirmation, a
   settled write result, the settings, the help, the event feed, the radio details, then the
   screen. Keys behind the help, the feed and the radio details no longer reach the tab (preset

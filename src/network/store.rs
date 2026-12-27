@@ -84,24 +84,39 @@ impl MeasureStore {
         protected: &[WindowKey],
         selected: usize,
     ) -> Option<(usize, Option<usize>)> {
+        let keys: Vec<&WindowKey> = self.streams.iter().map(|s| &s.key).collect();
+        let removed = Self::makes_room(&keys, &key, protected, selected)?;
         if let Some(i) = self.position(&key) {
             return Some((i, None));
         }
-        let mut removed = None;
-        if self.streams.len() >= STREAMS {
-            let i = self
-                .streams
-                .iter()
-                .enumerate()
-                .position(|(i, s)| i != selected && !protected.contains(&s.key))?;
+        if let Some(i) = removed {
             self.streams.remove(i);
-            removed = Some(i);
         }
         self.streams.push(Stream {
             key,
             rows: Vec::new(),
         });
         Some((self.streams.len() - 1, removed))
+    }
+
+    /// What storing `key` among `keys` costs: `Some(None)` when it is there
+    /// or there is room, `Some(Some(i))` when stream `i` goes (the first
+    /// that is neither `selected` nor in `protected`), `None` when every
+    /// stream is kept. The one rule [`ensure`](Self::ensure) and a form's
+    /// warning both read, so the stream named is the stream removed.
+    pub fn makes_room(
+        keys: &[&WindowKey],
+        key: &WindowKey,
+        protected: &[WindowKey],
+        selected: usize,
+    ) -> Option<Option<usize>> {
+        if keys.contains(&key) || keys.len() < STREAMS {
+            return Some(None);
+        }
+        keys.iter()
+            .enumerate()
+            .position(|(i, k)| i != selected && !protected.contains(k))
+            .map(Some)
     }
 
     /// Store one sample in time order. The caller has already sanitised it.
@@ -232,5 +247,36 @@ mod tests {
         assert_eq!(removed, Some(1), "stream 0 is selected, so stream 1 goes");
         assert_eq!(placed, Placed::Stored(STREAMS - 1));
         assert_eq!(st.counters.unplaced, 0);
+    }
+
+    fn key(host: &str) -> WindowKey {
+        WindowKey::of(&sample(host, 1))
+    }
+
+    #[test]
+    fn a_store_with_no_room_says_why() {
+        let mut s = MeasureStore::default();
+        let keys: Vec<WindowKey> = (0..STREAMS).map(|i| key(&format!("192.0.2.{i}"))).collect();
+        for k in &keys {
+            assert!(s.ensure(k.clone(), &[], 0).is_some());
+        }
+        let new = key("198.51.100.1");
+        // Stream 0 is selected and every other one runs.
+        let protected: Vec<WindowKey> = keys[1..].to_vec();
+        let refs: Vec<&WindowKey> = keys.iter().collect();
+        assert_eq!(MeasureStore::makes_room(&refs, &new, &protected, 0), None);
+        assert_eq!(s.ensure(new.clone(), &protected, 0), None);
+        assert_eq!(s.len(), STREAMS, "nothing removed");
+        for (i, k) in keys.iter().enumerate() {
+            assert_eq!(s.key(i), Some(k), "stream {i} kept in place");
+        }
+        // One idle stream: that one is named, and that one goes.
+        let protected: Vec<WindowKey> = keys[2..].to_vec();
+        assert_eq!(
+            MeasureStore::makes_room(&refs, &new, &protected, 0),
+            Some(Some(1))
+        );
+        assert_eq!(s.ensure(new, &protected, 0), Some((STREAMS - 1, Some(1))));
+        assert!(!(0..s.len()).any(|i| s.key(i) == Some(&keys[1])));
     }
 }

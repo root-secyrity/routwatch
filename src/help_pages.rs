@@ -185,8 +185,7 @@ fn full(id: PageId) -> PageHelp {
         PageId::Net(P::Latency) => PageHelp {
             goal: "measure outside your LAN",
             steps: &[
-                HelpStep { keys: "u", press: &[K('u'), Host], text: "type a host, for example 1.1.1.1" },
-                HelpStep { keys: "Enter", press: &[ENTER], text: "select it" },
+                HelpStep { keys: "u", press: &[K('u'), Host], text: "open a new run and type a host, for example 1.1.1.1" },
                 HelpStep { keys: "Enter", press: &[ENTER], text: "start the run" },
                 HelpStep { keys: "8 m", press: &[K('8'), K('m')], text: "open DNS and time it beside these replies" },
             ],

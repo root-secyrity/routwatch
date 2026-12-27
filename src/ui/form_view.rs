@@ -13,10 +13,13 @@ use ratatui::Frame;
 use crate::app::App;
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::widgets::{pad, width_of};
-use crate::viewers::{FormField, FormKind, FormState};
+use crate::viewers::{protocol, FormField, FormKind, FormState};
 
 /// The columns a form asks for.
 pub const WIDTH: u16 = 60;
+
+/// The cells before a note or an error line, past the marker column.
+const NOTE_INDENT: usize = 3;
 
 /// The note lines a kind draws below its fields, counted into its size.
 pub fn note_rows(kind: FormKind) -> usize {
@@ -25,10 +28,59 @@ pub fn note_rows(kind: FormKind) -> usize {
     }
 }
 
-/// The kind's notes, each under the field it follows: `(field, text)`.
-fn notes(_app: &App, f: &FormState) -> Vec<(usize, String)> {
+/// The kind's notes, each under the field it follows: `(field, text)`. A
+/// note with nothing to say is an empty line, so the rows below keep their
+/// place while the host is typed.
+fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
+    use crate::network::engine::{
+        MeasureMode, ATTEMPTS, MAX_CONTINUOUS, PERIODIC_ATTEMPTS, PERIODIC_SECS,
+    };
+    use crate::viewers::{RUN_HOST, RUN_MODE, RUN_PROTOCOL};
     match f.kind {
-        FormKind::LatencyRun => Vec::new(),
+        FormKind::LatencyRun => {
+            let host = f.text(RUN_HOST).unwrap_or_default().trim();
+            let kind = if f.chosen(RUN_PROTOCOL) == Some(1) {
+                crate::network::ProbeKind::Tcp
+            } else {
+                crate::network::ProbeKind::Icmp
+            };
+            let replaces = if crate::network::probe::validate_target(host).is_err() {
+                String::new()
+            } else {
+                match app.net.replaced_by(host, kind) {
+                    Ok(gone) if gone.is_empty() => String::new(),
+                    Ok(gone) => {
+                        let names: Vec<String> = gone
+                            .iter()
+                            .map(|k| format!("{} {}", k.target.host, protocol(k.kind)))
+                            .collect();
+                        let all = format!("replaces {}", names.join(" and "));
+                        if width_of(&all) <= room {
+                            all
+                        } else {
+                            format!("replaces {} stored targets", gone.len())
+                        }
+                    }
+                    Err(why) => why,
+                }
+            };
+            let mode = match f.chosen(RUN_MODE) {
+                Some(1) => MeasureMode::Periodic,
+                Some(2) => MeasureMode::Continuous,
+                _ => MeasureMode::Manual,
+            };
+            let about = match mode {
+                MeasureMode::Manual => format!("one run of {ATTEMPTS} attempts, then it stops"),
+                MeasureMode::Periodic => format!(
+                    "an attempt every {} min, {PERIODIC_ATTEMPTS} times; x stops it",
+                    PERIODIC_SECS / 60
+                ),
+                MeasureMode::Continuous => {
+                    format!("an attempt a second until x, {MAX_CONTINUOUS} at most")
+                }
+            };
+            vec![(RUN_HOST, replaces), (RUN_MODE, about)]
+        }
     }
 }
 
@@ -50,7 +102,7 @@ fn text_spans(
     value: &str,
     cursor: usize,
     width: usize,
-    focused: bool,
+    (focused, fresh): (bool, bool),
     base: Style,
 ) -> Vec<Span<'static>> {
     let inner = width.saturating_sub(2).max(1);
@@ -60,7 +112,12 @@ fn text_spans(
     let start = (cursor + 1).saturating_sub(inner);
     let shown: String = chars.iter().skip(start).take(inner).collect();
     let mut out = vec![Span::styled("[", base)];
-    if focused {
+    if focused && fresh {
+        // The text a letter replaces is reversed whole, as a selection.
+        let used = width_of(&shown);
+        out.push(Span::styled(shown, base.add_modifier(Modifier::REVERSED)));
+        out.push(Span::styled(" ".repeat(inner.saturating_sub(used)), base));
+    } else if focused {
         let at = cursor - start;
         let before: String = shown.chars().take(at).collect();
         let under: String = shown.chars().nth(at).map_or(" ".into(), String::from);
@@ -119,7 +176,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
     let fg = Style::default().fg(t.fg);
     let dim = Style::default().fg(t.dim);
     let lw = label_width(f);
-    let notes = notes(app, f);
+    let notes = notes(app, f, width.saturating_sub(NOTE_INDENT));
     let mut out: Vec<Line> = Vec::new();
     let mut at = 0;
     for (i, field) in f.fields.iter().enumerate() {
@@ -142,7 +199,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
         let room = width.saturating_sub(1 + lw);
         match field {
             FormField::Text { value, cursor, .. } => {
-                spans.extend(text_spans(value, *cursor, room, focused, fg));
+                spans.extend(text_spans(value, *cursor, room, (focused, f.fresh), fg));
             }
             FormField::Choice {
                 options, chosen, ..
@@ -151,13 +208,13 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
         out.push(Line::from(spans));
         if let Some((_, msg)) = f.error.as_ref().filter(|(e, _)| *e == i) {
             out.push(Line::from(Span::styled(
-                format!("{}{msg}", " ".repeat(1 + lw)),
+                format!("{}{msg}", " ".repeat(NOTE_INDENT)),
                 Style::default().fg(t.danger),
             )));
         }
         for (_, n) in notes.iter().filter(|(after, _)| *after == i) {
             out.push(Line::from(Span::styled(
-                format!("{}{n}", " ".repeat(1 + lw)),
+                format!("{}{n}", " ".repeat(NOTE_INDENT)),
                 dim,
             )));
         }
@@ -323,6 +380,163 @@ mod tests {
                     rows.join("\n")
                 );
                 assert_eq!(a.form.as_ref().unwrap().text(0), Some("example.com"));
+            }
+        }
+    }
+
+    /// A Latency session with `n` loopback streams stored, the last
+    /// selected, its own probe pool and preview off.
+    fn stored(n: usize) -> App {
+        let mut a = app();
+        a.net.isolate_probes();
+        a.net.preview = false;
+        a.select_tab(crate::app::Tab::Network);
+        a.net.classic = false;
+        a.net.page = crate::network::view::NetworkPage::Latency.index();
+        for i in 1..=n {
+            a.net.target(&format!("127.0.0.{i}")).expect("loopback");
+        }
+        a
+    }
+
+    fn type_host(a: &mut App, host: &str) {
+        for _ in 0..80 {
+            form_key(a, KeyCode::Backspace);
+        }
+        for c in host.chars() {
+            form_key(a, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn a_full_store_names_what_it_replaces() {
+        use crate::network::store::STREAMS;
+        for tcp in [false, true] {
+            let mut a = stored(STREAMS);
+            let before: Vec<String> = a
+                .net
+                .streams()
+                .iter()
+                .map(|(k, _, _)| crate::viewers::target_id(k))
+                .collect();
+            assert_eq!(before.len(), STREAMS);
+            a.open_form(FormKind::LatencyRun);
+            type_host(&mut a, "127.0.1.1");
+            if tcp {
+                form_key(&mut a, KeyCode::Down);
+                form_key(&mut a, KeyCode::Right);
+            }
+            let (_, rows) = frame(&a, 120, 40);
+            let line = rows
+                .iter()
+                .find(|r| r.contains("replaces "))
+                .unwrap_or_else(|| panic!("tcp={tcp}: no replace line\n{}", rows.join("\n")))
+                .clone();
+            let named: Vec<String> = before
+                .iter()
+                .filter(|id| {
+                    let (proto, host) = id.rsplit_once(' ').unwrap();
+                    line.contains(&format!("{host} {proto}"))
+                })
+                .cloned()
+                .collect();
+            assert_eq!(named.len(), if tcp { 2 } else { 1 }, "tcp={tcp}: {line}");
+            form_key(&mut a, KeyCode::Enter);
+            assert!(a.form.is_none(), "tcp={tcp}: Start closes the form");
+            let after: Vec<String> = a
+                .net
+                .streams()
+                .iter()
+                .map(|(k, _, _)| crate::viewers::target_id(k))
+                .collect();
+            let gone: Vec<String> = before
+                .iter()
+                .filter(|b| !after.contains(b))
+                .cloned()
+                .collect();
+            assert_eq!(
+                gone, named,
+                "tcp={tcp}: the streams named are the streams removed"
+            );
+            a.net.cancel();
+        }
+    }
+
+    #[test]
+    fn forms_never_cut() {
+        use crate::viewers::ListKind;
+        for (w, h) in SIZES {
+            for theme in crate::theme::names() {
+                for graph in [
+                    crate::theme::GraphStyle::Braille,
+                    crate::theme::GraphStyle::Ascii,
+                ] {
+                    let mut a = stored(crate::network::store::STREAMS);
+                    a.theme = crate::theme::by_name(theme);
+                    a.graph = graph;
+                    let what = format!("{theme} {graph:?} {w}x{h}");
+                    let mut frames = Vec::new();
+                    a.open_form(FormKind::LatencyRun);
+                    type_host(&mut a, "127.0.1.1");
+                    for focus in 0..=3 {
+                        a.form.as_mut().unwrap().focus = focus;
+                        frames.push((format!("focus {focus}"), frame(&a, w, h)));
+                    }
+                    a.form.as_mut().unwrap().error = Some((0, "not a host name or address".into()));
+                    frames.push(("error".into(), frame(&a, w, h)));
+                    let rect = frames[0].1 .0;
+                    for (name, (at, rows)) in &frames {
+                        assert_eq!(*at, rect, "{what} {name}: the box moved");
+                        let inside: Vec<String> = rows[at.y as usize..at.bottom() as usize]
+                            .iter()
+                            .map(|r| {
+                                r.chars()
+                                    .skip(at.x as usize)
+                                    .take(at.width as usize)
+                                    .collect()
+                            })
+                            .collect();
+                        assert!(
+                            inside.iter().all(|r| !r.contains('…')),
+                            "{what} {name}: cut\n{}",
+                            inside.join("\n")
+                        );
+                        if w >= 80 {
+                            let last = &inside[inside.len() - 2];
+                            assert!(
+                                last.contains("Esc close") && last.contains("Enter press"),
+                                "{what} {name}: {last}"
+                            );
+                        }
+                    }
+                    a.form = None;
+                    a.open_list(ListKind::ProbeTargets);
+                    let mut term = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+                    term.draw(|f| crate::ui::draw(f, &a)).expect("draw");
+                    let buf = term.backend().buffer();
+                    let text: String = (0..h)
+                        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                        .collect();
+                    let body = crate::ui::body_rect(Rect::new(0, 0, w, h));
+                    let rect =
+                        dialog::rect_for(body, (72, (crate::network::store::STREAMS + 7) as u16));
+                    for line in text
+                        .lines()
+                        .skip(rect.y as usize)
+                        .take(rect.height as usize)
+                    {
+                        let inside: String = line
+                            .chars()
+                            .skip(rect.x as usize)
+                            .take(rect.width as usize)
+                            .collect();
+                        assert!(!inside.contains('…'), "{what} TARGETS: {inside}");
+                    }
+                    if w >= 80 {
+                        assert!(text.contains("Enter start"), "{what} TARGETS keys\n{text}");
+                    }
+                    a.net.cancel();
+                }
             }
         }
     }

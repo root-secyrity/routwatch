@@ -532,7 +532,9 @@ impl MenuRow {
 /// marked run or asks that answer now on the screen in the full view, each
 /// only where it is the row its own key reaches, the page's own first.
 pub fn menu_rows(a: &App) -> Vec<MenuRow> {
-    let lists = crate::viewers::ListKind::on(a.tab).map(MenuRow::List);
+    let lists = crate::viewers::ListKind::on(a)
+        .into_iter()
+        .map(MenuRow::List);
     let mut rows: Vec<&'static KeyEntry> = KEY_TABLE
         .iter()
         .filter(|e| {
@@ -861,6 +863,17 @@ fn list_known(a: &App) -> bool {
 fn list_searchable(a: &App) -> bool {
     list_known(a) || list_events(a)
 }
+fn list_targets(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::ProbeTargets)
+}
+/// TARGETS in a live session, where Enter starts a run.
+fn targets_live(a: &App) -> bool {
+    list_targets(a) && !replaying(a)
+}
+/// TARGETS in a replay, where a row is only selected.
+fn targets_replay(a: &App) -> bool {
+    list_targets(a) && replaying(a) && !crate::viewers::list_rows(a).is_empty()
+}
 fn form_typing(a: &App) -> bool {
     crate::viewers::form_typing(a)
 }
@@ -1074,7 +1087,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
         .in_replay()
         .run(),
-    row(&[Key('u')], "u", Pages(READERS), "u host", "type a host", "type a new host to probe")
+    row(&[Key('u')], "u", Pages(READERS), "u host", "new latency run", "a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it")
         .when(not_replay)
         .run(),
     row(&[Key('m')], "m", Pages(&[P::Latency]), "m mode", "mode of the next run", "mode of the next Enter: manual, periodic, continuous")
@@ -1260,6 +1273,13 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('/')], "/", Layers(&[KeyLayer::List]), "/ search", "search", "search the rows, any case; Enter keeps it, Esc puts the last one back")
         .when(list_searchable)
         .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter start", "select and start", "select the target and start its run; Enter on + new host opens the run form")
+        .when(targets_live),
+    row(&[ENTER, SPACE], "Enter space", Layers(&[KeyLayer::List]), "Enter select", "select", "select the target the page reads")
+        .when(targets_replay)
+        .in_replay(),
+    row(&[SPACE], "space", Layers(&[KeyLayer::List]), "space select", "select only", "select the target without starting a run")
+        .when(targets_live),
     row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter full text", "full text", "the selected event's whole text; nothing on an empty list")
         .when(events_listed)
         .in_replay(),

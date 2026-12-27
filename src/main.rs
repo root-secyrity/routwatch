@@ -4288,7 +4288,9 @@ fn network_key(app: &mut App, code: KeyCode) -> bool {
         }
         KeyCode::Char('n') => n.cycle(false),
         KeyCode::Char('o') => n.cycle(true),
-        KeyCode::Char('u') if n.replay.is_none() => app.open_input(InputKind::Target),
+        KeyCode::Char('u') if n.replay.is_none() => {
+            app.open_form(routwatch::viewers::FormKind::LatencyRun)
+        }
         KeyCode::Enter if n.replay.is_none() && !app.speed_running => start_or_say(app),
         _ => return false,
     }

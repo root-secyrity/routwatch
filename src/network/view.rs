@@ -689,8 +689,15 @@ impl NetworkView {
         Ok(())
     }
     fn select_host(&mut self, host: String, kind: ProbeKind) {
+        let key = Self::host_key(host, kind);
+        if let Some(i) = self.ensure(key) {
+            self.choose(i)
+        }
+    }
+    /// The key a typed host is stored under for `kind`: TCP probes port 443.
+    pub fn host_key(host: String, kind: ProbeKind) -> WindowKey {
         let tcp = kind == ProbeKind::Tcp;
-        let key = WindowKey {
+        WindowKey {
             target: ProbeTarget {
                 kind: if tcp {
                     TargetKind::TcpEndpoint
@@ -701,9 +708,47 @@ impl NetworkView {
                 port: tcp.then_some(443),
             },
             kind,
-        };
-        if let Some(i) = self.ensure(key) {
-            self.choose(i)
+        }
+    }
+    /// The streams a new run on `host` with `kind` removes, in the order it
+    /// stores them: the host with the selected stream's kind first, as
+    /// [`target`](Self::target) does, then with `kind`, as `o` does. An
+    /// error says no stream can make room.
+    pub fn replaced_by(&self, host: &str, kind: ProbeKind) -> Result<Vec<WindowKey>, String> {
+        let protected = self.engine.keys();
+        let mut keys: Vec<WindowKey> = (0..self.store.len())
+            .filter_map(|i| self.store.key(i).cloned())
+            .collect();
+        let mut selected = self.index;
+        let first = self.key().map_or(ProbeKind::Icmp, |k| k.kind);
+        let mut gone = Vec::new();
+        for k in [first, kind] {
+            let key = Self::host_key(host.to_owned(), k);
+            let refs: Vec<&WindowKey> = keys.iter().collect();
+            let removed = MeasureStore::makes_room(&refs, &key, &protected, selected)
+                .ok_or("every stored target is running or selected; cancel a run with x first")?;
+            if let Some(i) = removed {
+                gone.push(keys.remove(i));
+            }
+            // The stored key is selected next, as `choose` does.
+            selected = match keys.iter().position(|q| q == &key) {
+                Some(i) => i,
+                None => {
+                    keys.push(key);
+                    keys.len() - 1
+                }
+            };
+        }
+        Ok(gone)
+    }
+    /// Select the stored stream `key`; false when it is not stored.
+    pub fn select_key(&mut self, key: &WindowKey) -> bool {
+        match (0..self.store.len()).find(|&i| self.store.key(i) == Some(key)) {
+            Some(i) => {
+                self.choose(i);
+                true
+            }
+            None => false,
         }
     }
     pub fn cycle(&mut self, protocol: bool) {

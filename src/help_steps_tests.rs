@@ -172,7 +172,11 @@ fn walk(a: &mut App, tx: &Sender<WorkerCmd>, id: PageId, mut after: impl FnMut(u
                     _ => false,
                 };
             if starts {
-                let host = a.net.key().map(|k| k.target.host.clone());
+                // A run form starts the host typed in it.
+                let host = match &a.form {
+                    Some(f) => f.text(0).map(str::to_string),
+                    None => a.net.key().map(|k| k.target.host.clone()),
+                };
                 assert_eq!(
                     host.as_deref(),
                     Some(LOOPBACK),
@@ -247,14 +251,17 @@ fn latency_steps_measure_a_typed_host_and_time_dns() {
     let (mut a, _s) = session(id);
     let (tx, _rx) = channel();
     walk(&mut a, &tx, id, |n, a| match n {
-        1 => assert!(a.input.is_some(), "u opens the field"),
+        1 => {
+            let f = a.form.as_ref().expect("u opens the run form");
+            assert_eq!(f.text(0), Some(LOOPBACK), "the host is typed in the form");
+        }
         2 => {
-            assert!(a.input.is_none());
+            assert!(a.form.is_none(), "Enter starts and closes the form");
             let host = a.net.key().map(|k| k.target.host.clone());
             assert_eq!(host.as_deref(), Some(LOOPBACK), "Enter selects the host");
+            assert!(running_on_loopback(a), "Enter starts the run");
         }
-        3 => assert!(running_on_loopback(a), "Enter starts the run"),
-        4 => {
+        3 => {
             assert_eq!(a.tab, Tab::Dns, "8 shows DNS");
             assert!(a.dns.busy(), "m starts a DNS measurement");
         }

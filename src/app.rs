@@ -656,6 +656,9 @@ impl SortKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
+    /// A probe host typed alone. No key opens it: the run form on `u` asks
+    /// for the host with its protocol and mode. It stays in the public enum
+    /// the published crate exposes.
     Target,
     PingHost,
     Dns,
@@ -3722,9 +3725,25 @@ impl App {
     /// Enter on a list in the menu: the menu closes and the list opens.
     pub fn open_list(&mut self, kind: crate::viewers::ListKind) {
         self.menu = None;
-        self.list = Some(crate::viewers::ListState::new(kind));
+        let mut l = crate::viewers::ListState::new(kind);
+        // TARGETS opens on the stream the page reads.
+        if kind == crate::viewers::ListKind::ProbeTargets {
+            l.pin = self
+                .net
+                .key()
+                .map(|k| crate::viewers::RowKey::Id(crate::viewers::target_id(k)));
+        }
+        self.list = Some(l);
         self.list_top.set(0);
         crate::viewers::repin(self);
+    }
+
+    /// Open the form of `kind` over the screen, its fields filled from the
+    /// session; the menu and a list close, as one window is open at a time.
+    pub fn open_form(&mut self, kind: crate::viewers::FormKind) {
+        self.menu = None;
+        self.list = None;
+        self.form = Some(crate::viewers::new_form(self, kind));
     }
 
     /// `:` on the screen: the menu of this tab's lists and commands, on its
