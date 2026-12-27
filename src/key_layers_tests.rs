@@ -1802,13 +1802,17 @@ fn menu_commands_act_as_their_keys() {
             let mut by_enter = vec![colon];
             by_enter.extend(std::iter::repeat_n(ch('j'), i));
             by_enter.push(key(KeyCode::Enter));
-            assert_eq!(
-                outcome(&c, &by_enter),
-                want,
-                "{}: Enter on {}",
-                c.name,
-                e.keys
-            );
+            // Enter on a command with a window opens it; enter_opens_the_window
+            // covers those.
+            if routwatch::viewers::opens_window(&probe, e).is_none() {
+                assert_eq!(
+                    outcome(&c, &by_enter),
+                    want,
+                    "{}: Enter on {}",
+                    c.name,
+                    e.keys
+                );
+            }
             if matches!(code, KeyCode::Char(_)) {
                 assert_eq!(
                     outcome(&c, &[colon, direct]),
@@ -1890,12 +1894,26 @@ fn the_menu_draws_whole_rows() {
                     .map_or(cells.len(), |p| at + p);
                 let line: String = cells[left..right].iter().collect();
                 assert!(!line.contains('…'), "{tab:?} {w}x{h}: {line}");
-                let tag = if e.menu == keys::MenuMark::Asks {
-                    "asks first"
-                } else {
-                    "run"
-                };
-                assert!(line.contains(tag), "{tab:?} {w}x{h}: {line}");
+                if let Some(v) = routwatch::viewers::menu_value(&a, e) {
+                    assert!(line.contains(&v), "{tab:?} {w}x{h}: no value {v:?}: {line}");
+                }
+            }
+            // The window keeps its box while the selection moves.
+            let corner = |frame: &str| {
+                frame
+                    .lines()
+                    .position(|l| l.contains("┌ MENU"))
+                    .map(|y| (y, frame.lines().nth(y).unwrap().find("┌ MENU")))
+            };
+            let first_box = corner(&frame);
+            let mut moved = a;
+            let (tx, _rx) = channel();
+            for _ in 0..rows.len() {
+                press(&mut moved, &tx, ch('j'));
+                let again = routwatch::ui::render_to_string(&moved, w, h);
+                assert_eq!(corner(&again), first_box, "{tab:?} {w}x{h}: the menu moved");
+                let bottom = |f: &str| f.lines().position(|l| l.contains('└'));
+                assert_eq!(bottom(&again), bottom(&frame), "{tab:?} {w}x{h}: height");
             }
             assert!(frame.contains("MENU"), "{tab:?} {w}x{h}\n{frame}");
         }
@@ -2717,4 +2735,132 @@ fn a_viewer_draws_at_its_size() {
         (120, 37),
         "LEDGER takes the body at 120x40"
     );
+}
+
+// --- the menu's values and Enter ---
+
+/// A command's value in the menu is the state its own key changes: press
+/// the key and the row reads the new value.
+#[test]
+fn a_menu_value_is_the_state() {
+    use routwatch::network::view::{NetworkPage as P, TopoView};
+    let (tx, rx) = channel();
+    type Case = (&'static str, Box<dyn Fn(&mut App)>, &'static str);
+    let cases: Vec<Case> = vec![
+        (
+            "latency w",
+            Box::new(|a: &mut App| net(P::Latency.index(), TopoView::Map)(a)),
+            "w",
+        ),
+        (
+            "latency m",
+            Box::new(|a: &mut App| net(P::Latency.index(), TopoView::Map)(a)),
+            "m",
+        ),
+        (
+            "latency f",
+            Box::new(|a: &mut App| net(P::Latency.index(), TopoView::Map)(a)),
+            "f",
+        ),
+        (
+            "correlation m",
+            Box::new(|a: &mut App| net(P::Correlation.index(), TopoView::Map)(a)),
+            "m",
+        ),
+        (
+            "diagnostics a",
+            Box::new(|a: &mut App| net(P::Diagnostics.index(), TopoView::Map)(a)),
+            "a",
+        ),
+        (
+            "dashboard s",
+            Box::new(|a: &mut App| a.select_tab(Tab::Dashboard)),
+            "s",
+        ),
+        (
+            "dashboard f",
+            Box::new(|a: &mut App| a.select_tab(Tab::Dashboard)),
+            "f",
+        ),
+        (
+            "clients s",
+            Box::new(|a: &mut App| a.select_tab(Tab::Clients)),
+            "s",
+        ),
+        (
+            "clients f",
+            Box::new(|a: &mut App| a.select_tab(Tab::Clients)),
+            "f",
+        ),
+    ];
+    for (what, setup, k) in cases {
+        let mut a = rich();
+        setup(&mut a);
+        let value = |a: &App| {
+            keys::menu_rows(a)
+                .iter()
+                .filter_map(|r| r.entry())
+                .find(|e| e.keys == k)
+                .and_then(|e| routwatch::viewers::menu_value(a, e))
+        };
+        let before = value(&a).unwrap_or_else(|| panic!("{what}: no value"));
+        press(&mut a, &tx, ch(k.chars().next().unwrap()));
+        let after = value(&a).unwrap_or_else(|| panic!("{what}: no value after"));
+        assert_ne!(
+            before, after,
+            "{what}: the key changed nothing the row shows"
+        );
+        a.open_menu();
+        let frame = routwatch::ui::render_to_string(&a, 120, 40);
+        assert!(
+            frame.contains(&after),
+            "{what}: {after:?} not drawn\n{frame}"
+        );
+    }
+    assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// Enter on a command with a choice window opens the window and changes
+/// nothing else; the letter typed in the menu still steps the value.
+#[test]
+fn enter_opens_the_window() {
+    use routwatch::network::view::{NetworkPage as P, TopoView};
+    let (tx, rx) = channel();
+    for (page, k, kind) in [
+        (P::Latency, "w", ChoiceKind::Window),
+        (P::Correlation, "w", ChoiceKind::Window),
+        (P::Diagnostics, "w", ChoiceKind::Window),
+        (P::Latency, "m", ChoiceKind::Mode),
+    ] {
+        let mut a = app();
+        net(page.index(), TopoView::Map)(&mut a);
+        let state = |a: &App| (a.net.seconds(), a.net.mode, a.tab, a.net.page);
+        let before = state(&a);
+        a.open_menu();
+        let at = keys::menu_rows(&a)
+            .iter()
+            .position(|r| r.entry().is_some_and(|e| e.keys == k))
+            .unwrap_or_else(|| panic!("{page:?}: no {k} row"));
+        for _ in 0..at {
+            press(&mut a, &tx, ch('j'));
+        }
+        press(&mut a, &tx, key(KeyCode::Enter));
+        assert!(a.menu.is_none(), "{page:?} {k}: the menu closes");
+        assert_eq!(a.choice.map(|c| c.kind), Some(kind), "{page:?} {k}");
+        assert_eq!(state(&a), before, "{page:?} {k}: nothing else moved");
+        press(&mut a, &tx, key(KeyCode::Esc));
+        assert_eq!(state(&a), before, "{page:?} {k}: Esc");
+        a.open_menu();
+        press(&mut a, &tx, ch(k.chars().next().unwrap()));
+        assert!(
+            a.choice.is_none(),
+            "{page:?} {k}: the letter opens no window"
+        );
+        assert_ne!(
+            state(&a),
+            before,
+            "{page:?} {k}: the letter steps the value"
+        );
+    }
+    assert_eq!(sent(&rx), Vec::<String>::new());
 }

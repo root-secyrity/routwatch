@@ -1248,7 +1248,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Menu]), "↑/↓ move", "move", "move over the menu's rows")
         .in_replay(),
-    row(&[ENTER], "Enter", Layers(&[KeyLayer::Menu]), "Enter open or run", "open or run", "open the selected list, or close the menu and press the selected command's key, as a direct press would")
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Menu]), "Enter open or run", "open or run", "open the selected list, or the window of a command that has one, or close the menu and press the selected command's key, as a direct press would")
         .in_replay(),
     row(&[Typed], "a letter", Layers(&[KeyLayer::Menu]), "", "run that command", "the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here")
         .in_replay(),

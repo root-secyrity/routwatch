@@ -4383,8 +4383,12 @@ fn menu_step(app: &mut App, k: KeyEvent) -> Option<KeyEvent> {
         KeyCode::Enter => match *rows.get(menu.sel)? {
             routwatch::keys::MenuRow::List(kind) => app.open_list(kind),
             routwatch::keys::MenuRow::Key(entry) => {
-                let (code, mods) = entry.chords.first()?.key_event()?;
                 app.menu = None;
+                if let Some(kind) = routwatch::viewers::opens_window(app, entry) {
+                    app.open_choice(kind);
+                    return None;
+                }
+                let (code, mods) = entry.chords.first()?.key_event()?;
                 return Some(KeyEvent::new(code, mods));
             }
         },

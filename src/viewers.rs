@@ -21,8 +21,6 @@ pub struct MenuState {
     /// selection never slides onto another; its key then answers as it would
     /// when pressed directly.
     pub rows: Vec<crate::keys::MenuRow>,
-    /// The rows the window took at opening.
-    pub height: u16,
 }
 
 impl MenuState {
@@ -452,6 +450,53 @@ pub fn choice_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Opti
         _ => {}
     }
     None
+}
+
+/// The value a menu command shows: the state its key changes, where the
+/// code holds one. A command with no such state shows none.
+pub fn menu_value(a: &App, e: &crate::keys::KeyEntry) -> Option<String> {
+    use crate::network::view::NetworkPage as P;
+    let page = (a.tab == Tab::Network && !a.net.classic)
+        .then(|| a.net.page_kind())
+        .flatten();
+    let reader = matches!(page, Some(P::Latency | P::Correlation | P::Diagnostics));
+    Some(match (a.tab, page, e.keys) {
+        (Tab::Network, _, "w") if reader => crate::ui::usage_view::window_word(a.net.seconds()),
+        (Tab::Network, _, "n") if reader => a.net.key()?.target.host.clone(),
+        (Tab::Network, _, "o") if reader => protocol(a.net.key()?.kind).to_string(),
+        (Tab::Network, Some(P::Latency), "m") => a.net.mode.label().to_string(),
+        (Tab::Network, Some(P::Latency), "f") => {
+            if a.net.full_range { "full" } else { "robust" }.to_string()
+        }
+        (Tab::Network, Some(P::Correlation), "m") => {
+            crate::ui::network::LANES.get(a.net.metric)?.0.to_string()
+        }
+        (Tab::Network, Some(P::Diagnostics), "a") => if a.net.attempts_view {
+            "attempts"
+        } else {
+            "activity"
+        }
+        .to_string(),
+        (Tab::Dashboard | Tab::Clients, _, "s") => a.client_sort.name().to_string(),
+        (Tab::Dashboard, _, "f") => a.dash_filter.name().to_string(),
+        (Tab::Clients, _, "f") => a.client_filter.name().to_string(),
+        (Tab::Dns, _, "m" | "n") => a.dns.name.clone(),
+        _ => return None,
+    })
+}
+
+/// The window Enter on a menu command opens instead of pressing its key;
+/// the key itself keeps its effect, in the menu and outside it.
+pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<ChoiceKind> {
+    use crate::network::view::NetworkPage as P;
+    if a.tab != Tab::Network || a.net.classic {
+        return None;
+    }
+    match (a.net.page_kind()?, e.keys) {
+        (P::Latency | P::Correlation | P::Diagnostics, "w") => Some(ChoiceKind::Window),
+        (P::Latency, "m") => Some(ChoiceKind::Mode),
+        _ => None,
+    }
 }
 
 /// A list the menu opens: each is the whole of a panel that shows a part.

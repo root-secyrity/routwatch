@@ -274,7 +274,7 @@ to paste here.
 |---|---|---|
 | `Esc / :` | command menu; replay too | close the menu |
 | `j k / ↑ ↓` | command menu; replay too | move over the menu's rows |
-| `Enter` | command menu; replay too | open the selected list, or close the menu and press the selected command's key, as a direct press would |
+| `Enter` | command menu; replay too | open the selected list, or the window of a command that has one, or close the menu and press the selected command's key, as a direct press would |
 | `a letter` | command menu; replay too | the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here |
 
 ### LIST (overlay)

@@ -59,8 +59,21 @@ page in view, explains every figure and searches itself**
   median of its last run (`not measured` before one); `Enter` selects and starts, `space` only
   selects, a replay only selects, and `+ new host` opens the run form.
 
+- **A choice window for the time window and the run mode**: `Enter` on `w` (Latency,
+  Correlation, Diagnostics) or on Latency's `m` in the `:` menu lists every value, the one in
+  force in brackets, with a line on what the selected one does. `Enter` uses it, `Esc` keeps the
+  value in force. The letters `w` and `m` still step the value at once, in the menu and outside
+  it. It works in a replay.
+
 ### Changed
 
+- **Windows take their size from the terminal**: a list takes 85% of the screen under the tab
+  bar (at least 100 by 32, and LEDGER a whole month), the menu and the forms 60% of its width (at
+  least 90 columns). A screen too small for that gives the window the whole area.
+- **The `:` menu shows each command's value** (the time window, the mode, the lane, the sort,
+  the filter, the DNS test name) in place of `run`, and explains the selected row from the help
+  text beside the rows, or in two lines under them on a narrow screen, with `asks first` where
+  the command asks before it sends.
 - **`u`, a host and `Enter` start the run** on Latency, Correlation and Diagnostics; the host
   used to be selected first and started by a second `Enter`.
 - **Only the window on top takes a key**: a text field, a write in flight, a confirmation, a
