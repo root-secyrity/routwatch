@@ -552,6 +552,8 @@ pub enum ChoiceKind {
     Window,
     /// The mode of the next run, `m` on Latency.
     Mode,
+    /// The colour theme, `t` in the settings.
+    Theme,
 }
 
 /// A choice window while it is open.
@@ -567,6 +569,7 @@ impl ChoiceKind {
         match self {
             ChoiceKind::Window => "Time window",
             ChoiceKind::Mode => "Mode of the next run",
+            ChoiceKind::Theme => "Theme",
         }
     }
 
@@ -575,6 +578,7 @@ impl ChoiceKind {
         match self {
             ChoiceKind::Window => 'w',
             ChoiceKind::Mode => 'm',
+            ChoiceKind::Theme => 't',
         }
     }
 }
@@ -597,6 +601,13 @@ pub fn choice_values(a: &App, kind: ChoiceKind) -> (Vec<String>, usize) {
             RUN_MODES.iter().map(|m| m.label().to_string()).collect(),
             RUN_MODES.iter().position(|m| *m == a.net.mode).unwrap_or(0),
         ),
+        ChoiceKind::Theme => {
+            let names = crate::theme::names();
+            (
+                names.iter().map(|n| n.to_string()).collect(),
+                names.iter().position(|n| *n == a.theme.id).unwrap_or(0),
+            )
+        }
     }
 }
 
@@ -611,6 +622,14 @@ pub fn choice_about(kind: ChoiceKind, i: usize) -> String {
             )
         }
         ChoiceKind::Mode => mode_about(RUN_MODES[i.min(RUN_MODES.len() - 1)]),
+        ChoiceKind::Theme => match crate::theme::names().get(i) {
+            Some(&"terminal") => "the terminal's own colours; Save in the settings keeps it",
+            Some(&"auto") => {
+                "the desktop's palette, else the terminal's; Save in the settings keeps it"
+            }
+            _ => "a palette of its own; Save in the settings keeps it",
+        }
+        .into(),
     }
 }
 

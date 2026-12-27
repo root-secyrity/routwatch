@@ -74,6 +74,11 @@ page in view, explains every figure and searches itself**
   most, kept for the session only) and a line to type another, then `Ping`. The command, the
   check of the host and where the result shows are as they were; a refused host stays in the
   form under its line.
+- **The settings are a window like the others** (`,` or `S`): Theme, View, Graph (read from the
+  config file only), Refresh, Budget and Report, then Save. `↑`/`↓` move, `←`/`→` change the
+  selected setting as its own key does, and `Enter` on Theme lists every theme to choose from.
+  Every key they had keeps its effect, a change applies at once to this session, and only
+  `Save` or `w` writes the file. Nothing on the router changes here.
 
 ### Changed
 

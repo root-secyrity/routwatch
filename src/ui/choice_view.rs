@@ -31,7 +31,7 @@ pub fn draw_choice(f: &mut Frame, body: Rect, app: &App) {
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).max(1);
     let (values, now) = choice_values(app, c.kind);
-    let mut all: Vec<Line> = values
+    let all: Vec<Line> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
@@ -49,16 +49,18 @@ pub fn draw_choice(f: &mut Frame, body: Rect, app: &App) {
             Line::from(Span::styled(text, style))
         })
         .collect();
-    all.push(Line::from(""));
-    for row in crate::ui::tabs::wrap_to_cells(&choice_about(c.kind, c.sel), width, ABOUT_ROWS) {
-        all.push(Line::from(Span::styled(row, Style::default().fg(t.dim))));
-    }
-    // A short body keeps the selected value in view.
+    // A short body scrolls the values and keeps the note on the selected
+    // one in view under them.
+    let value_room = room.saturating_sub(1 + ABOUT_ROWS).max(1);
     let top = (c.sel + 1)
-        .saturating_sub(room)
-        .min(all.len().saturating_sub(room));
-    let lines: Vec<Line> = all.iter().skip(top).take(room).cloned().collect();
-    let hidden = all.len().saturating_sub(top + room);
+        .saturating_sub(value_room)
+        .min(all.len().saturating_sub(value_room));
+    let mut lines: Vec<Line> = all.iter().skip(top).take(value_room).cloned().collect();
+    let hidden = all.len().saturating_sub(top + value_room);
+    lines.push(Line::from(""));
+    for row in crate::ui::tabs::wrap_to_cells(&choice_about(c.kind, c.sel), width, ABOUT_ROWS) {
+        lines.push(Line::from(Span::styled(row, Style::default().fg(t.dim))));
+    }
     let (keys, _) = crate::keys::status_hints(app);
     let title = c.kind.title();
     let d = Dialog {
@@ -95,7 +97,7 @@ mod tests {
     /// its last line from 80 columns.
     #[test]
     fn choices_never_cut() {
-        for kind in [ChoiceKind::Window, ChoiceKind::Mode] {
+        for kind in [ChoiceKind::Window, ChoiceKind::Mode, ChoiceKind::Theme] {
             for (w, h) in SIZES {
                 for theme in crate::theme::names() {
                     for graph in [GraphStyle::Braille, GraphStyle::Ascii] {

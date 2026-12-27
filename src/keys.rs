@@ -130,6 +130,10 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::Confirm
     } else if a.write.is_settled() {
         KeyLayer::Settled
+    } else if a.choice.is_some() {
+        // The theme's choice window opens from the settings and stands in
+        // for them until it closes.
+        KeyLayer::Choice
     } else if a.settings_open {
         KeyLayer::Settings
     } else if a.menu.is_some() {
@@ -138,8 +142,6 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::List
     } else if a.form.is_some() {
         KeyLayer::Form
-    } else if a.choice.is_some() {
-        KeyLayer::Choice
     } else if a.help {
         KeyLayer::Help
     } else if a.events_open {
@@ -1237,6 +1239,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[ESC], "Esc", Replay, "", "end the replay", "end the replay when no window is open"),
     // --- settings ---
     row(&[ESC, Key(','), Key('s')], "Esc , S", Layers(&[KeyLayer::Settings]), "Esc close", "close", "close the settings"),
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Settings]), "↑/↓ move", "move", "move over the settings and Save"),
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Settings]), "←/→ change", "change", "change the selected setting both ways, as its own key does"),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Settings]), "Enter choose", "choose or save", "every theme to choose from on Theme; save on Save, as w does"),
     row(&[Key('t')], "t", Layers(&[KeyLayer::Settings]), "t theme", "theme", "next colour theme"),
     row(&[Key('v')], "v", Layers(&[KeyLayer::Settings]), "v view", "view", "next view"),
     row(&[Key('['), Key(']')], "[ / ]", Layers(&[KeyLayer::Settings]), "[ ] refresh", "refresh period", "refresh period in 0.5 s steps"),

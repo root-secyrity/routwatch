@@ -192,8 +192,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.reset_confirm {
         draw_reset_modal(f, area, app);
     }
-    if app.settings_open {
-        draw_settings(f, area, app);
+    // The theme's choice window stands in for the settings while it is open.
+    if app.settings_open && app.choice.is_none() {
+        draw_settings(f, body, app);
     }
     if app.speed_confirm {
         draw_speed_modal(f, area, app);
@@ -216,79 +217,116 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-/// In-app settings: appearance and polling only - this panel never touches the
-/// router. `w` persists the values into config.toml at mode 0600.
-fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
+/// The Save line of the settings, after the five settings a key changes.
+pub const SETTINGS_SAVE: usize = 5;
+
+/// In-app settings: appearance and polling only - this window never touches
+/// the router. Each row says what its own key does; `w` or Save persists the
+/// values into config.toml at mode 0600.
+fn draw_settings(f: &mut Frame, body: Rect, app: &App) {
     let t = &app.theme;
-    let rows = vec![
+    let report = if app.report_identity {
+        "full"
+    } else {
+        "redacted"
+    };
+    let theme = format!(
+        "{} ({}/{})",
+        app.theme.id,
+        routwatch_index_of(&app.theme.id),
+        crate::theme::names().len()
+    );
+    // The selectable index of each row; Graph is read from the file only.
+    let rows = [
+        (Some(0), "Theme", theme, "t cycles · system/ansi = terminal"),
+        (Some(1), "View", app.view.name().to_string(), "v cycles"),
         (
-            "theme",
-            format!(
-                "{} ({}/{})",
-                app.theme.id,
-                routwatch_index_of(&app.theme.id),
-                crate::theme::names().len()
-            ),
-            "t cycles · system/ansi = terminal",
+            None,
+            "Graph",
+            app.graph.name().to_string(),
+            "config file only",
         ),
-        ("view", app.view.name().to_string(), "v cycles"),
-        ("graph", app.graph.name().to_string(), "config only"),
-        ("refresh", format!("{} ms", app.refresh_ms), "[ / ] adjust"),
         (
-            "budget",
+            Some(2),
+            "Refresh",
+            format!("{} ms", app.refresh_ms),
+            "[ / ] adjust",
+        ),
+        (
+            Some(3),
+            "Budget",
             format!("{:.0} GiB", app.budget_gb),
             "- / + adjust",
         ),
         (
-            "report",
-            if app.report_identity {
-                "full"
-            } else {
-                "redacted"
-            }
-            .to_string(),
+            Some(4),
+            "Report",
+            report.to_string(),
             "i identity · e writes it",
         ),
     ];
-    let w = 56.min(area.width);
-    let h = (rows.len() as u16 + 5).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
+    let rect = dialog::window_rect(body, false, (rows.len() + 6 + 4) as u16);
+    let width = dialog::text_width(rect);
+    let row = |on: bool, text: String| {
+        let style = if on {
+            dialog::selected_style(t)
+        } else {
+            Style::default().fg(t.fg)
+        };
+        Line::from(Span::styled(
+            format!("{}{text}", dialog::marker(app, on)),
+            style,
+        ))
     };
-    f.render_widget(Clear, rect);
     let mut lines: Vec<Line> = rows
         .into_iter()
-        .map(|(label, value, hint)| {
-            Line::from(vec![
-                Span::styled(format!(" {:<9}", label), Style::default().fg(t.dim)),
-                Span::styled(format!("{:<16}", value), Style::default().fg(t.fg)),
-                Span::styled(hint, Style::default().fg(t.accent)),
-            ])
+        .map(|(at, label, value, hint)| {
+            let on = at == Some(app.settings_sel);
+            // The key's hint stays only where it fits whole.
+            let text = format!("{label:<9}{value:<20}{hint}");
+            let fits = widgets::width_of(&text) < width;
+            row(
+                on,
+                if fits {
+                    text
+                } else {
+                    format!("{label:<9}{value}")
+                },
+            )
         })
         .collect();
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        " w save to config.toml · Esc / S close",
-        Style::default().fg(t.dim),
-    )));
-    lines.push(Line::from(Span::styled(
-        " appearance only - no router setting is changed here",
-        Style::default().fg(t.dim),
-    )));
-    f.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .title(Span::styled(
-                    " settings ",
-                    Style::default().fg(t.title).add_modifier(Modifier::BOLD),
-                ))
-                .border_style(Style::default().fg(t.accent)),
-        ),
-        rect,
+    let note = "a change applies now, to this session; Save writes it to the config file";
+    let mut two = crate::ui::tabs::wrap_to_cells(note, width, 2);
+    two.resize(2, String::new());
+    lines.extend(
+        two.into_iter()
+            .map(|l| Line::from(Span::styled(l, Style::default().fg(t.dim)))),
     );
+    lines.push(Line::from(""));
+    lines.push(row(app.settings_sel == SETTINGS_SAVE, "[ Save ]".into()));
+    let room = dialog::room(rect).max(1);
+    let at = lines
+        .iter()
+        .position(|l| {
+            l.spans
+                .first()
+                .is_some_and(|s| s.content.starts_with(dialog::marker(app, true)))
+        })
+        .unwrap_or(0);
+    let top = (at + 1).saturating_sub(room);
+    let hidden = lines.len().saturating_sub(top + room);
+    let (keys, _) = crate::keys::status_hints(app);
+    let d = dialog::Dialog {
+        title: dialog::fit_parts(
+            &["Settings", "no router setting is changed here"],
+            dialog::title_room(rect),
+        ),
+        lines: lines.into_iter().skip(top).collect(),
+        hidden,
+        keys,
+    };
+    dialog::draw_dialog(f, body, rect, app, &d);
 }
 
 /// `x` on Bands asks before a merge preset leaves the config file. The preset
@@ -3330,7 +3368,7 @@ mod tests {
         let mut app = fixture_app();
         app.settings_open = true;
         let text = render_to_string(&app, 100, 30);
-        assert!(text.contains("report"), "no report row\n{text}");
+        assert!(text.contains("Report"), "no report row\n{text}");
         assert!(text.contains("redacted"), "mode not named\n{text}");
         app.report_identity = true;
         let full = render_to_string(&app, 100, 30);
@@ -3745,8 +3783,8 @@ mod tests {
         let mut app = fixture_app();
         app.settings_open = true;
         let text = render_to_string(&app, 100, 28);
-        assert!(text.contains("settings"));
-        assert!(text.contains("w save to config.toml"));
+        assert!(text.contains("Settings"));
+        assert!(text.contains("Save writes it to the config file"));
         assert!(text.contains("no router setting is changed here"));
     }
 

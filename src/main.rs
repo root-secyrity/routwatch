@@ -5048,6 +5048,33 @@ fn settings_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('+') => app.adjust_budget(10.0),
         KeyCode::Char('w') => save_settings(app),
         KeyCode::Char('i') => app.report_identity = !app.report_identity,
+        KeyCode::Up | KeyCode::Char('k') => app.settings_sel = app.settings_sel.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.settings_sel = (app.settings_sel + 1).min(routwatch::ui::SETTINGS_SAVE)
+        }
+        // The selected setting's own key, backwards by going around.
+        KeyCode::Left | KeyCode::Right => {
+            let back = code == KeyCode::Left;
+            let (key, presses) = match (app.settings_sel, back) {
+                (0, true) => ('t', routwatch::theme::names().len() - 1),
+                (0, false) => ('t', 1),
+                (1, true) => ('v', View::ALL.len() - 1),
+                (1, false) => ('v', 1),
+                (2, true) => ('[', 1),
+                (2, false) => (']', 1),
+                (3, true) => ('-', 1),
+                (3, false) => ('+', 1),
+                (4, _) => ('i', 1),
+                _ => return,
+            };
+            for _ in 0..presses {
+                settings_key(app, KeyCode::Char(key), tx);
+            }
+        }
+        KeyCode::Enter if app.settings_sel == 0 => {
+            app.open_choice(routwatch::viewers::ChoiceKind::Theme)
+        }
+        KeyCode::Enter if app.settings_sel == routwatch::ui::SETTINGS_SAVE => save_settings(app),
         _ => {}
     }
 }

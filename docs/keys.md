@@ -261,6 +261,9 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `Esc , S` | settings | close the settings |
+| `j k / ↑ ↓` | settings | move over the settings and Save |
+| `← →` | settings | change the selected setting both ways, as its own key does |
+| `Enter` | settings | every theme to choose from on Theme; save on Save, as w does |
 | `t` | settings | next colour theme |
 | `v` | settings | next view |
 | `[ / ]` | settings | refresh period in 0.5 s steps |

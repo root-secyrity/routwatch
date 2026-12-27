@@ -690,6 +690,14 @@ fn contexts() -> Vec<Ctx> {
         })
     });
     out.push(ctx("settings", |a| a.settings_open = true));
+    out.push(ctx("settings on Save", |a| {
+        a.settings_open = true;
+        a.settings_sel = routwatch::ui::SETTINGS_SAVE;
+    }));
+    out.push(ctx("theme choice", |a| {
+        a.settings_open = true;
+        a.open_choice(ChoiceKind::Theme);
+    }));
     out.push(ctx("text field", |a| {
         a.open_input(InputKind::DnsTestName);
         a.input_push('x');
@@ -3077,4 +3085,80 @@ fn the_ping_form_pings_the_chosen_host() {
     press(&mut a, &tx, key(KeyCode::Esc));
     assert!(a.form.is_none());
     assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// The settings window keeps every key's effect; Left and Right press the
+/// selected row's key, Enter chooses a theme or saves as w does.
+#[test]
+fn settings_keys_keep_their_effect() {
+    let look = |a: &App| {
+        let budget = a.budget_gb as i64;
+        (
+            a.theme.id.clone(),
+            a.view,
+            a.refresh_ms,
+            budget,
+            a.report_identity,
+        )
+    };
+    let open = || {
+        let mut a = rich();
+        a.settings_open = true;
+        a
+    };
+    let (tx, _rx) = channel();
+    type Step = fn(&mut App);
+    let keys: [(char, Step); 7] = [
+        ('t', |a| a.theme = routwatch::theme::cycle(&a.theme.id)),
+        ('v', |a| a.view = a.view.next()),
+        ('[', |a| a.adjust_refresh(-500)),
+        (']', |a| a.adjust_refresh(500)),
+        ('-', |a| a.adjust_budget(-10.0)),
+        ('+', |a| a.adjust_budget(10.0)),
+        ('i', |a| a.report_identity = !a.report_identity),
+    ];
+    for (k, step) in keys {
+        let (mut a, mut b) = (open(), open());
+        press(&mut a, &tx, ch(k));
+        step(&mut b);
+        assert_eq!(look(&a), look(&b), "{k}");
+    }
+    for (sel, k) in [(0usize, 't'), (1, 'v'), (2, ']'), (3, '+'), (4, 'i')] {
+        let (mut a, mut b) = (open(), open());
+        (a.settings_sel, b.settings_sel) = (sel, sel);
+        let before = look(&a);
+        press(&mut a, &tx, key(KeyCode::Right));
+        press(&mut b, &tx, ch(k));
+        assert_eq!(look(&a), look(&b), "row {sel}");
+        press(&mut a, &tx, key(KeyCode::Left));
+        assert_eq!(look(&a), before, "row {sel}: Left undoes Right");
+    }
+    for (i, name) in routwatch::theme::names().iter().enumerate() {
+        let mut a = open();
+        press(&mut a, &tx, key(KeyCode::Enter));
+        assert_eq!(a.choice.map(|c| c.kind), Some(ChoiceKind::Theme));
+        for _ in 0..i {
+            press(&mut a, &tx, ch('j'));
+        }
+        press(&mut a, &tx, key(KeyCode::Enter));
+        assert_eq!(&a.theme.id, name);
+        assert!(a.choice.is_none() && a.settings_open);
+    }
+    let mut a = open();
+    press(&mut a, &tx, ch('w'));
+    let mut b = open();
+    b.settings_sel = routwatch::ui::SETTINGS_SAVE;
+    press(&mut b, &tx, key(KeyCode::Enter));
+    let said = a.live_notice().map(String::from);
+    assert!(
+        said.as_ref().is_some_and(|s| s.contains("save")),
+        "{said:?}"
+    );
+    assert_eq!(b.live_notice().map(String::from), said);
+    for k in [key(KeyCode::Esc), ch(','), ch('S')] {
+        let mut a = open();
+        let before = look(&a);
+        press(&mut a, &tx, k);
+        assert!(!a.settings_open && look(&a) == before, "{k:?}");
+    }
 }

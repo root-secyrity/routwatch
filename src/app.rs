@@ -1045,6 +1045,8 @@ pub struct App {
     /// Index counted from the newest line, so appends never shift it.
     pub events_back: usize,
     pub settings_open: bool,
+    /// The selected line of the settings: a setting, or Save.
+    pub settings_sel: usize,
     /// The `:` menu of the tab in view, while it is open.
     pub menu: Option<crate::viewers::MenuState>,
     /// The list the menu opened, while it is open.
@@ -1310,6 +1312,7 @@ impl App {
             events_paused: false,
             events_back: 0,
             settings_open: false,
+            settings_sel: 0,
             menu: None,
             list: None,
             form: None,
