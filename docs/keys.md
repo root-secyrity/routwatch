@@ -20,12 +20,16 @@ same table: each row names its key, what it does, and `asks first` when a
 review, a typed word or `y` comes before anything is sent or deleted. `Enter`
 on a row, or the row's own key, closes the menu and presses that key, so a
 command chosen there passes the same confirmations as one pressed directly.
+The menu keeps the rows it opened with until it closes. From 80 columns the
+status row names `: menu` before `q quit` on every tab.
 
 The menu also opens the whole of a panel that shows a part: every day of the
-LEDGER on Traffic (a month a page, newest first, with the month's total), the
-EVENTS / ERRORS of this session or of the saved log on Dashboard (the file is
-read when it is chosen and never written; a replay and a preview do not read
-it), and every KNOWN, NOT CONNECTED device on Clients. A panel that hides rows
+LEDGER on Traffic (a month a page, newest first, with the month's total, and
+`from MM-DD` on a month the ledger starts inside), the EVENTS / ERRORS of this
+session or of the saved log on Dashboard (the file is read when it is chosen
+and never written; a replay and a preview do not read it, and a log that
+cannot be read says why), and every KNOWN, NOT CONNECTED device on Clients.
+The selection stays on its row when rows arrive or leave around it. A panel that hides rows
 says so in its title, `34 of 118 · : opens`. A list asks nothing of the
 router.
 
@@ -276,14 +280,16 @@ to paste here.
 |---|---|---|
 | `Esc` | list; replay too | close the full text first, then the list |
 | `j k / ↑ ↓` | list; replay too | move the selected row; a row that arrives does not move it |
-| `PgUp / PgDn` | list; replay too | move the selection one window |
-| `Home / End` | list; replay too | the first or the last row |
+| `j k / ↑ ↓` | list; replay too | scroll the full text a line |
+| `Enter` | list; replay too | leave the full text for the list |
 | `← →` | list; replay too | a newer or an older month of the ledger |
 | `← →` | list; replay too | this session's log or the saved log; the file is read when it is chosen, never written |
 | `f` | list; replay too | all, errors, warnings in this session; all, then each kind in the saved log |
 | `/` | list; replay too | search the rows, any case; Enter keeps it, Esc puts the last one back |
-| `Enter` | list; replay too | the selected event's whole text, and back to the list |
+| `Enter` | list; replay too | the selected event's whole text; nothing on an empty list |
 | `c` | list; replay too | copy the MAC of the selected device, as c does in Clients |
+| `PgUp / PgDn` | list; replay too | move the selection one window, or scroll the full text one |
+| `Home / End` | list; replay too | the first or the last row |
 
 ### HELP (overlay)
 

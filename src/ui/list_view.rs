@@ -66,36 +66,28 @@ fn layout(cells: &[String], widths: &[i16], width: usize) -> String {
     out
 }
 
-/// The line above the rows: the month's total, the event source and filter,
-/// or the search in force.
-fn head_line(app: &App, l: &ListState) -> Vec<String> {
+/// The line above the rows, fitted to `width`: the month and its total,
+/// the event source and filter, or the search in force. What went wrong
+/// with the saved log leads its line, so a narrow window keeps it.
+fn head_line(app: &App, l: &ListState, width: usize) -> String {
     let q = viewers::query(app);
     let search = (!q.is_empty()).then(|| format!("search \"{q}\""));
-    match l.kind {
+    let parts = match l.kind {
         ListKind::Ledger => {
             let months = viewers::ledger_months(app);
             let first = months.last().and_then(|(_, d)| d.last()).map(|d| d.day);
-            match months.get(l.month) {
+            return match months.get(l.month) {
                 Some((ym, days)) => {
-                    let mut parts = viewers::month_footer(*ym, days, first);
-                    parts.push(format!("month {} of {}", l.month + 1, months.len()));
-                    parts
+                    viewers::month_line(*ym, days, first, (l.month + 1, months.len()), width)
                 }
-                None => vec!["0 days kept".into()],
-            }
+                None => "0 days kept".into(),
+            };
         }
         ListKind::Events => {
-            let (this, saved) = match l.source {
-                EventSource::Session => ("[this session]", "saved log"),
-                EventSource::Saved => ("this session", "[saved log]"),
-            };
-            let mut parts = vec![
-                format!("{this}  {saved}"),
-                format!("filter {}", viewers::filters(l.source)[l.filter]),
-            ];
+            let mut parts = Vec::new();
             if l.source == EventSource::Saved {
                 match (&l.saved, viewers::saved_off(app)) {
-                    (_, Some(why)) => parts.push(why.into()),
+                    (_, Some(why)) => parts.push(why.to_string()),
                     (Some(s), None) => {
                         if s.damaged > 0 {
                             parts.push(format!("{} damaged rows skipped", s.damaged));
@@ -107,6 +99,12 @@ fn head_line(app: &App, l: &ListState) -> Vec<String> {
                     (None, None) => {}
                 }
             }
+            let (this, saved) = match l.source {
+                EventSource::Session => ("[this session]", "saved log"),
+                EventSource::Saved => ("this session", "[saved log]"),
+            };
+            parts.push(format!("{this}  {saved}"));
+            parts.push(format!("filter {}", viewers::filters(l.source)[l.filter]));
             parts.extend(search);
             parts
         }
@@ -115,7 +113,9 @@ fn head_line(app: &App, l: &ListState) -> Vec<String> {
             parts.extend(search);
             parts
         }
-    }
+    };
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    dialog::fit_parts(&parts, width)
 }
 
 fn level_style(app: &App, r: &ListRow) -> Style {
@@ -127,17 +127,20 @@ fn level_style(app: &App, r: &ListRow) -> Style {
     }
 }
 
-/// What a list says when it has no row to show.
-fn empty_text(app: &App, l: &ListState) -> &'static str {
+/// What a list says when it has no row to show. A saved log that was not
+/// read says why, never that it is empty.
+fn empty_text(app: &App, l: &ListState) -> String {
+    let unread = l.saved.as_ref().and_then(viewers::read_failed);
     match (l.kind, l.source) {
-        _ if !viewers::query(app).is_empty() => "no row matches the search",
-        (ListKind::Events, _) if l.filter > 0 => "no event matches the filter",
-        (ListKind::Events, EventSource::Saved) => {
-            viewers::saved_off(app).unwrap_or("the saved log holds no event")
-        }
-        (ListKind::Events, EventSource::Session) => "no event in this session yet",
-        (ListKind::Ledger, _) => "the ledger holds no day yet",
-        (ListKind::Known, _) => "every device the router knows is connected",
+        _ if !viewers::query(app).is_empty() => "no row matches the search".into(),
+        (ListKind::Events, _) if l.filter > 0 => "no event matches the filter".into(),
+        (ListKind::Events, EventSource::Saved) => viewers::saved_off(app)
+            .or(unread)
+            .unwrap_or("the saved log holds no event")
+            .into(),
+        (ListKind::Events, EventSource::Session) => "no event in this session yet".into(),
+        (ListKind::Ledger, _) => "the ledger holds no day yet".into(),
+        (ListKind::Known, _) => "every device the router knows is connected".into(),
     }
 }
 
@@ -153,12 +156,7 @@ pub fn draw_list(f: &mut Frame, body: Rect, app: &App) {
     let rows = viewers::list_rows(app);
     let sel = viewers::selected(l, &rows);
     let dim = Style::default().fg(t.dim);
-    let parts = head_line(app, l);
-    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let mut lines = vec![Line::from(Span::styled(
-        dialog::fit_parts(&parts, width),
-        dim,
-    ))];
+    let mut lines = vec![Line::from(Span::styled(head_line(app, l, width), dim))];
     let (heads, widths) = columns(l);
     let heads: Vec<String> = heads.iter().map(|h| (*h).to_string()).collect();
     let head = if l.full {
@@ -179,22 +177,41 @@ pub fn draw_list(f: &mut Frame, body: Rect, app: &App) {
     )));
     let mut hidden = 0;
     if l.full {
+        // The whole text, a window of it at a time.
         let text = rows.get(sel).map_or("", |r| r.text.as_str());
-        for row in wrap_to_cells(text, width, room) {
-            lines.push(Line::from(Span::styled(row, Style::default().fg(t.fg))));
+        let all = wrap_to_cells(text, width, usize::MAX);
+        l.full_lines.set(all.len());
+        let top = l.full_top.min(all.len().saturating_sub(room));
+        for row in all.iter().skip(top).take(room) {
+            lines.push(Line::from(Span::styled(
+                row.clone(),
+                Style::default().fg(t.fg),
+            )));
         }
+        hidden = all.len().saturating_sub(top + room);
     } else if rows.is_empty() {
-        lines.push(Line::from(Span::styled(empty_text(app, l), dim)));
+        for row in wrap_to_cells(&empty_text(app, l), width, room) {
+            lines.push(Line::from(Span::styled(row, dim)));
+        }
     } else {
-        // The window follows the selection and holds still while it moves
-        // inside it.
-        let mut top = app.list_top.get().min(rows.len().saturating_sub(1));
+        // The window holds the row it starts with, so a row that arrives
+        // above moves neither it nor the selection, and follows the
+        // selection when it leaves the window.
+        let held = l
+            .top
+            .borrow()
+            .as_ref()
+            .and_then(|k| viewers::position(&rows, k));
+        let mut top = held
+            .unwrap_or_else(|| app.list_top.get())
+            .min(rows.len().saturating_sub(1));
         if sel < top {
             top = sel;
         } else if sel >= top + room {
             top = sel + 1 - room;
         }
         app.list_top.set(top);
+        l.top.replace(rows.get(top).and_then(|r| r.key.clone()));
         for (i, r) in rows.iter().enumerate().skip(top).take(room) {
             let selected = i == sel;
             let text = format!(

@@ -4,7 +4,7 @@
 //! devices) and, when chosen, the saved event log; nothing here asks the
 //! router or the network, and nothing here writes a file.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use crate::app::{App, LogLevel, Tab};
@@ -14,11 +14,15 @@ use crate::ui::usage_view::{ledger_days, LedgerDay};
 /// The `:` menu while it is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuState {
-    /// The selected row, counted over the rows the menu lists.
+    /// The selected row, counted over `rows`.
     pub sel: usize,
-    /// The rows listed when the menu opened: the window keeps the size they
-    /// asked for until it closes.
-    pub rows_at_open: usize,
+    /// The rows listed when the menu opened. They hold until it closes, so a
+    /// command that stops answering meanwhile keeps its place and the
+    /// selection never slides onto another; its key then answers as it would
+    /// when pressed directly.
+    pub rows: Vec<crate::keys::MenuRow>,
+    /// The size the window asked for at opening.
+    pub want: (u16, u16),
 }
 
 impl MenuState {
@@ -125,7 +129,17 @@ pub struct SavedLog {
 pub fn read_saved(path: &Path) -> SavedLog {
     let started = std::time::Instant::now();
     let loaded = crate::events::load(path);
-    let rows = loaded.rows.iter().rev().map(saved_row).collect();
+    let rows = loaded
+        .rows
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, e)| {
+            let (kind, mut row) = saved_row(e);
+            row.key = Some(RowKey::Id(i.to_string()));
+            (kind, row)
+        })
+        .collect();
     SavedLog {
         rows,
         damaged: loaded.damaged,
@@ -134,15 +148,31 @@ pub fn read_saved(path: &Path) -> SavedLog {
     }
 }
 
+/// What a row is, apart from where it stands: a session entry by its
+/// sequence number, a device by its MAC (else its IP and name), a ledger
+/// day or a saved row by its own number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowKey {
+    Seq(u64),
+    Id(String),
+}
+
 /// An open list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListState {
     pub kind: ListKind,
-    /// The selected row among the rows in view.
+    /// The selected row among the rows in view, when no pin places it.
     pub sel: usize,
-    /// This session's log: the entry the selection stands on, by its
-    /// sequence number, so a new entry above it does not move it.
-    pub pin: Option<u64>,
+    /// The row the selection stands on, so a row that arrives or leaves
+    /// above it does not move it to another.
+    pub pin: Option<RowKey>,
+    /// The row at the top of the window, so the window holds still when
+    /// rows arrive above it. Set by the draw.
+    pub top: RefCell<Option<RowKey>>,
+    /// The first line of the full text in view.
+    pub full_top: usize,
+    /// The lines the full text takes at the window's width. Set by the draw.
+    pub full_lines: Cell<usize>,
     /// The ledger: the month in view, counted back from the newest.
     pub month: usize,
     pub source: EventSource,
@@ -162,6 +192,9 @@ impl ListState {
             kind,
             sel: 0,
             pin: None,
+            top: RefCell::new(None),
+            full_top: 0,
+            full_lines: Cell::new(0),
             month: 0,
             source: EventSource::Session,
             filter: 0,
@@ -181,8 +214,7 @@ pub struct ListRow {
     pub level: Option<LogLevel>,
     /// The MAC `c` copies.
     pub copy: Option<String>,
-    /// The session log entry's sequence number.
-    pub seq: Option<u64>,
+    pub key: Option<RowKey>,
 }
 
 /// What a key in a list asks the caller to do.
@@ -285,10 +317,15 @@ pub fn list_rows(a: &App) -> Vec<ListRow> {
                 let name = k.name.clone().unwrap_or_else(|| "(unnamed)".into());
                 let ip = k.ip.clone().unwrap_or_else(|| "-".into());
                 let mac = k.mac.clone().unwrap_or_else(|| "-".into());
+                let key = match &k.mac {
+                    Some(m) => format!("mac {}", m.to_lowercase()),
+                    None => format!("ip {ip} name {name}"),
+                };
                 ListRow {
                     text: format!("{name} {ip} {mac}"),
                     copy: k.mac.clone(),
                     cells: vec![name, ip, mac],
+                    key: Some(RowKey::Id(key)),
                     ..ListRow::default()
                 }
             })
@@ -314,6 +351,7 @@ fn ledger_row(d: &LedgerDay) -> ListRow {
     ListRow {
         text: format!("{label} {}", d.watched),
         cells: vec![label, a, b, c, d.watched.to_string()],
+        key: Some(RowKey::Id(d.day.to_string())),
         ..ListRow::default()
     }
 }
@@ -343,7 +381,7 @@ fn session_rows(a: &App, filter: usize) -> Vec<ListRow> {
             ],
             text: e.msg.clone(),
             level: Some(e.level),
-            seq: Some(a.event_seq.saturating_sub(1 + i as u64)),
+            key: Some(RowKey::Seq(a.event_seq.saturating_sub(1 + i as u64))),
             ..ListRow::default()
         })
         .collect()
@@ -377,13 +415,34 @@ fn saved_rows(s: &SavedLog, filter: usize) -> Vec<ListRow> {
         .collect()
 }
 
-/// The selected row of `rows`: the pinned session entry when it is still
-/// listed, else the index held.
+/// The selected row of `rows`. A pinned session entry is found by its
+/// number, and when it has left the log the oldest row is the nearest; a
+/// pinned device or day is found by what it is; otherwise the index held.
 pub fn selected(l: &ListState, rows: &[ListRow]) -> usize {
-    let at = l
-        .pin
-        .and_then(|p| rows.iter().position(|r| r.seq.is_some_and(|s| s <= p)));
-    at.unwrap_or(l.sel).min(rows.len().saturating_sub(1))
+    let last = rows.len().saturating_sub(1);
+    match &l.pin {
+        Some(RowKey::Seq(p)) => rows
+            .iter()
+            .position(|r| matches!(r.key, Some(RowKey::Seq(s)) if s <= *p))
+            .unwrap_or(last),
+        Some(pin) => position(rows, pin).unwrap_or(l.sel.min(last)),
+        None => l.sel.min(last),
+    }
+}
+
+/// Where the row `key` stands in `rows`.
+pub fn position(rows: &[ListRow], key: &RowKey) -> Option<usize> {
+    rows.iter().position(|r| r.key.as_ref() == Some(key))
+}
+
+/// Why the saved log could not be read: a read that failed leaves no row
+/// and no damaged row, only its reason.
+pub fn read_failed(s: &SavedLog) -> Option<&str> {
+    if s.rows.is_empty() && s.damaged == 0 {
+        s.warn.as_deref()
+    } else {
+        None
+    }
 }
 
 /// Why the saved log is not read in this session, if it is not.
@@ -413,6 +472,12 @@ pub fn list_title(a: &App) -> String {
             .map_or(0, |(_, days)| days.len()),
         (k, _) => list_len(a, k),
     };
+    // A saved log that was not read has no count to give.
+    let unread = (l.kind, l.source) == (ListKind::Events, EventSource::Saved)
+        && (saved_off(a).is_some() || l.saved.as_ref().and_then(read_failed).is_some());
+    if unread {
+        return "EVENTS / ERRORS · saved log not read".to_string();
+    }
     let narrowed = l.filter > 0 || !query(a).is_empty();
     let count = if narrowed {
         format!("{shown} of {total}")
@@ -440,7 +505,7 @@ pub fn repin(a: &mut App) {
     let rows = list_rows(a);
     if let Some(l) = a.list.as_mut() {
         if l.pin.is_none() {
-            l.pin = rows.get(l.sel).and_then(|r| r.seq);
+            l.pin = rows.get(l.sel).and_then(|r| r.key.clone());
         }
     }
 }
@@ -464,16 +529,31 @@ pub fn list_key(
     let go = |l: &mut ListState, to: usize| {
         let to = to.min(rows.len().saturating_sub(1));
         l.sel = to;
-        l.pin = rows.get(to).and_then(|r| r.seq);
+        l.pin = rows.get(to).and_then(|r| r.key.clone());
     };
     let fresh = |l: &mut ListState| {
         l.sel = 0;
         l.pin = None;
+        l.top.replace(None);
     };
+    // The full text scrolls within the lines the draw counted.
+    let scroll = |l: &mut ListState, by: isize| {
+        let last = l.full_lines.get().saturating_sub(page.max(1));
+        l.full_top = l.full_top.saturating_add_signed(by).min(last);
+    };
+    let step = page.max(1) as isize;
     match code {
         K::Esc if l.full => l.full = false,
         K::Esc => a.list = None,
-        K::Enter if l.kind == ListKind::Events => l.full = !l.full,
+        K::Enter if l.full => l.full = false,
+        K::Enter if l.kind == ListKind::Events && !rows.is_empty() => {
+            l.full = true;
+            l.full_top = 0;
+        }
+        K::Char('j') | K::Down if l.full => scroll(l, 1),
+        K::Char('k') | K::Up if l.full => scroll(l, -1),
+        K::PageDown if l.full => scroll(l, step),
+        K::PageUp if l.full => scroll(l, -step),
         _ if l.full => {}
         K::Char('j') | K::Down => go(l, at + 1),
         K::Char('k') | K::Up => go(l, at.saturating_sub(1)),
@@ -525,13 +605,19 @@ pub fn list_key(
     None
 }
 
-/// The month's line under its days: the total of its rows, the days read
-/// in full, and where the ledger starts when it starts inside the month.
-pub(crate) fn month_footer(
+/// The month's line above its days, fitted to `width` cells: the month and,
+/// when the ledger starts inside it, the day it starts on, so its total is
+/// never read as a whole month's; then the total, the days read in full and
+/// where the month stands among the others. A narrow line keeps the start
+/// and shortens the total to its sum before it drops anything else.
+pub(crate) fn month_line(
     month: (i64, u32),
     days: &[LedgerDay],
     first_kept: Option<i64>,
-) -> Vec<String> {
+    place: (usize, usize),
+    width: usize,
+) -> String {
+    use crate::ui::widgets::{bytes, width_of};
     let (mut dl, mut ul) = (0u64, 0u64);
     for d in days {
         if let Some((a, b)) = d.bytes {
@@ -539,25 +625,29 @@ pub(crate) fn month_footer(
             ul = ul.saturating_add(b);
         }
     }
-    let full = days.iter().filter(|d| d.watched == "full").count();
-    use crate::ui::widgets::bytes;
-    let mut out = vec![
-        month_name(month),
-        format!(
-            "↓ {} ↑ {} = {}",
-            bytes(dl),
-            bytes(ul),
-            bytes(dl.saturating_add(ul))
-        ),
-        format!("{full} of {} days read in full", days.len()),
-    ];
+    let mut name = month_name(month);
     if let Some(first) = first_kept {
         let (y, m, d) = crate::usage::civil_from_days(first);
         if (y, m) == month && d > 1 {
-            out.push(format!("the ledger starts {m:02}-{d:02}"));
+            name += &format!(" from {m:02}-{d:02}");
         }
     }
-    out
+    let sum = bytes(dl.saturating_add(ul));
+    let long = format!("↓ {} ↑ {} = {sum}", bytes(dl), bytes(ul));
+    let total = if width_of(&format!("{name} · {long}")) <= width {
+        long
+    } else {
+        format!("total {sum}")
+    };
+    let full = days.iter().filter(|d| d.watched == "full").count();
+    let parts = [
+        name,
+        total,
+        format!("{full} of {} days read in full", days.len()),
+        format!("month {} of {}", place.0, place.1),
+    ];
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    crate::ui::dialog::fit_parts(&parts, width)
 }
 
 #[cfg(test)]
@@ -658,7 +748,7 @@ mod tests {
                 .filter_map(|d| d.bytes)
                 .fold((0, 0), |(x, y), (p, q)| (x + p, y + q));
             assert_eq!(rows, (dl, ul), "{}", month_name(*ym));
-            let foot = month_footer(*ym, days, None).join(" ");
+            let foot = month_line(*ym, days, None, (1, 1), 200);
             assert!(foot.contains(&crate::ui::widgets::bytes(dl + ul)), "{foot}");
             list_key(&mut a, K::Right, 20);
         }
@@ -668,9 +758,10 @@ mod tests {
         assert!(months[0].0 > months[months.len() - 1].0);
         let (oldest, days) = months.last().unwrap();
         let first = days.last().unwrap().day;
-        let foot = month_footer(*oldest, days, Some(first)).join(" ");
-        if crate::usage::civil_from_days(first).2 > 1 {
-            assert!(foot.contains("the ledger starts"), "{foot}");
+        let foot = month_line(*oldest, days, Some(first), (1, 1), 200);
+        let (_, m, d) = crate::usage::civil_from_days(first);
+        if d > 1 {
+            assert!(foot.contains(&format!("from {m:02}-{d:02}")), "{foot}");
         }
     }
 
@@ -798,6 +889,221 @@ mod tests {
         let why = saved_off(&a).expect("a reason");
         let frame = crate::ui::render_to_string(&a, 60, 12);
         assert!(frame.contains(why), "{frame}");
+    }
+
+    const SIZES: [(u16, u16); 5] = [(60, 12), (80, 24), (100, 28), (120, 40), (212, 68)];
+
+    fn frame(a: &App, w: u16, h: u16) -> String {
+        crate::ui::render_to_string(a, w, h)
+    }
+
+    /// The saved log on the events list, read from `path`.
+    fn saved_from(path: std::path::PathBuf) -> App {
+        let mut a = app();
+        a.events_file = Some(path);
+        a.open_list(ListKind::Events);
+        list_key(&mut a, K::Right, 20);
+        a
+    }
+
+    #[test]
+    fn a_saved_log_that_was_not_read_says_why_at_every_size() {
+        let dir = std::env::temp_dir().join(format!("rw-viewers-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory where the file should be: the read fails.
+        let a = saved_from(dir.clone());
+        let saved = a.list.as_ref().unwrap().saved.clone().unwrap();
+        assert!(saved.warn.is_some() && saved.rows.is_empty(), "{saved:?}");
+        for (w, h) in SIZES {
+            let f = frame(&a, w, h);
+            assert!(f.contains("event log not read"), "{w}x{h}\n{f}");
+            assert!(!f.contains("0 in the saved log"), "{w}x{h}\n{f}");
+            assert!(!f.contains("holds no event"), "{w}x{h}\n{f}");
+        }
+        // Damaged rows: their count and the reason at every size.
+        let path = dir.join("events.jsonl");
+        let mut bytes = Vec::new();
+        for i in 0..30u64 {
+            let e = ObsEvent::new(EventKind::Wan, "status", 1_790_000_000 + i, "ok", None);
+            bytes.extend(serde_json::to_vec(&e).unwrap());
+            bytes.push(b'\n');
+        }
+        bytes.extend(b"not json\nnot json either\n\xff\xfe\n");
+        std::fs::write(&path, &bytes).unwrap();
+        let a = saved_from(path.clone());
+        let saved = a.list.as_ref().unwrap().saved.clone().unwrap();
+        assert_eq!((saved.rows.len(), saved.damaged), (30, 3));
+        for (w, h) in SIZES {
+            let f = frame(&a, w, h);
+            assert!(f.contains("3 damaged"), "{w}x{h}\n{f}");
+            assert!(f.contains("non-UTF-8"), "{w}x{h}\n{f}");
+        }
+        // No file yet: an empty log, said as such.
+        let a = saved_from(dir.join("absent.jsonl"));
+        assert!(frame(&a, 80, 24).contains("holds no event"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_month_the_ledger_starts_inside_says_so_at_every_size() {
+        let mut a = app();
+        let t = today(&a);
+        // The ledger starts on the 25th of an older month, with GiB days.
+        let mut first = t - 45;
+        while crate::usage::civil_from_days(first).2 != 25 {
+            first -= 1;
+        }
+        a.usage.days = (first..=t)
+            .map(|day| DayBucket {
+                day,
+                dl: 3 * (1 << 30) + (day - first) as u64 * 7_000_000,
+                ul: 200 * (1 << 20),
+            })
+            .collect();
+        a.usage.last_at = a.snap.as_ref().unwrap().generated_at;
+        a.open_list(ListKind::Ledger);
+        let months = ledger_months(&a);
+        for _ in 1..months.len() {
+            list_key(&mut a, K::Right, 20);
+        }
+        let (ym, days) = months.last().unwrap();
+        let total: u64 = days
+            .iter()
+            .filter_map(|d| d.bytes)
+            .map(|(x, y)| x + y)
+            .sum();
+        let (_, m, _) = crate::usage::civil_from_days(first);
+        let from = format!("{} from {m:02}-25", month_name(*ym));
+        let total = crate::ui::widgets::bytes(total);
+        for (w, h) in SIZES {
+            let f = frame(&a, w, h);
+            assert!(f.contains(&from), "{w}x{h}: {from}\n{f}");
+            assert!(f.contains(&total), "{w}x{h}: {total}\n{f}");
+        }
+    }
+
+    /// The screen row of the selected list row, by its text.
+    fn row_of(f: &str, text: &str) -> usize {
+        f.lines()
+            .position(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text} not drawn\n{f}"))
+    }
+
+    #[test]
+    fn a_new_event_moves_neither_the_selection_nor_the_window() {
+        let mut a = app();
+        a.event_log.clear();
+        for i in 0..60 {
+            a.log(LogLevel::Warn, format!("synthetic event {i:03}"));
+        }
+        a.open_list(ListKind::Events);
+        for _ in 0..5 {
+            list_key(&mut a, K::Down, 20);
+        }
+        let before = row_of(&frame(&a, 100, 28), "synthetic event 054");
+        for i in 60..63 {
+            a.log(LogLevel::Warn, format!("synthetic event {i:03}"));
+        }
+        let f = frame(&a, 100, 28);
+        assert_eq!(row_of(&f, "synthetic event 054"), before, "\n{f}");
+        let rows = list_rows(&a);
+        let at = selected(a.list.as_ref().unwrap(), &rows);
+        assert_eq!(rows[at].text, "synthetic event 054");
+    }
+
+    #[test]
+    fn an_event_that_leaves_the_log_leaves_the_selection_on_the_oldest() {
+        let mut a = app();
+        a.event_log.clear();
+        for i in 0..200 {
+            a.log(LogLevel::Warn, format!("synthetic event {i:03}"));
+        }
+        a.open_list(ListKind::Events);
+        for _ in 0..150 {
+            list_key(&mut a, K::Down, 20);
+        }
+        // The selected entry sinks to the last row, then leaves the log.
+        for i in 0..50 {
+            a.log(LogLevel::Warn, format!("newer event {i:03}"));
+        }
+        let rows = list_rows(&a);
+        assert_eq!(rows.len(), 200);
+        assert_eq!(selected(a.list.as_ref().unwrap(), &rows), 199);
+    }
+
+    #[test]
+    fn a_known_device_stays_selected_when_the_list_changes() {
+        let mut a = app();
+        with_known(&mut a, 10);
+        a.open_list(ListKind::Known);
+        for _ in 0..4 {
+            list_key(&mut a, K::Down, 20);
+        }
+        let mac = "02:00:00:00:09:04".to_string();
+        assert_eq!(
+            list_key(&mut a, K::Char('c'), 20),
+            Some(ListAction::Copy(mac.clone()))
+        );
+        // The router's list now opens with a new device.
+        let hosts = a.snap.as_mut().unwrap().known_hosts.as_mut().unwrap();
+        hosts.insert(
+            0,
+            KnownHost {
+                name: Some("known-new".into()),
+                ip: Some("192.0.2.200".into()),
+                mac: Some("02:00:00:00:09:ff".into()),
+            },
+        );
+        let rows = list_rows(&a);
+        let at = selected(a.list.as_ref().unwrap(), &rows);
+        assert_eq!(rows[at].cells[0], "known-04");
+        assert_eq!(
+            list_key(&mut a, K::Char('c'), 20),
+            Some(ListAction::Copy(mac))
+        );
+    }
+
+    #[test]
+    fn the_full_text_scrolls_to_its_end_and_enter_goes_back() {
+        let words: Vec<String> = (0..250).map(|i| format!("w{i:03}")).collect();
+        for (w, h) in [(60u16, 12u16), (80, 24)] {
+            let mut a = app();
+            a.event_log.clear();
+            a.log(LogLevel::Warn, words.join(" "));
+            a.open_list(ListKind::Events);
+            list_key(&mut a, K::Enter, 20);
+            assert!(a.list.as_ref().unwrap().full);
+            let more = |f: &str| f.lines().any(|l| l.contains('▼') && l.contains(" more"));
+            let first = frame(&a, w, h);
+            assert!(more(&first), "{w}x{h}: the rest is not announced\n{first}");
+            if w >= 80 {
+                assert!(first.contains("Enter back"), "{w}x{h}\n{first}");
+            }
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..200 {
+                let f = frame(&a, w, h);
+                for t in f.split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if t.len() == 4 && t.starts_with('w') {
+                        seen.insert(t.to_string());
+                    }
+                }
+                if !more(&f) {
+                    break;
+                }
+                let page = a.list_page.get();
+                list_key(&mut a, K::Down, page);
+            }
+            let missing: Vec<&String> = words.iter().filter(|x| !seen.contains(*x)).collect();
+            assert!(missing.is_empty(), "{w}x{h}: never shown {missing:?}");
+            list_key(&mut a, K::Enter, 20);
+            assert!(!a.list.as_ref().unwrap().full, "Enter goes back");
+        }
+        // Enter on an empty list does nothing.
+        let mut a = app();
+        a.event_log.clear();
+        a.open_list(ListKind::Events);
+        list_key(&mut a, K::Enter, 20);
+        assert!(!a.list.as_ref().unwrap().full);
     }
 
     #[test]

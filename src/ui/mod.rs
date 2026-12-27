@@ -820,6 +820,9 @@ fn draw_tabbar(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// The width from which the status row always names `: menu`.
+pub(crate) const MENU_COLUMNS: usize = 80;
+
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     // The keys come from the table rows that answer now, so the row never
@@ -836,19 +839,32 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         own
     };
     let joined = |parts: &[&str]| parts.iter().map(|p| format!(" · {p}")).collect::<String>();
-    // `i events` and `: menu` are discoverability, not a way out: the short
-    // tail keeps only the keys that leave or explain.
+    let width = area.width as usize;
+    // From MENU_COLUMNS on, `: menu` stands before `q quit` on every tab: the
+    // menu lists what the row has no room for. `i events` is discoverability
+    // and only shows where there is room for it; below MENU_COLUMNS the tail
+    // keeps only the keys that leave or explain.
+    let with_menu = width >= MENU_COLUMNS;
     let short_tail = joined(
         &tail
             .iter()
             .copied()
-            .filter(|p| *p != "i events" && *p != ": menu")
+            .filter(|p| *p != "i events" && (with_menu || *p != ": menu"))
             .collect::<Vec<_>>(),
     );
     if app.net.replay.is_some() {
-        let line = format!(" Replay{}{}", joined(&own), short_tail);
+        // The keys of the replay give way before its tail does.
+        let lead = " Replay";
+        let room = width.saturating_sub(lead.len() + short_tail.chars().count() + 3);
+        let own = hint_fit(&own.join(" · "), room);
+        let own = if own.is_empty() || room < 6 {
+            String::new()
+        } else {
+            format!(" · {own}")
+        };
+        let line = format!("{lead}{own}{short_tail}");
         f.render_widget(
-            Paragraph::new(Span::styled(truncate(&line, area.width as usize), t.dim)),
+            Paragraph::new(Span::styled(truncate(&line, width), t.dim)),
             area,
         );
         return;
@@ -975,14 +991,12 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let hint = own.join(" · ");
-    // The widest tail names the menu too; without room for it the tail is
-    // the one below, then the short one.
-    let menu_tail = joined(&tail);
+    // The tail with `i events` too, where it fits.
     let wide_tail = joined(
         &tail
             .iter()
             .copied()
-            .filter(|p| *p != ": menu")
+            .filter(|p| with_menu || *p != ": menu")
             .collect::<Vec<_>>(),
     );
     let hint_cols = if hint.is_empty() {
@@ -990,31 +1004,16 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     } else {
         hint.chars().count() + 3
     };
-    // On the redesigned tabs the whole hint outranks `i events`, and the wide
-    // tail also keeps the one spare column the line ends with. Bands, Network,
-    // Signal, Align and DNS keep their own status line: `i events` shows as
-    // soon as six columns of hint fit beside it.
-    let own_keys_first = matches!(
-        app.tab,
-        crate::app::Tab::Dashboard
-            | crate::app::Tab::Traffic
-            | crate::app::Tab::Clients
-            | crate::app::Tab::Sms
-            | crate::app::Tab::Device
-    );
-    let wide_room = |tail: &str| {
-        if own_keys_first {
-            used + hint_cols + tail.chars().count()
-        } else {
-            used + tail.chars().count() + 6
-        }
-    };
-    let width = area.width as usize;
-    // The menu's key takes no room from the section's own keys: it shows
-    // only where the whole hint fits beside it.
-    let tail = if width > used + hint_cols + menu_tail.chars().count() {
-        menu_tail.as_str()
-    } else if width > wide_room(&wide_tail) {
+    // The section's first key whole, with the `…` that says more follow and
+    // the separator before it: below this the hint is not drawn at all.
+    let first_cols = hint
+        .split(" · ")
+        .next()
+        .map_or(0, |k| k.chars().count() + 4);
+    // `i events` is the first to give way: it shows only where the whole
+    // hint fits beside it, with the one spare column the line ends with.
+    let wide_room = |tail: &str| used + hint_cols + tail.chars().count();
+    let tail = if width > wide_room(&wide_tail) {
         wide_tail.as_str()
     } else {
         global_tail
@@ -1022,7 +1021,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let available = (area.width as usize)
         .saturating_sub(used + tail.chars().count())
         .saturating_sub(1);
-    if !hint.is_empty() && available >= 20 {
+    if !hint.is_empty() && (available >= hint_cols || available >= first_cols) {
         // " · " costs three columns; the hint gets what is left, no more.
         let room = available.saturating_sub(3);
         spans.push(Span::styled(
@@ -4690,15 +4689,11 @@ mod tests {
             }
         }
 
-        // On a redesigned tab `i events` shows from the first width that
-        // holds the whole line plus its one spare column, and not before.
-        for tab in [
-            Tab::Dashboard,
-            Tab::Traffic,
-            Tab::Clients,
-            Tab::Sms,
-            Tab::Device,
-        ] {
+        // On every tab `i events` is the first to give way: it shows from
+        // the first width that holds the whole line, `: menu` included, plus
+        // its one spare column, and one column less keeps `: menu` without it.
+        let mut checked = 0;
+        for tab in Tab::ALL {
             app.select_tab(tab);
             let wide = render_to_string(&app, 300, 36);
             let line = wide
@@ -4710,41 +4705,26 @@ mod tests {
             if !line.contains("i events") {
                 continue;
             }
-            // The widest line names the menu too; `i events` holds on one
-            // step longer, in the line without it.
-            let full = line.clone();
-            let need = crate::ui::widgets::width_of(&full) as u16 + 1;
+            checked += 1;
+            let need = crate::ui::widgets::width_of(&line) as u16 + 1;
             let text = render_to_string(&app, need, 36);
             assert_eq!(
                 text.lines().last().unwrap_or_default().trim_end(),
-                full,
+                line,
                 "{tab:?} at {need} columns"
             );
-            let line = full.replace(" · : menu", "");
-            let need = crate::ui::widgets::width_of(&line) as u16 + 1;
-            let text = render_to_string(&app, need, 36);
-            let status = text.lines().last().unwrap_or_default().trim_end();
-            assert_eq!(status, line, "{tab:?} at {need} columns");
             let text = render_to_string(&app, need - 1, 36);
             let status = text.lines().last().unwrap_or_default();
             assert!(
-                !status.contains("i events"),
+                !status.contains("i events") && status.contains(": menu · q quit"),
                 "{tab:?} at {}: {status}",
                 need - 1
             );
         }
-
-        // The tabs outside the redesign keep `i events` ahead of their own
-        // keys: at 120 columns it is shown and the Bands hint is cut first.
-        for tab in [Tab::Bands, Tab::Network, Tab::Signal, Tab::Align, Tab::Dns] {
-            app.select_tab(tab);
-            let text = render_to_string(&app, 120, 36);
-            let status = text.lines().last().unwrap_or_default();
-            assert!(status.contains("i events"), "{tab:?}: {status}");
-            if tab == Tab::Bands {
-                assert!(status.contains("a apply…"), "{status}");
-            }
-        }
+        assert!(
+            checked >= 5,
+            "{checked} tabs reach `i events` at 300 columns"
+        );
 
         // A narrow terminal drops keys, never the global ones.
         app.select_tab(Tab::Bands);

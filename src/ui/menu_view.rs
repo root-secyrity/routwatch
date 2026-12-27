@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
 use crate::app::App;
-use crate::keys::{menu_rows, MenuMark, MenuRow};
+use crate::keys::{MenuMark, MenuRow};
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::widgets::width_of;
 use crate::viewers::{list_len, ListKind};
@@ -67,10 +67,17 @@ fn items(rows: &[MenuRow]) -> Vec<Item> {
     out
 }
 
-/// The size the menu asks for: the rows it listed at opening, each whole,
-/// with its headings.
-fn want(app: &App, rows: &[MenuRow], at_open: usize) -> (u16, u16) {
+/// The cells a list row's count may take as it changes while the menu is
+/// open, `9999 of 9999`.
+const COUNT_CELLS: usize = 12;
+
+/// The size the menu asks for when it opens: its rows, each whole, with its
+/// headings, and room for a list's count to grow.
+pub fn want(app: &App, rows: &[MenuRow]) -> (u16, u16) {
     let (mut kw, mut sw, mut tw) = (0, 0, width_of(ASKS));
+    if rows.iter().any(|r| matches!(r, MenuRow::List(_))) {
+        tw = tw.max(COUNT_CELLS);
+    }
     for r in rows {
         let (k, s, tag) = parts(app, r);
         kw = kw.max(width_of(&k));
@@ -82,7 +89,7 @@ fn want(app: &App, rows: &[MenuRow], at_open: usize) -> (u16, u16) {
     let line = 2 + kw + 2 + sw + 2 + tw;
     let w = (line + 4).max(44) as u16;
     let headings = items(rows).len() - rows.len();
-    let h = (at_open.max(1) + headings + 4) as u16;
+    let h = (rows.len().max(1) + headings + 4) as u16;
     (w, h)
 }
 
@@ -91,8 +98,8 @@ pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
         return;
     };
     let t = &app.theme;
-    let rows = menu_rows(app);
-    let rect = dialog::rect_for(body, want(app, &rows, menu.rows_at_open));
+    let rows = &menu.rows;
+    let rect = dialog::rect_for(body, menu.want);
     let room = dialog::room(rect);
     let width = dialog::text_width(rect);
     let kw = rows
@@ -100,7 +107,7 @@ pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
         .map(|r| width_of(&parts(app, r).0))
         .max()
         .unwrap_or(0);
-    let items = items(&rows);
+    let items = items(rows);
     // The window follows the selection: it starts where the selected row is
     // the last line in view.
     let at = items

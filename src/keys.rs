@@ -493,6 +493,27 @@ pub enum MenuRow {
     Key(&'static KeyEntry),
 }
 
+impl PartialEq for MenuRow {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (MenuRow::List(a), MenuRow::List(b)) => a == b,
+            (MenuRow::Key(a), MenuRow::Key(b)) => std::ptr::eq(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MenuRow {}
+
+impl std::fmt::Debug for MenuRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MenuRow::List(k) => write!(f, "List({k:?})"),
+            MenuRow::Key(e) => write!(f, "Key({})", e.keys),
+        }
+    }
+}
+
 impl MenuRow {
     /// The command's row of the table; none for a list.
     pub fn entry(self) -> Option<&'static KeyEntry> {
@@ -820,6 +841,14 @@ fn events_list(a: &App) -> bool {
 }
 fn list_events(a: &App) -> bool {
     events_list(a) && list_browsing(a)
+}
+/// The events list on its rows, with a row to open.
+fn events_listed(a: &App) -> bool {
+    list_events(a) && !crate::viewers::list_rows(a).is_empty()
+}
+/// One event's whole text is on screen.
+fn list_full(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.full)
 }
 fn list_known(a: &App) -> bool {
     open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::Known)
@@ -1194,16 +1223,18 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Typed], "a letter", Layers(&[KeyLayer::Menu]), "", "run that command", "the key of a command runs it, as Enter on its row does; Tab and the digits do nothing here")
         .in_replay(),
     // --- a list ---
+    // The list's own keys lead after the way out and the move, so a narrow
+    // window line keeps them before the paging keys.
     row(&[ESC], "Esc", Layers(&[KeyLayer::List]), "Esc close", "close", "close the full text first, then the list")
         .in_replay(),
     row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::List]), "↑/↓ move", "move", "move the selected row; a row that arrives does not move it")
         .when(list_browsing)
         .in_replay(),
-    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::List]), "PgUp/PgDn page", "a page", "move the selection one window")
-        .when(list_browsing)
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::List]), "↑/↓ scroll", "scroll", "scroll the full text a line")
+        .when(list_full)
         .in_replay(),
-    row(&[Code(KeyCode::Home), Code(KeyCode::End)], "Home / End", Layers(&[KeyLayer::List]), "Home/End ends", "first / last row", "the first or the last row")
-        .when(list_browsing)
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter back", "back to the list", "leave the full text for the list")
+        .when(list_full)
         .in_replay(),
     row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::List]), "←/→ month", "newer / older month", "a newer or an older month of the ledger")
         .when(list_ledger)
@@ -1217,11 +1248,16 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('/')], "/", Layers(&[KeyLayer::List]), "/ search", "search", "search the rows, any case; Enter keeps it, Esc puts the last one back")
         .when(list_searchable)
         .in_replay(),
-    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter full text", "full text", "the selected event's whole text, and back to the list")
-        .when(events_list)
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter full text", "full text", "the selected event's whole text; nothing on an empty list")
+        .when(events_listed)
         .in_replay(),
     row(&[Key('c')], "c", Layers(&[KeyLayer::List]), "c copy MAC", "copy the MAC", "copy the MAC of the selected device, as c does in Clients")
         .when(list_known)
+        .in_replay(),
+    row(&[Code(KeyCode::PageUp), Code(KeyCode::PageDown)], "PgUp / PgDn", Layers(&[KeyLayer::List]), "PgUp/PgDn page", "a page", "move the selection one window, or scroll the full text one")
+        .in_replay(),
+    row(&[Code(KeyCode::Home), Code(KeyCode::End)], "Home / End", Layers(&[KeyLayer::List]), "Home/End ends", "first / last row", "the first or the last row")
+        .when(list_browsing)
         .in_replay(),
     // --- help ---
     // Closing and the sections lead: a narrow status row keeps its first hints.

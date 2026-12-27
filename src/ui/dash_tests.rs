@@ -305,7 +305,7 @@ fn every_key_that_existed_still_works() {
             "{key} left the dashboard hints: {hints}"
         );
     }
-    let frame = render_to_string(&app(4), 200, 50);
+    let frame = render_to_string(&app(4), 212, 50);
     for key in [
         "v view",
         "r refresh",

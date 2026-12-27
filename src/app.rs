@@ -3727,10 +3727,9 @@ impl App {
     /// `:` on the screen: the menu of this tab's lists and commands, on its
     /// first row.
     pub fn open_menu(&mut self) {
-        self.menu = Some(crate::viewers::MenuState {
-            sel: 0,
-            rows_at_open: crate::keys::menu_rows(self).len(),
-        });
+        let rows = crate::keys::menu_rows(self);
+        let want = crate::ui::menu_view::want(self, &rows);
+        self.menu = Some(crate::viewers::MenuState { sel: 0, rows, want });
     }
 
     pub fn open_input(&mut self, kind: InputKind) {

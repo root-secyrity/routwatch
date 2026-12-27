@@ -32,12 +32,16 @@ page in view, explains every figure and searches itself**
 - **`:` opens the menu of the section's commands** (full view, live and in a replay), built from
   the key table: each row names its key and what it does, and `asks first` marks a command that
   reviews or asks before anything is sent or deleted. `Enter`, or the command's own key, closes
-  the menu and presses that key, through the same confirmations as a direct press. The status
-  row names `: menu` where it fits beside the section's own keys.
+  the menu and presses that key, through the same confirmations as a direct press. The menu
+  keeps the rows it opened with until it closes. From 80 columns the status row names `: menu`
+  before `q quit` on every tab, live and in a replay; `i events` gives way first, then the
+  section's keys from the last.
 - **The menu opens the whole of a panel that shows a part**: every day the usage ledger keeps
-  (a month a page, newest first, with the month's total and its days read in full), this
-  session's events or the saved event log (read when chosen, never written; `f` filters by level
-  or kind, `/` searches, `Enter` shows a whole message), and every known device that is not
+  (a month a page, newest first, with the month's total and its days read in full; a month the
+  ledger starts inside says `from MM-DD` beside its name), this session's events or the saved
+  event log (read when chosen, never written; a log that cannot be read says why, and damaged
+  rows are counted; `f` filters by level or kind, `/` searches, `Enter` shows a whole message,
+  which scrolls), and every known device that is not
   connected (`/` searches, `c` copies the MAC). A panel that hides rows says how many in its
   title, `34 of 118 · : opens`. A list asks nothing of the router.
 

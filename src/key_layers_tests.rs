@@ -872,6 +872,9 @@ fn list_contexts() -> Vec<Ctx> {
         }),
         ctx("events list full text", |a| {
             with_events(a, 3);
+            // Longer than the window, so the text has lines to scroll to.
+            let long: Vec<String> = (0..400).map(|i| format!("word{i}")).collect();
+            a.log(routwatch::app::LogLevel::Warn, long.join(" "));
             a.open_list(ListKind::Events);
             let (tx, _rx) = channel();
             press(a, &tx, key(KeyCode::Enter));
@@ -2029,4 +2032,123 @@ fn a_panel_names_the_rows_it_hides() {
     assert_eq!(t, "LEDGER · local · 9 of 200 · : opens");
     let t = routwatch::ui::dialog::with_hint(&["LEDGER", "local", "per day"], 9, 200, 36);
     assert_eq!(t, "LEDGER · 9 of 200 · : opens");
+}
+
+// --- round 4 review: I1, I4, I5 ---
+
+/// From 80 columns on, every tab names `: menu` just before `q quit`, live
+/// and in a replay; the section's keys and `i events` give it the room.
+#[test]
+fn the_menu_key_shows_from_80_columns_on_every_tab() {
+    for replay in [false, true] {
+        for tab in Tab::ALL {
+            for w in [80u16, 100, 120, 160] {
+                let mut a = rich();
+                if replay {
+                    a.net.replay = Some(0);
+                }
+                a.select_tab(tab);
+                let row = status_row(&a, w, 40);
+                assert!(
+                    row.trim_end().ends_with(": menu · q quit · ? help"),
+                    "{tab:?} {w} replay={replay}: {row}"
+                );
+                // `i events` gives way before the section's first key does.
+                let (own, _) = keys::status_hints(&a);
+                if row.contains("i events") {
+                    assert!(row.contains(own[0]), "{tab:?} {w}: {row}");
+                }
+            }
+        }
+    }
+}
+
+/// A list's own keys come right after `Esc` and the move, before the paging
+/// keys; from 80 columns every one of them is on the window's last line.
+#[test]
+fn a_list_names_its_own_keys_before_paging() {
+    let (tx, _rx) = channel();
+    let cases: [(&str, Tab, ListKind, &[&str]); 3] = [
+        ("ledger", Tab::Traffic, ListKind::Ledger, &["←/→ month"]),
+        (
+            "events",
+            Tab::Dashboard,
+            ListKind::Events,
+            &["←/→ source", "f filter", "/ search", "Enter full text"],
+        ),
+        (
+            "known",
+            Tab::Clients,
+            ListKind::Known,
+            &["/ search", "c copy MAC"],
+        ),
+    ];
+    for (w, h) in [(60u16, 12u16), (80, 24), (100, 28), (120, 40), (212, 68)] {
+        for (name, tab, kind, own) in cases {
+            let mut a = rich();
+            with_events(&mut a, 40);
+            with_days(&mut a, 70);
+            a.select_tab(tab);
+            press(&mut a, &tx, ch(':'));
+            a.open_list(kind);
+            let frame = routwatch::ui::render_to_string(&a, w, h);
+            let line = frame
+                .lines()
+                .find(|l| l.contains("Esc close"))
+                .unwrap_or_else(|| panic!("{name} {w}x{h}: no key line\n{frame}"));
+            let shown: Vec<&&str> = own.iter().filter(|k| line.contains(**k)).collect();
+            if w >= 80 || line.contains("PgUp/PgDn") {
+                assert_eq!(shown.len(), own.len(), "{name} {w}x{h}: {line}");
+            } else {
+                assert!(line.contains(own[0]), "{name} {w}x{h}: {line}");
+            }
+        }
+    }
+}
+
+/// The menu keeps the rows and the size it opened with: a command that
+/// stops answering while it is open stays where it was, and Enter on it does
+/// what its key does now.
+#[test]
+fn the_menu_keeps_its_rows_while_it_is_open() {
+    let (tx, _rx) = channel();
+    let setup = |a: &mut App| {
+        net(1, routwatch::network::view::TopoView::Map)(a);
+    };
+    let mut a = rich();
+    setup(&mut a);
+    a.speed_running = true;
+    press(&mut a, &tx, ch(':'));
+    let rows = keys::menu_rows(&a);
+    let at = rows
+        .iter()
+        .position(|r| r.entry().is_some_and(|e| e.keys == "x"))
+        .expect("x is in the menu");
+    for _ in 0..at {
+        press(&mut a, &tx, ch('j'));
+    }
+    let corner = |f: &str| {
+        f.lines()
+            .enumerate()
+            .find_map(|(y, l)| l.find("┌ MENU").map(|x| (y, l[..x].chars().count())))
+            .expect("the menu is drawn")
+    };
+    let before = routwatch::ui::render_to_string(&a, 120, 40);
+    // The speed test ends while the menu is open.
+    a.speed_running = false;
+    let after = routwatch::ui::render_to_string(&a, 120, 40);
+    assert_eq!(corner(&after), corner(&before), "the window moved\n{after}");
+    let marked = after
+        .lines()
+        .find(|l| l.contains("› "))
+        .unwrap_or_else(|| panic!("no selected row\n{after}"));
+    assert!(marked.contains("cancel the runs"), "{marked}");
+    press(&mut a, &tx, key(KeyCode::Enter));
+    let mut direct = rich();
+    setup(&mut direct);
+    press(&mut direct, &tx, ch('x'));
+    assert_eq!(
+        a.notice.as_ref().map(|n| n.0.clone()),
+        direct.notice.as_ref().map(|n| n.0.clone())
+    );
 }

@@ -4372,7 +4372,7 @@ fn list_step(app: &mut App, code: KeyCode) {
 /// closes the menu and comes back as the key to press, for the caller's own
 /// handler (the live screen's or the replay's).
 fn menu_step(app: &mut App, k: KeyEvent) -> Option<KeyEvent> {
-    let rows = routwatch::keys::menu_rows(app);
+    let rows = app.menu.as_ref()?.rows.clone();
     let menu = app.menu.as_mut()?;
     match normalise_key(k.code) {
         KeyCode::Esc | KeyCode::Char(':') => app.menu = None,
