@@ -217,7 +217,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-/// The Save line of the settings, after the five settings a key changes.
+/// The Save line of the settings, after the settings a key changes.
 pub const SETTINGS_SAVE: usize = 5;
 
 /// In-app settings: appearance and polling only - this window never touches

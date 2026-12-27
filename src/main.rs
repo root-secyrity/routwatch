@@ -5272,7 +5272,7 @@ fn start_ping(app: &mut App, tx: &Sender<WorkerCmd>, host: String) {
     app.note(format!("pinging {host}…"));
     app.ping_hosts.retain(|h| *h != host);
     app.ping_hosts.insert(0, host);
-    app.ping_hosts.truncate(4);
+    app.ping_hosts.truncate(routwatch::app::PING_HOSTS);
 }
 
 fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {

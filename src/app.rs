@@ -654,18 +654,21 @@ impl SortKey {
     }
 }
 
+/// The hosts `App::ping_hosts` keeps.
+pub const PING_HOSTS: usize = 4;
+
+/// A one-line text prompt. A kind no key opens stays, because the published
+/// crate exposes this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
     /// A probe host typed alone. No key opens it: the run form on `u` asks
-    /// for the host with its protocol and mode. It stays in the public enum
-    /// the published crate exposes.
+    /// for the host with its protocol and mode.
     Target,
-    /// No key opens it: `p` opens the ping form. It stays in the public enum
-    /// the published crate exposes.
+    /// No key opens it: `p` opens the ping form.
     PingHost,
     Dns,
     /// The name the DNS measurement asks for. No key opens it: `n` opens the
-    /// DNS form. It stays in the public enum the published crate exposes.
+    /// DNS form.
     DnsTestName,
     /// Type the word that unlocks the restart. Never a keystroke.
     RestartConfirm,
@@ -999,8 +1002,8 @@ pub struct App {
     pub dns: crate::network::dns::DnsSession,
     pub bars: crate::ui::kitty::SpacedBars,
     pub ping: Option<PingOutcome>,
-    /// The hosts pinged in this session, newest first, four at most: the
-    /// ping form offers them. Never written to a file.
+    /// The hosts pinged in this session, newest first, at most `PING_HOSTS`:
+    /// the ping form offers them. Never written to a file.
     pub ping_hosts: Vec<String>,
     /// Owner of the TUI ping run.
     pub ping_runs: crate::network::RunLedger,

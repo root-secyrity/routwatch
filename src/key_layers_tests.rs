@@ -3084,14 +3084,30 @@ fn the_ping_form_pings_the_chosen_host() {
     );
     assert!(got[1].contains("\"192.0.2.7\""), "{got:?}");
     assert_eq!(a.ping_hosts, ["192.0.2.7", "1.1.1.1"]);
+    for i in 0..9 {
+        press(&mut a, &tx, ch('p'));
+        while !routwatch::viewers::form_typing(&a) {
+            press(&mut a, &tx, key(KeyCode::Down));
+        }
+        for c in format!("192.0.2.{}", 20 + i).chars() {
+            press(&mut a, &tx, ch(c));
+        }
+        press(&mut a, &tx, key(KeyCode::Enter));
+    }
+    assert_eq!(a.ping_hosts.len(), routwatch::app::PING_HOSTS);
+    assert_eq!(a.ping_hosts[0], "192.0.2.28");
+    let _ = sent(&rx);
     // The session's hosts come back, the default first.
     press(&mut a, &tx, ch('p'));
     assert_eq!(a.form.as_ref().and_then(|f| f.text(0)), Some("1.1.1.1"));
     press(&mut a, &tx, key(KeyCode::Esc));
-    let mut bad: Vec<KeyEvent> = vec![key(KeyCode::Down); 2];
-    bad.extend("-x".chars().map(ch));
-    bad.push(key(KeyCode::Enter));
-    ping(&mut a, &bad);
+    press(&mut a, &tx, ch('p'));
+    while !routwatch::viewers::form_typing(&a) {
+        press(&mut a, &tx, key(KeyCode::Down));
+    }
+    for k in [ch('-'), ch('x'), key(KeyCode::Enter)] {
+        press(&mut a, &tx, k);
+    }
     assert!(a.form.as_ref().is_some_and(|f| f.error.is_some()));
     press(&mut a, &tx, key(KeyCode::Esc));
     assert!(a.form.is_none());
