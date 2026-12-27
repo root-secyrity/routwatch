@@ -1749,7 +1749,7 @@ fn outcome(c: &Ctx, keys: &[KeyEvent]) -> Outcome {
     }
     // A dump's file name and a notice carry the second they were made in,
     // and the header the time a poll took: a run of digits is one mark, so
-    // 999 and 1000 read alike.
+    // two times of different digit widths read alike.
     let no_digits = |s: String| {
         let mut out = String::with_capacity(s.len());
         for c in s.chars() {
@@ -2406,8 +2406,7 @@ fn run_state(a: &App) -> impl PartialEq + std::fmt::Debug {
 
 /// Start in the run form does what the keys did: `u` and a host with Enter,
 /// `o` when the protocol differs, `m` to the mode, then Enter. For a stored
-/// host and a new one, both protocols and every mode, on loopback only; a
-/// new host on the other protocol stores that protocol alone.
+/// host and a new one, both protocols and every mode, on loopback only.
 #[test]
 fn form_start_is_the_old_route() {
     for host in ["127.0.0.1", "127.0.0.2"] {
@@ -2451,8 +2450,7 @@ fn form_start_is_the_old_route() {
                 press(&mut by_keys, &tx, key(KeyCode::Enter));
 
                 if host == "127.0.0.2" && tcp {
-                    // The keys pass through the selected protocol before `o`;
-                    // the form stores the protocol asked for alone.
+                    // a_new_host_stores_its_protocol_only guards this case.
                     let ids: Vec<String> = by_form
                         .net
                         .streams()

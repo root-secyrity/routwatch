@@ -180,7 +180,7 @@ fn buttons_text(f: &FormState) -> String {
 
 /// The rows an error takes under its field, kept from the opening so an
 /// error never moves the buttons; `every_form_error_is_whole` holds every
-/// refusal the run form shows to them at the narrowest width.
+/// refusal the run form shows, to its last word, at every size.
 pub const ERROR_ROWS: usize = 5;
 
 /// The form's lines in order, the index of the line the focus is on, and
@@ -585,8 +585,8 @@ mod tests {
             .collect()
     }
 
-    /// A new host on the other protocol stores that protocol alone and
-    /// removes one stream at most.
+    /// Checks `NetworkView::target_as`: one protocol stored, at most one
+    /// stream dropped.
     #[test]
     fn a_new_host_stores_its_protocol_only() {
         use crate::network::store::STREAMS;
@@ -609,8 +609,7 @@ mod tests {
         a.net.cancel();
     }
 
-    /// A start the engine refuses leaves the stored streams, the selection
-    /// and the mode as they were, before Esc and after it.
+    /// Guards the rule stated on `latency_run`, before Esc and after it.
     #[test]
     fn a_refused_start_changes_nothing() {
         use crate::network::store::STREAMS;
