@@ -660,6 +660,8 @@ pub enum InputKind {
     /// for the host with its protocol and mode. It stays in the public enum
     /// the published crate exposes.
     Target,
+    /// No key opens it: `p` opens the ping form. It stays in the public enum
+    /// the published crate exposes.
     PingHost,
     Dns,
     /// The name the DNS measurement asks for. No key opens it: `n` opens the
@@ -997,6 +999,9 @@ pub struct App {
     pub dns: crate::network::dns::DnsSession,
     pub bars: crate::ui::kitty::SpacedBars,
     pub ping: Option<PingOutcome>,
+    /// The hosts pinged in this session, newest first, four at most: the
+    /// ping form offers them. Never written to a file.
+    pub ping_hosts: Vec<String>,
     /// Owner of the TUI ping run.
     pub ping_runs: crate::network::RunLedger,
     pub client_sort: SortKey,
@@ -1278,6 +1283,7 @@ impl App {
             bands_initialised: false,
             input: None,
             ping: None,
+            ping_hosts: Vec::new(),
             net: Default::default(),
             dns: Default::default(),
             bars: Default::default(),

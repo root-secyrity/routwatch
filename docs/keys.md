@@ -52,7 +52,7 @@ to paste here.
 | `?` | any view; replay too | open this help on the page in view; All keys lists every key |
 | `:` | any tab, full view; replay too | open the menu of this tab's commands; Enter or a command's key runs it |
 | `i` | any view | open the event feed: the session log, newest first |
-| `p` | any view | ping a host from this machine, not through the router (SMS keeps p for its pages) |
+| `p` | any view | ping a host from this machine, not through the router, chosen in a form (SMS keeps p for its pages) |
 | `e` | any view | write a Markdown report of the last sample (SMS and Device keep e for their extras) |
 | `v` | any view | cycle the view: full, gauges, lite, dense |
 | `l` | any view | toggle lite and return to the view you came from |

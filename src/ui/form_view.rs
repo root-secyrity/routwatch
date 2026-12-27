@@ -23,7 +23,7 @@ const NOTE_INDENT: usize = 3;
 pub fn note_rows(kind: FormKind) -> usize {
     match kind {
         FormKind::LatencyRun => 2,
-        FormKind::DnsName => 0,
+        FormKind::DnsName | FormKind::Ping => 0,
     }
 }
 
@@ -65,7 +65,7 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
             let about = crate::viewers::mode_about(mode);
             vec![(RUN_HOST, replaces), (RUN_MODE, about)]
         }
-        FormKind::DnsName => Vec::new(),
+        FormKind::DnsName | FormKind::Ping => Vec::new(),
     }
 }
 
@@ -231,7 +231,7 @@ const TYPE_ANOTHER: &str = "type another…";
 fn explained(kind: FormKind) -> Option<(Vec<String>, String)> {
     use crate::network::dns::MAX_QUERIES;
     match kind {
-        FormKind::LatencyRun => None,
+        FormKind::LatencyRun | FormKind::Ping => None,
         FormKind::DnsName => Some((
             vec![
                 "About".into(),
@@ -683,7 +683,13 @@ mod tests {
                     let refused = form_refusals(FormKind::DnsName)[2].clone();
                     a.form.as_mut().unwrap().error = Some((0, refused));
                     dns.push(("DNS error".into(), frame(&a, w, h)));
-                    for frames in [frames, dns] {
+                    a.ping_hosts = vec!["a".repeat(64)];
+                    a.open_form(FormKind::Ping);
+                    let mut ping = vec![("ping".to_string(), frame(&a, w, h))];
+                    a.form.as_mut().unwrap().error =
+                        Some((0, form_refusals(FormKind::Ping)[3].clone()));
+                    ping.push(("ping error".into(), frame(&a, w, h)));
+                    for frames in [frames, dns, ping] {
                         let rect = frames[0].1 .0;
                         for (name, (at, rows)) in &frames {
                             assert_eq!(*at, rect, "{what} {name}: the box moved");
@@ -869,6 +875,7 @@ mod tests {
         for (kind, fields) in [
             (FormKind::LatencyRun, &[0usize, 2][..]),
             (FormKind::DnsName, &[0][..]),
+            (FormKind::Ping, &[0][..]),
         ] {
             for (w, h) in SIZES {
                 for msg in &form_refusals(kind) {

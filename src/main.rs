@@ -5237,6 +5237,17 @@ fn help_key(app: &mut App, code: KeyCode) -> bool {
     true
 }
 
+/// Ping `host` from this machine, checked already, and keep it first among
+/// the session's hosts.
+fn start_ping(app: &mut App, tx: &Sender<WorkerCmd>, host: String) {
+    let run = app.ping_runs.begin();
+    let _ = tx.send(WorkerCmd::Ping(run, host.clone()));
+    app.note(format!("pinging {host}…"));
+    app.ping_hosts.retain(|h| *h != host);
+    app.ping_hosts.insert(0, host);
+    app.ping_hosts.truncate(4);
+}
+
 fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     use routwatch::keys::{self, Admit, KeyLayer};
     // Ctrl+C leaves from every window, a text field included. A write in
@@ -5293,9 +5304,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
                             if let Err(e) = routwatch::network::probe::validate_target(&value) {
                                 app.note(e);
                             } else {
-                                let run = app.ping_runs.begin();
-                                let _ = tx.send(WorkerCmd::Ping(run, value.clone()));
-                                app.note(format!("pinging {value}…"));
+                                start_ping(app, tx, value);
                             }
                         }
                         InputKind::Dns => {
@@ -5346,12 +5355,16 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
     // `q` leaves every other window the table lets it reach; a form's text
     // field takes it as a letter, so the form reads its keys first.
     if layer == KeyLayer::Form {
-        if routwatch::viewers::form_typing(app) {
-            routwatch::viewers::form_key(app, k.code);
+        let act = if routwatch::viewers::form_typing(app) {
+            routwatch::viewers::form_key(app, k.code)
         } else if code == KeyCode::Char('q') {
             app.quit = true;
+            None
         } else {
-            routwatch::viewers::form_key(app, code);
+            routwatch::viewers::form_key(app, code)
+        };
+        if let Some(routwatch::viewers::FormAction::Ping(host)) = act {
+            start_ping(app, tx, host);
         }
         return;
     }
@@ -5527,7 +5540,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             let _ = tx.send(WorkerCmd::Pause(app.paused));
         }
         KeyCode::Char('p') if app.tab != Tab::Sms => {
-            app.open_input(InputKind::PingHost);
+            app.open_form(routwatch::viewers::FormKind::Ping);
         }
         // --- Traffic / DNS tab ---
         // A router that hides its DNS setting would refuse the write, so the
@@ -8408,19 +8421,24 @@ mod key_tests {
 
     #[test]
     fn network_phase2() {
-        // The ping prompt refuses an option-like target before any command.
+        // The ping form refuses an option-like target before any command.
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = bare_app();
         app.select_tab(Tab::Network);
         handle_key(&mut app, key(KeyCode::Char('p')), &tx);
-        app.input.as_mut().expect("the ping prompt").value = "-W".into();
+        handle_key(&mut app, key(KeyCode::Down), &tx);
+        for c in "-W".chars() {
+            handle_key(&mut app, key(KeyCode::Char(c)), &tx);
+        }
         handle_key(&mut app, key(KeyCode::Enter), &tx);
         assert!(rx.try_recv().is_err(), "no ping command for an option");
         assert_eq!(app.ping_runs.current(), None, "no run was opened");
+        let error = app.form.as_ref().and_then(|f| f.error.clone());
         assert!(
-            app.live_notice().unwrap_or("").contains("refusing target"),
-            "{:?}",
-            app.live_notice()
+            error
+                .as_ref()
+                .is_some_and(|e| e.1.contains("refusing target")),
+            "{error:?}"
         );
     }
 
@@ -8540,22 +8558,23 @@ mod key_tests {
         let mut app = bare_app();
         app.select_tab(Tab::Network);
         handle_key(&mut app, key(KeyCode::Char('p')), &tx);
+        handle_key(&mut app, key(KeyCode::Down), &tx);
         assert!(
-            app.input.is_some(),
-            "p must open the ping prompt on Network"
+            routwatch::viewers::form_typing(&app),
+            "p must open the ping form on Network, its typed line takes letters"
         );
 
         let before = app.theme.id.clone();
         handle_key(&mut app, key(KeyCode::Char('t')), &tx);
         assert_eq!(app.theme.id, before, "typing must not cycle the theme");
         let typed = app
-            .input
+            .form
             .as_ref()
-            .map(|i| i.value.clone())
+            .and_then(|f| f.text(0))
             .unwrap_or_default();
         assert!(
             typed.ends_with('t'),
-            "the letter belongs to the prompt, got {typed:?}"
+            "the letter belongs to the form, got {typed:?}"
         );
     }
 
@@ -8568,10 +8587,7 @@ mod key_tests {
             let mut app = bare_app();
             app.select_tab(tab);
             handle_key(&mut app, key(KeyCode::Char('p')), &tx);
-            assert!(
-                app.input.is_some(),
-                "p must open the ping prompt on {tab:?}"
-            );
+            assert!(app.form.is_some(), "p must open the ping form on {tab:?}");
             assert!(!app.paused, "p must not pause on {tab:?}");
         }
 
@@ -8581,7 +8597,7 @@ mod key_tests {
             app.select_tab(tab);
             handle_key(&mut app, shift_key('p'), &tx);
             assert!(app.paused, "P must pause on {tab:?}");
-            assert!(app.input.is_none(), "P must not open a prompt on {tab:?}");
+            assert!(app.form.is_none(), "P must not open a form on {tab:?}");
         }
     }
 

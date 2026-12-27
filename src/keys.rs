@@ -971,7 +971,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
         .tail(1),
-    row(&[Plain('p')], "p", Global, "p ping host", "ping a host", "ping a host from this machine, not through the router (SMS keeps p for its pages)")
+    row(&[Plain('p')], "p", Global, "p ping host", "ping a host", "ping a host from this machine, not through the router, chosen in a form (SMS keeps p for its pages)")
         .when(not_sms),
     row(&[Key('e')], "e", Global, "e report", "Markdown report", "write a Markdown report of the last sample (SMS and Device keep e for their extras)")
         .when(report_tab),

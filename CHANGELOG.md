@@ -70,6 +70,10 @@ page in view, explains every figure and searches itself**
   and measures with it, `Set name only` keeps it; a refusal (a preview, a speed test, a run in
   progress, a name that is not one) shows in the form and changes nothing. The form says the run
   sends at most 32 queries and writes nothing to the router. `m` still measures at once.
+- **`p` opens the ping form**: the host it offered, the hosts pinged in this session (four at
+  most, kept for the session only) and a line to type another, then `Ping`. The command, the
+  check of the host and where the result shows are as they were; a refused host stays in the
+  form under its line.
 
 ### Changed
 

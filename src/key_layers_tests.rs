@@ -940,6 +940,10 @@ fn form_contexts() -> Vec<Ctx> {
             a.dns.name = "lab.example".into();
             a.open_form(FormKind::DnsName);
         }),
+        ctx("ping form", |a| {
+            a.ping_hosts = vec!["192.0.2.7".into()];
+            a.open_form(FormKind::Ping);
+        }),
         ctx("targets list", |a| {
             targets(a);
             a.open_list(ListKind::ProbeTargets);
@@ -3032,4 +3036,45 @@ fn m4_an_hour_reads_1_h() {
     for text in [menu, choice] {
         assert!(text.contains("1 h") && !text.contains("1.0h"), "{text}");
     }
+}
+
+/// `p` opens the ping form; Ping sends the one command the prompt sent, for
+/// the host chosen or typed, and a refused or closed form sends nothing.
+#[test]
+fn the_ping_form_pings_the_chosen_host() {
+    let (tx, rx) = channel();
+    let mut a = rich();
+    let ping = |a: &mut App, keys: &[KeyEvent]| {
+        press(a, &tx, ch('p'));
+        assert_eq!(a.form.as_ref().map(|f| f.kind), Some(FormKind::Ping));
+        for k in keys {
+            press(a, &tx, *k);
+        }
+    };
+    ping(&mut a, &[key(KeyCode::Enter)]);
+    let mut typed: Vec<KeyEvent> = vec![key(KeyCode::Down)];
+    typed.extend("192.0.2.7".chars().map(ch));
+    typed.push(key(KeyCode::Enter));
+    ping(&mut a, &typed);
+    assert_eq!(a.live_notice(), Some("pinging 192.0.2.7…"));
+    let got = sent(&rx);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[0].contains("Ping(") && got[0].contains("\"1.1.1.1\""),
+        "{got:?}"
+    );
+    assert!(got[1].contains("\"192.0.2.7\""), "{got:?}");
+    assert_eq!(a.ping_hosts, ["192.0.2.7", "1.1.1.1"]);
+    // The session's hosts come back, the default first.
+    press(&mut a, &tx, ch('p'));
+    assert_eq!(a.form.as_ref().and_then(|f| f.text(0)), Some("1.1.1.1"));
+    press(&mut a, &tx, key(KeyCode::Esc));
+    let mut bad: Vec<KeyEvent> = vec![key(KeyCode::Down); 2];
+    bad.extend("-x".chars().map(ch));
+    bad.push(key(KeyCode::Enter));
+    ping(&mut a, &bad);
+    assert!(a.form.as_ref().is_some_and(|f| f.error.is_some()));
+    press(&mut a, &tx, key(KeyCode::Esc));
+    assert!(a.form.is_none());
+    assert_eq!(sent(&rx), Vec::<String>::new());
 }

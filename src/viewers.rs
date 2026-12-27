@@ -38,6 +38,15 @@ pub enum FormKind {
     LatencyRun,
     /// The DNS test name, to measure with or only to keep.
     DnsName,
+    /// A host to ping from this machine.
+    Ping,
+}
+
+/// What a form's button leaves for the caller that holds the worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormAction {
+    /// Ping this host, checked already.
+    Ping(String),
 }
 
 /// One field of a form.
@@ -196,13 +205,12 @@ pub fn form_typing(a: &App) -> bool {
 }
 
 /// A key in the open form. Esc and the last button close it with no trace;
-/// another button is handed to its kind.
-pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
+/// another button is handed to its kind, and what it leaves for the worker
+/// comes back.
+pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option<FormAction> {
     use ratatui::crossterm::event::KeyCode as K;
     let typing = form_typing(a);
-    let Some(f) = a.form.as_mut() else {
-        return;
-    };
+    let f = a.form.as_mut()?;
     if !matches!(code, K::Char(_)) || !typing {
         f.fresh = false;
     }
@@ -215,7 +223,7 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
             if b + 1 >= f.buttons.len() {
                 a.form = None;
             } else {
-                form_button(a, b);
+                return form_button(a, b);
             }
         }
         K::Up => f.walk(false),
@@ -270,6 +278,7 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
         }
         _ => {}
     }
+    None
 }
 
 /// The byte offset of character `i` of `s`, or its end.
@@ -286,17 +295,26 @@ fn clear_error(f: &mut FormState, field: usize) {
 
 /// A button other than the closing one. A refusal stays in the form, under
 /// the field it is about.
-fn form_button(a: &mut App, button: usize) {
-    let Some(kind) = a.form.as_ref().map(|f| f.kind) else {
-        return;
-    };
+fn form_button(a: &mut App, button: usize) -> Option<FormAction> {
+    let kind = a.form.as_ref()?.kind;
     let done = match kind {
         FormKind::LatencyRun => latency_run(a, button == 0),
         FormKind::DnsName => dns_name(a, button == 0),
+        FormKind::Ping => {
+            let host = a.form.as_ref()?.text(0)?.trim().to_string();
+            match crate::network::probe::validate_target(&host) {
+                Ok(()) => {
+                    a.form = None;
+                    return Some(FormAction::Ping(host));
+                }
+                Err(e) => Err((0, e)),
+            }
+        }
     };
     if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
         f.error = Some(e);
     }
+    None
 }
 
 /// The DNS form's Measure (`measure`) or Set name only. The name passes
@@ -398,6 +416,29 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
                 vec!["Measure", "Set name only", "Cancel"],
             )
         }
+        FormKind::Ping => {
+            // The host p offered, then the others pinged in this session.
+            let first = a
+                .ping
+                .as_ref()
+                .map_or("1.1.1.1".to_string(), |p| p.host.clone());
+            let mut options = vec![first.clone()];
+            options.extend(a.ping_hosts.iter().filter(|h| **h != first).cloned());
+            options.truncate(5);
+            FormState::new(
+                kind,
+                "Ping a host",
+                vec![FormField::Pick {
+                    label: "Host",
+                    options,
+                    chosen: 0,
+                    value: String::new(),
+                    cursor: 0,
+                    cap: FORM_TEXT_CAP,
+                }],
+                vec!["Ping", "Cancel"],
+            )
+        }
     }
 }
 
@@ -412,16 +453,18 @@ pub fn run_refusal(a: &App) -> Option<&'static str> {
 /// longest input a field takes, so the form keeps the rows the longest one
 /// needs. `every_form_error_is_whole` draws each one.
 pub fn form_refusals(kind: FormKind) -> Vec<String> {
+    let wide: String = std::iter::once('-')
+        .chain(std::iter::repeat_n('中', FORM_TEXT_CAP - 1))
+        .collect();
+    let spaced = format!("a b{}", "c".repeat(FORM_TEXT_CAP - 3));
+    let hosts: Vec<String> = ["", "-c", &spaced, &wide, "中 文"]
+        .iter()
+        .filter_map(|h| crate::network::probe::validate_target(h).err())
+        .collect();
     match kind {
+        FormKind::Ping => hosts,
         FormKind::LatencyRun => {
-            let wide: String = std::iter::once('-')
-                .chain(std::iter::repeat_n('中', FORM_TEXT_CAP - 1))
-                .collect();
-            let spaced = format!("a b{}", "c".repeat(FORM_TEXT_CAP - 3));
-            let mut out: Vec<String> = ["", "-c", &spaced, &wide, "中 文"]
-                .iter()
-                .filter_map(|h| crate::network::probe::validate_target(h).err())
-                .collect();
+            let mut out = hosts;
             out.extend(
                 [
                     "every stored target is running or selected; cancel a run with x first",
