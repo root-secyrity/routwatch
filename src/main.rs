@@ -5326,7 +5326,18 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         return;
     }
 
-    // `q` leaves every other window the table lets it reach.
+    // `q` leaves every other window the table lets it reach; a form's text
+    // field takes it as a letter, so the form reads its keys first.
+    if layer == KeyLayer::Form {
+        if routwatch::viewers::form_typing(app) {
+            routwatch::viewers::form_key(app, k.code);
+        } else if code == KeyCode::Char('q') {
+            app.quit = true;
+        } else {
+            routwatch::viewers::form_key(app, code);
+        }
+        return;
+    }
     if code == KeyCode::Char('q') {
         app.quit = true;
         return;
@@ -5401,7 +5412,8 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             return;
         }
         KeyLayer::Busy => return,
-        KeyLayer::Input | KeyLayer::Base => {}
+        // A form took its keys above, before the q check.
+        KeyLayer::Input | KeyLayer::Form | KeyLayer::Base => {}
     }
 
     // The screen itself. `Esc` stops a running test before a section reads it.

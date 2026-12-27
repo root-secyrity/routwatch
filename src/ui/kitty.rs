@@ -344,6 +344,7 @@ impl Layers {
             || app.events_open
             || app.menu.is_some()
             || app.list.is_some()
+            || app.form.is_some()
             || app.settings_open
             || app.speed_confirm
             || app.reset_confirm

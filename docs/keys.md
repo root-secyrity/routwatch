@@ -294,6 +294,18 @@ to paste here.
 | `PgUp / PgDn` | list; replay too | move the selection one window, or scroll the full text one |
 | `Home / End` | list; replay too | the first or the last row |
 
+### FORM (overlay)
+
+| Key | Where | Action |
+|---|---|---|
+| `Esc` | form | close the form; nothing it holds is used |
+| `↑ ↓` | form | move between the fields and the buttons |
+| `j k` | form | move between the fields and the buttons, off a text field |
+| `← →` | form | change the choice, move along the buttons, or move the cursor in a text field |
+| `Enter` | form | press the selected button, or the first one from a field |
+| `letters` | form | type into the field; q, the colon and digits are letters here |
+| `Backspace` | form | delete the character before the cursor |
+
 ### HELP (overlay)
 
 | Key | Where | Action |

@@ -86,6 +86,7 @@ pub enum KeyLayer {
     Settings,
     Menu,
     List,
+    Form,
     Help,
     Events,
     RadioDetails,
@@ -134,6 +135,8 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::Menu
     } else if a.list.is_some() {
         KeyLayer::List
+    } else if a.form.is_some() {
+        KeyLayer::Form
     } else if a.help {
         KeyLayer::Help
     } else if a.events_open {
@@ -359,6 +362,7 @@ fn layer_title(l: KeyLayer) -> &'static str {
         KeyLayer::Settings => "settings",
         KeyLayer::Menu => "command menu",
         KeyLayer::List => "list",
+        KeyLayer::Form => "form",
         KeyLayer::Help => "help",
         KeyLayer::Events => "event feed",
         KeyLayer::RadioDetails => "radio details",
@@ -645,6 +649,7 @@ fn sections(replay: bool) -> Vec<(String, Vec<&'static KeyEntry>)> {
         KeyLayer::Settings,
         KeyLayer::Menu,
         KeyLayer::List,
+        KeyLayer::Form,
         KeyLayer::Help,
         KeyLayer::Events,
         KeyLayer::RadioDetails,
@@ -792,7 +797,7 @@ fn report_tab(a: &App) -> bool {
     !matches!(a.tab, Tab::Sms | Tab::Device)
 }
 fn quits(a: &App) -> bool {
-    !matches!(top_layer(a), KeyLayer::Input | KeyLayer::Busy)
+    !matches!(top_layer(a), KeyLayer::Input | KeyLayer::Busy) && !form_typing(a)
 }
 fn ctrl_quits(a: &App) -> bool {
     top_layer(a) != KeyLayer::Busy
@@ -855,6 +860,13 @@ fn list_known(a: &App) -> bool {
 }
 fn list_searchable(a: &App) -> bool {
     list_known(a) || list_events(a)
+}
+fn form_typing(a: &App) -> bool {
+    crate::viewers::form_typing(a)
+}
+/// A form is open with its focus off a text field, so letters are keys.
+fn form_choosing(a: &App) -> bool {
+    a.form.is_some() && !form_typing(a)
 }
 fn replay_paused(a: &App) -> bool {
     a.replay_paused
@@ -1259,6 +1271,19 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Code(KeyCode::Home), Code(KeyCode::End)], "Home / End", Layers(&[KeyLayer::List]), "Home/End ends", "first / last row", "the first or the last row")
         .when(list_browsing)
         .in_replay(),
+    // --- a form ---
+    // A text field takes every letter, q and the digits too; off a text
+    // field, letters other than j, k and q do nothing.
+    row(&[ESC], "Esc", Layers(&[KeyLayer::Form]), "Esc close", "close", "close the form; nothing it holds is used"),
+    row(&[UP, DOWN], "↑ ↓", Layers(&[KeyLayer::Form]), "↑/↓ field", "move", "move between the fields and the buttons"),
+    row(&[Key('j'), Key('k')], "j k", Layers(&[KeyLayer::Form]), "", "move", "move between the fields and the buttons, off a text field")
+        .when(form_choosing),
+    row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Form]), "←/→ choice", "change", "change the choice, move along the buttons, or move the cursor in a text field"),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Form]), "Enter press", "press", "press the selected button, or the first one from a field"),
+    row(&[Typed], "letters", Layers(&[KeyLayer::Form]), "", "type", "type into the field; q, the colon and digits are letters here")
+        .when(form_typing),
+    row(&[Code(KeyCode::Backspace)], "Backspace", Layers(&[KeyLayer::Form]), "", "delete a letter", "delete the character before the cursor")
+        .when(form_typing),
     // --- help ---
     // Closing and the sections lead: a narrow status row keeps its first hints.
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")

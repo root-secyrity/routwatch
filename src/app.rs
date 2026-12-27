@@ -1040,6 +1040,8 @@ pub struct App {
     pub menu: Option<crate::viewers::MenuState>,
     /// The list the menu opened, while it is open.
     pub list: Option<crate::viewers::ListState>,
+    /// The form on top, while it is open.
+    pub form: Option<crate::viewers::FormState>,
     /// The rows each panel drew on the last frame, for the menu.
     pub panel_counts: crate::viewers::PanelCounts,
     /// The first row of the open list in view, and the rows it shows: set
@@ -1298,6 +1300,7 @@ impl App {
             settings_open: false,
             menu: None,
             list: None,
+            form: None,
             panel_counts: Default::default(),
             list_top: std::cell::Cell::new(0),
             list_page: std::cell::Cell::new(1),

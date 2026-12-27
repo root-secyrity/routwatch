@@ -13,6 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use routwatch::app::{App, InputKind, Tab, View};
 use routwatch::keys::{self, KeyEntry};
 use routwatch::viewers::ListKind;
+use routwatch::viewers::{FormField, FormKind, FormState};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -801,6 +802,7 @@ fn contexts() -> Vec<Ctx> {
     }
     out.extend(menu_contexts());
     out.extend(list_contexts());
+    out.extend(form_contexts());
     out.extend(help_section_contexts());
     out
 }
@@ -885,6 +887,46 @@ fn list_contexts() -> Vec<Ctx> {
             a.open_list(ListKind::Known);
             let (tx, _rx) = channel();
             press(a, &tx, ch('/'));
+        }),
+    ]
+}
+
+/// A form with a text field, a choice and the three buttons of a run.
+fn test_form() -> FormState {
+    FormState::new(
+        FormKind::LatencyRun,
+        "A test form",
+        vec![
+            FormField::Text {
+                label: "Host",
+                value: "example.com".into(),
+                cursor: 11,
+            },
+            FormField::Choice {
+                label: "Protocol",
+                options: vec!["ICMP", "TCP 443"],
+                chosen: 0,
+            },
+        ],
+        vec!["Start", "Select only", "Cancel"],
+    )
+}
+
+/// A form with the focus on its text field, on its choice and on its
+/// buttons, the closing one selected so Enter has something to do.
+fn form_contexts() -> Vec<Ctx> {
+    vec![
+        ctx("form text field", |a| a.form = Some(test_form())),
+        ctx("form choice", |a| {
+            let mut f = test_form();
+            f.focus = 1;
+            a.form = Some(f);
+        }),
+        ctx("form buttons", |a| {
+            let mut f = test_form();
+            f.focus = 2;
+            f.button = 2;
+            a.form = Some(f);
         }),
     ]
 }
@@ -2148,4 +2190,98 @@ fn the_menu_keeps_its_rows_while_it_is_open() {
         a.notice.as_ref().map(|n| n.0.clone()),
         direct.notice.as_ref().map(|n| n.0.clone())
     );
+}
+
+// --- the form ---
+
+/// A text field takes every letter, q, the colon and the digits included,
+/// and Tab does not switch the tab under it; Ctrl+C still quits, and q
+/// quits once the focus leaves the text.
+#[test]
+fn a_text_field_takes_every_letter() {
+    let (tx, rx) = channel();
+    let mut a = app();
+    a.select_tab(Tab::Traffic);
+    let mut f = test_form();
+    if let Some(FormField::Text { value, cursor, .. }) = f.fields.first_mut() {
+        value.clear();
+        *cursor = 0;
+    }
+    a.form = Some(f);
+    for k in [
+        ch('q'),
+        ch(':'),
+        ch('1'),
+        ch('9'),
+        ch('j'),
+        ch('k'),
+        key(KeyCode::Tab),
+    ] {
+        press(&mut a, &tx, k);
+    }
+    let form = a.form.as_ref().expect("the form stays open");
+    assert_eq!(form.text(0), Some("q:19jk"));
+    assert_eq!(a.tab, Tab::Traffic);
+    assert!(!a.quit);
+    press(&mut a, &tx, ctrl_c());
+    assert!(a.quit, "Ctrl+C quits from the text field");
+    let mut a = app();
+    let mut f = test_form();
+    f.focus = 1;
+    a.form = Some(f);
+    press(&mut a, &tx, ch('3'));
+    assert_eq!(
+        a.tab,
+        app().tab,
+        "a digit off a text field switches nothing"
+    );
+    press(&mut a, &tx, ch('q'));
+    assert!(a.quit, "q quits off a text field");
+    assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// Esc closes a form that was edited all over and leaves the session as it
+/// was before the form opened.
+#[test]
+fn esc_leaves_no_trace() {
+    let (tx, rx) = channel();
+    let mut a = rich();
+    a.select_tab(Tab::Network);
+    let dir = std::env::temp_dir().join(format!("rw-form-esc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let cfg = dir.join("config.toml");
+    std::fs::write(&cfg, "refresh_ms = 2000\n").expect("scratch config");
+    a.config_path = Some(cfg.clone());
+    let look = |a: &App| {
+        (
+            a.tab,
+            a.net.page,
+            a.net.key().cloned(),
+            a.net.mode,
+            a.net.streams().len(),
+            a.notice.as_ref().map(|n| n.0.clone()),
+            a.quit,
+            a.menu.clone(),
+        )
+    };
+    let before = look(&a);
+    let bytes = std::fs::read(&cfg).expect("config");
+    a.form = Some(test_form());
+    for k in [
+        ch('x'),
+        key(KeyCode::Backspace),
+        key(KeyCode::Left),
+        key(KeyCode::Down),
+        key(KeyCode::Right),
+        key(KeyCode::Down),
+        key(KeyCode::Right),
+    ] {
+        press(&mut a, &tx, k);
+    }
+    press(&mut a, &tx, key(KeyCode::Esc));
+    assert!(a.form.is_none());
+    assert_eq!(look(&a), before);
+    assert_eq!(std::fs::read(&cfg).expect("config"), bytes);
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&dir);
 }

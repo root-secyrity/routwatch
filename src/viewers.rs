@@ -33,6 +33,199 @@ impl MenuState {
     }
 }
 
+/// What a form is for: its fields, its notes and what its buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormKind {
+    /// A new latency run: the host, the protocol and the mode.
+    LatencyRun,
+}
+
+/// One field of a form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormField {
+    /// Typed in place; `cursor` counts characters, not bytes.
+    Text {
+        label: &'static str,
+        value: String,
+        cursor: usize,
+    },
+    /// One of `options`; Left and Right step through them and wrap.
+    Choice {
+        label: &'static str,
+        options: Vec<&'static str>,
+        chosen: usize,
+    },
+}
+
+/// The characters a text field holds, as the one-line field before it.
+const FORM_TEXT_CAP: usize = 64;
+
+/// A form while it is open. `focus` counts the fields, then the button row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormState {
+    pub kind: FormKind,
+    pub title: &'static str,
+    pub fields: Vec<FormField>,
+    /// The last button closes the form and changes nothing.
+    pub buttons: Vec<&'static str>,
+    pub focus: usize,
+    /// The selected button while the focus is on the button row.
+    pub button: usize,
+    /// A refusal and the field it is about, drawn under that field. The
+    /// form stays open, so the text can be corrected rather than retyped.
+    pub error: Option<(usize, String)>,
+    /// The size asked at opening: the fields, the kind's notes, one line for
+    /// an error and the buttons, so neither a choice nor an error moves the
+    /// box.
+    pub want: (u16, u16),
+}
+
+impl FormState {
+    pub fn new(
+        kind: FormKind,
+        title: &'static str,
+        fields: Vec<FormField>,
+        buttons: Vec<&'static str>,
+    ) -> Self {
+        // The fields, the notes, an error, a blank line and the buttons,
+        // inside the border, the more line and the key line.
+        let rows = fields.len() + crate::ui::form_view::note_rows(kind) + 3;
+        FormState {
+            kind,
+            title,
+            fields,
+            buttons,
+            focus: 0,
+            button: 0,
+            error: None,
+            want: (crate::ui::form_view::WIDTH, (rows + 4) as u16),
+        }
+    }
+
+    /// The text of field `i`, when it is a text field.
+    pub fn text(&self, i: usize) -> Option<&str> {
+        match self.fields.get(i)? {
+            FormField::Text { value, .. } => Some(value),
+            FormField::Choice { .. } => None,
+        }
+    }
+
+    /// The chosen option of field `i`, when it is a choice.
+    pub fn chosen(&self, i: usize) -> Option<usize> {
+        match self.fields.get(i)? {
+            FormField::Choice { chosen, .. } => Some(*chosen),
+            FormField::Text { .. } => None,
+        }
+    }
+
+    /// The button Enter presses: the selected one on the button row, else
+    /// the first.
+    pub fn pressed(&self) -> usize {
+        if self.focus >= self.fields.len() {
+            self.button
+        } else {
+            0
+        }
+    }
+}
+
+/// The focus of the open form is a text field, which takes every letter.
+pub fn form_typing(a: &App) -> bool {
+    a.form
+        .as_ref()
+        .is_some_and(|f| matches!(f.fields.get(f.focus), Some(FormField::Text { .. })))
+}
+
+/// A key in the open form. Esc and the last button close it with no trace;
+/// another button is handed to its kind.
+pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) {
+    use ratatui::crossterm::event::KeyCode as K;
+    let typing = form_typing(a);
+    let Some(f) = a.form.as_mut() else {
+        return;
+    };
+    let n = f.fields.len();
+    let step =
+        |by: isize, len: usize, at: usize| (at as isize + by).rem_euclid(len as isize) as usize;
+    match code {
+        K::Esc => a.form = None,
+        K::Enter => {
+            let b = f.pressed();
+            if b + 1 >= f.buttons.len() {
+                a.form = None;
+            } else {
+                form_button(a, b);
+            }
+        }
+        K::Up => f.focus = f.focus.saturating_sub(1),
+        K::Down => f.focus = (f.focus + 1).min(n),
+        K::Char('k') if !typing => f.focus = f.focus.saturating_sub(1),
+        K::Char('j') if !typing => f.focus = (f.focus + 1).min(n),
+        K::Left | K::Right => {
+            let by = if code == K::Right { 1 } else { -1 };
+            let focus = f.focus;
+            match f.fields.get_mut(focus) {
+                Some(FormField::Text { value, cursor, .. }) => {
+                    let len = value.chars().count();
+                    *cursor = (*cursor as isize + by).clamp(0, len as isize) as usize;
+                }
+                Some(FormField::Choice {
+                    options, chosen, ..
+                }) => {
+                    *chosen = step(by, options.len().max(1), *chosen);
+                    clear_error(f, focus);
+                }
+                None => f.button = step(by, f.buttons.len().max(1), f.button),
+            }
+        }
+        K::Backspace if typing => {
+            let focus = f.focus;
+            if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(focus) {
+                if *cursor > 0 {
+                    let at = byte_at(value, *cursor - 1);
+                    value.remove(at);
+                    *cursor -= 1;
+                    clear_error(f, focus);
+                }
+            }
+        }
+        K::Char(c) if typing => {
+            let focus = f.focus;
+            if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(focus) {
+                if value.chars().count() < FORM_TEXT_CAP && !c.is_control() {
+                    let at = byte_at(value, *cursor);
+                    value.insert(at, c);
+                    *cursor += 1;
+                    clear_error(f, focus);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The byte offset of character `i` of `s`, or its end.
+fn byte_at(s: &str, i: usize) -> usize {
+    s.char_indices().nth(i).map_or(s.len(), |(b, _)| b)
+}
+
+/// An edit of the field an error is about answers it.
+fn clear_error(f: &mut FormState, field: usize) {
+    if f.error.as_ref().is_some_and(|(i, _)| *i == field) {
+        f.error = None;
+    }
+}
+
+/// A button other than the closing one.
+fn form_button(a: &mut App, _button: usize) {
+    let Some(kind) = a.form.as_ref().map(|f| f.kind) else {
+        return;
+    };
+    match kind {
+        FormKind::LatencyRun => {}
+    }
+}
+
 /// A list the menu opens: each is the whole of a panel that shows a part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKind {

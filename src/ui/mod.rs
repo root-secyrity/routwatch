@@ -8,6 +8,7 @@ mod dash_tests;
 pub mod device_view;
 pub mod dialog;
 pub mod dns_view;
+pub mod form_view;
 pub mod help;
 pub mod hosts_view;
 pub mod inbox_view;
@@ -169,6 +170,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.list.is_some() {
         list_view::draw_list(f, body, app);
+    }
+    if app.form.is_some() {
+        form_view::draw_form(f, body, app);
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -832,7 +836,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // only the way out.
     let own = if matches!(
         crate::keys::top_layer(app),
-        crate::keys::KeyLayer::Menu | crate::keys::KeyLayer::List
+        crate::keys::KeyLayer::Menu | crate::keys::KeyLayer::List | crate::keys::KeyLayer::Form
     ) {
         Vec::new()
     } else {
