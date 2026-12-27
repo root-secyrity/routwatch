@@ -3750,8 +3750,12 @@ impl App {
     /// first row.
     pub fn open_menu(&mut self) {
         let rows = crate::keys::menu_rows(self);
-        let want = crate::ui::menu_view::want(self, &rows);
-        self.menu = Some(crate::viewers::MenuState { sel: 0, rows, want });
+        let height = crate::ui::menu_view::height(&rows);
+        self.menu = Some(crate::viewers::MenuState {
+            sel: 0,
+            rows,
+            height,
+        });
     }
 
     pub fn open_input(&mut self, kind: InputKind) {

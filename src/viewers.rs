@@ -21,8 +21,8 @@ pub struct MenuState {
     /// selection never slides onto another; its key then answers as it would
     /// when pressed directly.
     pub rows: Vec<crate::keys::MenuRow>,
-    /// The size the window asked for at opening.
-    pub want: (u16, u16),
+    /// The rows the window took at opening.
+    pub height: u16,
 }
 
 impl MenuState {
@@ -74,10 +74,9 @@ pub struct FormState {
     /// A refusal and the field it is about, drawn under that field. The
     /// form stays open, so the text can be corrected rather than retyped.
     pub error: Option<(usize, String)>,
-    /// The size asked at opening: the fields, the kind's notes, one line for
-    /// an error and the buttons, so neither a choice nor an error moves the
-    /// box.
-    pub want: (u16, u16),
+    /// The rows asked at opening: the fields, the kind's notes, an error's
+    /// rows and the buttons, so neither a choice nor an error moves the box.
+    pub height: u16,
     /// The text the form opened with is untouched: the first letter typed
     /// replaces it, so a new host is typed without clearing the old one;
     /// any other key keeps it for editing.
@@ -105,7 +104,7 @@ impl FormState {
             focus: 0,
             button: 0,
             error: None,
-            want: (crate::ui::form_view::WIDTH, (rows + 4) as u16),
+            height: (rows + 4) as u16,
             fresh: true,
         }
     }

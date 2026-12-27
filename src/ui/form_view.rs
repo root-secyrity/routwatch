@@ -15,9 +15,6 @@ use crate::ui::dialog::{self, Dialog};
 use crate::ui::widgets::{pad, width_of};
 use crate::viewers::{protocol, FormField, FormKind, FormState};
 
-/// The columns a form asks for.
-pub const WIDTH: u16 = 60;
-
 /// The cells before a note or an error line, past the marker column.
 const NOTE_INDENT: usize = 3;
 
@@ -279,7 +276,7 @@ pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
     let Some(form) = &app.form else {
         return;
     };
-    let rect = dialog::rect_for(body, form.want);
+    let rect = dialog::window_rect(body, false, form.height);
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).max(1);
     let (all, at, err_end) = lines(app, form, width);
@@ -358,7 +355,7 @@ mod tests {
         term.draw(|f| {
             crate::ui::draw(f, a);
             let body = crate::ui::body_rect(f.area());
-            at = dialog::rect_for(body, a.form.as_ref().expect("a form").want);
+            at = dialog::window_rect(body, false, a.form.as_ref().expect("a form").height);
         })
         .expect("draw");
         let buf = term.backend().buffer();
@@ -554,8 +551,7 @@ mod tests {
                         .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
                         .collect();
                     let body = crate::ui::body_rect(Rect::new(0, 0, w, h));
-                    let rect =
-                        dialog::rect_for(body, (72, (crate::network::store::STREAMS + 7) as u16));
+                    let rect = dialog::window_rect(body, true, dialog::MIN_VIEWER.1);
                     for line in text
                         .lines()
                         .skip(rect.y as usize)

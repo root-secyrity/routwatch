@@ -19,16 +19,14 @@ use crate::viewers::{self, EventSource, ListKind, ListRow, ListState};
 /// the column heads.
 const HEAD: usize = 2;
 
-/// The size a list asks for, the same for every month, source, filter and
-/// search, so the window never moves while it is open. The ledger asks for
-/// the longest month, its heads and the window's own rows, so a whole month
-/// is one page wherever the screen holds it.
-fn want(kind: ListKind) -> (u16, u16) {
+/// The fewest rows a list's window takes, the same for every month, source,
+/// filter and search, so the window never moves while it is open. The
+/// ledger takes the longest month, its heads and the window's own rows, so
+/// a whole month is one page wherever the screen holds it.
+fn floor_rows(kind: ListKind) -> u16 {
     match kind {
-        ListKind::Ledger => (100, (31 + HEAD + 4) as u16),
-        ListKind::Events | ListKind::Known => (100, 32),
-        // Every stream the store keeps and the new-host row, whole.
-        ListKind::ProbeTargets => (72, (crate::network::store::STREAMS + 1 + HEAD + 4) as u16),
+        ListKind::Ledger => (31 + HEAD + 4) as u16,
+        ListKind::Events | ListKind::Known | ListKind::ProbeTargets => dialog::MIN_VIEWER.1,
     }
 }
 
@@ -173,7 +171,7 @@ pub fn draw_list(f: &mut Frame, body: Rect, app: &App) {
         return;
     };
     let t = &app.theme;
-    let rect = dialog::rect_for(body, want(l.kind));
+    let rect = dialog::window_rect(body, true, floor_rows(l.kind));
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).saturating_sub(HEAD);
     app.list_page.set(room.max(1));

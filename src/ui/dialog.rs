@@ -48,6 +48,32 @@ pub fn rect_for(body: Rect, want: (u16, u16)) -> Rect {
     }
 }
 
+/// The smallest viewer: below it a list stops reading as one, so a body
+/// that cannot hold it gives the viewer the whole body.
+pub const MIN_VIEWER: (u16, u16) = (100, 32);
+
+/// The narrowest menu, form or choice window, for the same reason.
+const MIN_WINDOW_WIDTH: u16 = 90;
+
+/// The one rect of every window, from the body under the tab bar. A viewer
+/// takes 85% of each side, at least `MIN_VIEWER`'s width and `height`
+/// rows; a menu, a form or a choice window takes 60% of the width, at
+/// least `MIN_WINDOW_WIDTH`, and `height` rows, its content's. A side
+/// whose floor does not fit gives the window the whole body. Only the
+/// terminal moves it: the same body and kind give the same rect.
+pub fn window_rect(body: Rect, viewer: bool, height: u16) -> Rect {
+    let part = |side: u16, pct: u32| (u32::from(side) * pct / 100) as u16;
+    let want = if viewer {
+        (
+            part(body.width, 85).max(MIN_VIEWER.0),
+            part(body.height, 85).max(height),
+        )
+    } else {
+        (part(body.width, 60).max(MIN_WINDOW_WIDTH), height)
+    };
+    rect_for(body, want)
+}
+
 /// The rows of the box left for its body: the borders, the line for the rows
 /// below and the key line take the rest.
 pub fn room(rect: Rect) -> usize {
@@ -275,6 +301,42 @@ mod tests {
                     }
                     assert_eq!(rects[0], rects[1], "{theme} {w}x{h}: the box moved");
                 }
+            }
+        }
+    }
+
+    /// The sizes the owner set for each terminal: the body under the tab
+    /// bar, a viewer, and a menu's width.
+    #[test]
+    fn a_window_fits_the_terminal() {
+        type Case = ((u16, u16), (u16, u16), Option<(u16, u16)>, Option<u16>);
+        let cases: [Case; 5] = [
+            ((212, 68), (212, 65), Some((180, 55)), Some(127)),
+            ((120, 40), (120, 37), Some((102, 32)), Some(90)),
+            ((100, 28), (100, 25), None, Some(90)),
+            ((80, 24), (80, 21), None, None),
+            ((60, 12), (60, 9), None, None),
+        ];
+        for ((w, h), area, viewer, menu) in cases {
+            let body = crate::ui::body_rect(Rect::new(0, 0, w, h));
+            assert_eq!((body.width, body.height), area, "{w}x{h} body");
+            let v = window_rect(body, true, MIN_VIEWER.1);
+            match viewer {
+                Some(size) => assert_eq!((v.width, v.height), size, "{w}x{h} viewer"),
+                None => assert_eq!(v, body, "{w}x{h}: the viewer fills"),
+            }
+            let m = window_rect(body, false, 8);
+            match menu {
+                Some(width) => assert_eq!(m.width, width, "{w}x{h} menu"),
+                None => assert_eq!(m, body, "{w}x{h}: the menu fills"),
+            }
+            // A taller content asks more rows, never more columns.
+            assert_eq!(window_rect(body, false, 6).width, m.width);
+            // LEDGER: a month of 31 days under its two head rows, where the
+            // body holds that many.
+            if h >= 40 {
+                let ledger = window_rect(body, true, 31 + 2 + 4);
+                assert!(room(ledger) >= 31 + 2, "{w}x{h}: {ledger:?}");
             }
         }
     }

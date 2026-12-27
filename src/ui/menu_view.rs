@@ -67,30 +67,10 @@ fn items(rows: &[MenuRow]) -> Vec<Item> {
     out
 }
 
-/// The cells a list row's count may take as it changes while the menu is
-/// open, `9999 of 9999`.
-const COUNT_CELLS: usize = 12;
-
-/// The size the menu asks for when it opens: its rows, each whole, with its
-/// headings, and room for a list's count to grow.
-pub fn want(app: &App, rows: &[MenuRow]) -> (u16, u16) {
-    let (mut kw, mut sw, mut tw) = (0, 0, width_of(ASKS));
-    if rows.iter().any(|r| matches!(r, MenuRow::List(_))) {
-        tw = tw.max(COUNT_CELLS);
-    }
-    for r in rows {
-        let (k, s, tag) = parts(app, r);
-        kw = kw.max(width_of(&k));
-        sw = sw.max(width_of(s));
-        tw = tw.max(width_of(&tag));
-    }
-    // A marker cell and a space, the keys, two spaces, the text, two
-    // spaces, the tag, inside the border and its margins.
-    let line = 2 + kw + 2 + sw + 2 + tw;
-    let w = (line + 4).max(44) as u16;
+/// The rows the menu takes when it opens: its rows with their headings.
+pub fn height(rows: &[MenuRow]) -> u16 {
     let headings = items(rows).len() - rows.len();
-    let h = (rows.len().max(1) + headings + 4) as u16;
-    (w, h)
+    (rows.len().max(1) + headings + 4) as u16
 }
 
 pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
@@ -99,7 +79,7 @@ pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
     };
     let t = &app.theme;
     let rows = &menu.rows;
-    let rect = dialog::rect_for(body, menu.want);
+    let rect = dialog::window_rect(body, false, menu.height);
     let room = dialog::room(rect);
     let width = dialog::text_width(rect);
     let kw = rows
