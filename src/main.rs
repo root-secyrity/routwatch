@@ -7128,13 +7128,15 @@ mod key_tests {
     }
 
     fn bare_app() -> App {
-        App::new(
+        let mut a = App::new(
             routwatch::theme::by_name("dark"),
             routwatch::theme::GraphStyle::Braille,
             View::Full,
             100,
             2000,
-        )
+        );
+        a.net.isolate_probes();
+        a
     }
 
     /// The key a footer hint names, from its first token.

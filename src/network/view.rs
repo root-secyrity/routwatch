@@ -920,6 +920,14 @@ impl NetworkView {
     pub fn used(&self) -> usize {
         self.probes.in_use()
     }
+    /// Draws the permits of a pool no other page shares. The binary's test
+    /// crate links this library built without `cfg(test)`, so every session it
+    /// builds otherwise counts the probes of every other session running
+    /// beside it, and a probe of one refuses the speed test of another.
+    #[doc(hidden)]
+    pub fn isolate_probes(&mut self) {
+        self.probes = ProbeSupervisor::new(PROBE_SLOTS);
+    }
     /// Running periodic and continuous jobs.
     pub fn monitoring(&self) -> usize {
         self.engine.monitoring()

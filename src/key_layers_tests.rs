@@ -45,6 +45,7 @@ fn app() -> App {
     );
     a.config_path = Some(std::env::temp_dir().join("routwatch-key-tests-absent/config.toml"));
     a.net.preview = true;
+    a.net.isolate_probes();
     let snap = serde_json::from_str(include_str!("../fixtures/sample-snapshot.json"))
         .expect("the synthetic fixture parses");
     a.on_snapshot(snap, 0);
@@ -190,6 +191,29 @@ fn k5_settings_close_quit_and_take_letters_in_either_case() {
         "I must flip the identity like i"
     );
     assert!(a.settings_open, "none of them closes the overlay");
+}
+
+// --- the probe pool ---
+
+/// Two sessions of this crate count their probes apart. The binary's test
+/// crate links the library built without `cfg(test)`, so without
+/// `isolate_probes` a run started here would refuse the speed test of every
+/// test running beside it.
+#[test]
+fn two_sessions_never_share_the_probe_pool() {
+    use routwatch::network::engine::MeasureMode;
+    let mut holder = app();
+    holder.net.preview = false;
+    // Loopback ICMP: nothing leaves the host.
+    holder.net.target("127.0.0.1").unwrap();
+    holder.net.mode = MeasureMode::Periodic;
+    holder.net.start();
+    assert_eq!(holder.net.used(), 1, "the run holds a permit");
+    assert_eq!(app().net.used(), 0, "a second session counts none of it");
+    let mut other = app();
+    other.select_tab(Tab::Network);
+    assert!(other.begin_speed_test(), "and its speed test still starts");
+    holder.net.cancel();
 }
 
 // --- Ctrl+C quits from every window ---

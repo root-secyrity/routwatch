@@ -24,8 +24,9 @@ use std::time::{Duration, Instant};
 /// The host a step types in place of the example.
 const LOOPBACK: &str = "127.0.0.1";
 
-/// The probe slots are one pool per process: the steps of one page at a time,
-/// so a run here never takes the slot another page's step needs.
+/// The steps run one page at a time, so the loopback runs of one page never
+/// overlap another's. Each session draws its own probe pool
+/// (`isolate_probes` in `app()`), so this lock is not what keeps a slot free.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
