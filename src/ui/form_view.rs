@@ -84,7 +84,7 @@ fn label_width(f: &FormState) -> usize {
 
 /// A text field in `width` cells: brackets around the value, the window of
 /// it that holds the cursor, the cursor a reversed cell when focused.
-fn text_spans(
+pub(crate) fn text_spans(
     value: &str,
     cursor: usize,
     width: usize,

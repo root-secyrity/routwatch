@@ -763,10 +763,19 @@ fn devices_panel(
         summary += &format!(" · search \"{}\"", app.client_query);
     }
     summary += &format!(" · sort {}", app.client_sort.name());
-    let mut lines = vec![Line::from(Span::styled(
-        truncate(&summary, w),
-        Style::default().fg(t.fg),
-    ))];
+    // The search field takes the summary's line while it is open.
+    let searching = app
+        .input
+        .as_ref()
+        .is_some_and(|i| i.kind == crate::app::InputKind::ClientSearch);
+    let mut lines = vec![if searching {
+        crate::ui::dialog::field_line(app, w, "")
+    } else {
+        Line::from(Span::styled(
+            truncate(&summary, w),
+            Style::default().fg(t.fg),
+        ))
+    }];
     lines.extend(table_lines(
         app,
         rows,

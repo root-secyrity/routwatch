@@ -79,6 +79,9 @@ page in view, explains every figure and searches itself**
   selected setting as its own key does, and `Enter` on Theme lists every theme to choose from.
   Every key they had keeps its effect, a change applies at once to this session, and only
   `Save` or `w` writes the file. Nothing on the router changes here.
+- **A search is typed where its result is**: `/` in EVENTS, KNOWN and TARGETS on the list's head
+  line, in the help on its heading, and on Clients on the DEVICES line. No other row moves, and
+  the bar at the bottom keeps its line. The keys of each search are as they were.
 
 ### Changed
 

@@ -188,6 +188,40 @@ pub fn selected_style(t: &Theme) -> Style {
         .add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
+/// The open search drawn on the line it searches: its label, the text in
+/// brackets scrolled to keep the cursor inside them, then `extra` and the
+/// field's keys as far as they fit whole.
+pub fn field_line(app: &App, width: usize, extra: &str) -> Line<'static> {
+    let t = &app.theme;
+    let Some(i) = &app.input else {
+        return Line::default();
+    };
+    let label = format!(" {}: ", i.label);
+    let room = width.saturating_sub(width_of(&label));
+    let field = room.min(width_of(&i.value) + 3).max(room.min(16));
+    let n = i.value.chars().count();
+    let fg = Style::default().fg(t.fg);
+    let mut spans = vec![Span::styled(
+        label,
+        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+    )];
+    spans.extend(crate::ui::form_view::text_spans(
+        &i.value,
+        n,
+        field,
+        (true, false),
+        fg,
+    ));
+    let hint = crate::ui::input_hint(i.kind);
+    let parts: Vec<&str> = std::iter::once(extra).chain(hint.split(SEP)).collect();
+    let rest = fit_parts(&parts, room.saturating_sub(field + 2));
+    spans.push(Span::styled(
+        format!("  {rest}"),
+        Style::default().fg(t.dim),
+    ));
+    Line::from(spans)
+}
+
 /// The line for the rows below the window.
 fn more_line(app: &App, hidden: usize) -> String {
     let arrow = if app.graph.is_ascii() { "v" } else { "▼" };

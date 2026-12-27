@@ -1020,6 +1020,17 @@ fn help_section_contexts() -> Vec<Ctx> {
     };
     vec![
         ctx("help search", search),
+        ctx("list search", |a| {
+            with_events(a, 30);
+            a.open_list(ListKind::Events);
+            a.open_input(routwatch::app::InputKind::ListSearch);
+            a.input_push('s');
+        }),
+        ctx("client search", |a| {
+            a.select_tab(Tab::Clients);
+            a.open_input(routwatch::app::InputKind::ClientSearch);
+            a.input_push('d');
+        }),
         Ctx {
             name: "replay help search".into(),
             setup: Box::new(move |a| {
@@ -3160,5 +3171,55 @@ fn settings_keys_keep_their_effect() {
         let before = look(&a);
         press(&mut a, &tx, k);
         assert!(!a.settings_open && look(&a) == before, "{k:?}");
+    }
+}
+
+/// A search is typed on the line that names it: the list's head line, the
+/// help's heading and the DEVICES summary. Opening it moves no other row,
+/// and the status bar holds no prompt.
+#[test]
+fn search_stays_in_place() {
+    let (tx, _rx) = channel();
+    let frame = |a: &App| routwatch::ui::render_to_string(a, 120, 40);
+    type Setup = fn(&mut App);
+    let cases: [(Setup, &str); 3] = [
+        (
+            |a| {
+                with_events(a, 30);
+                a.open_list(ListKind::Events)
+            },
+            "search the list:",
+        ),
+        (|a| a.select_tab(Tab::Clients), "search name, IP or MAC:"),
+        (|a| a.help = true, "search the help:"),
+    ];
+    for (setup, label) in cases {
+        let mut a = rich();
+        setup(&mut a);
+        let before = frame(&a);
+        press(&mut a, &tx, ch('/'));
+        press(&mut a, &tx, ch('e'));
+        let after = frame(&a);
+        let rows: Vec<&str> = after.lines().collect();
+        let at = rows.iter().position(|r| r.contains(label));
+        let at = at.unwrap_or_else(|| panic!("{label}\n{after}"));
+        assert!(!rows[rows.len() - 1].contains(label), "{label}: the bar");
+        if label.starts_with("search the help") {
+            assert!(rows[at].contains(" HELP"), "{label}: {}", rows[at]);
+            continue;
+        }
+        // The list narrows as it is typed, so the rows are compared at the
+        // key that opens the field.
+        press(&mut a, &tx, key(KeyCode::Backspace));
+        let open = frame(&a);
+        // The field's line, the status bar and a window's key line may
+        // change; every other row stays.
+        for (y, (b, o)) in before.lines().zip(open.lines()).enumerate() {
+            let keys = b.contains("Esc close");
+            assert!(
+                b == o || y == at || keys || y + 1 == rows.len(),
+                "{label} row {y}\n{b}\n{o}"
+            );
+        }
     }
 }

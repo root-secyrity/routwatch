@@ -354,16 +354,14 @@ fn draw_hits(f: &mut Frame, area: Rect, app: &crate::app::App) {
     let query = app.input.as_ref().map_or("", |i| i.value.as_str());
     let hits = help_hits(app, query);
     let w = area.width as usize;
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            " HELP".to_string(),
-            Style::default().fg(t.title).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  search · {} found", hits.len()),
-            Style::default().fg(t.dim),
-        ),
-    ])];
+    // The field is on the heading line, where the search is.
+    let mut head = vec![Span::styled(
+        " HELP".to_string(),
+        Style::default().fg(t.title).add_modifier(Modifier::BOLD),
+    )];
+    let found = format!("{} found", hits.len());
+    head.extend(crate::ui::dialog::field_line(app, w.saturating_sub(5), &found).spans);
+    let mut lines = vec![Line::from(head)];
     let body_h = (area.height as usize).saturating_sub(2).max(1);
     let sel = (app.help_hit as usize).min(hits.len().saturating_sub(1));
     let mut drawn: Vec<(Line<'static>, Option<usize>)> = Vec::new();

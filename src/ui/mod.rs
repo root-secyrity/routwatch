@@ -146,7 +146,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_tabbar(f, tabbar, app);
     }
     tabs::body(f, body, app);
-    if app.input.is_some() {
+    if app.input.as_ref().is_some_and(|i| !in_place(i.kind)) {
         draw_input(f, status, app);
     } else {
         draw_status(f, status, app);
@@ -1096,11 +1096,9 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// One-line text prompt (ping host / DNS pair) drawn in place of the status bar.
-fn draw_input(f: &mut Frame, area: Rect, app: &App) {
-    let t = &app.theme;
-    let Some(input) = &app.input else { return };
-    let hint = match input.kind {
+/// What the keys of a text field do, for the line it is drawn on.
+pub(crate) fn input_hint(kind: crate::app::InputKind) -> &'static str {
+    match kind {
         crate::app::InputKind::Target => "Enter select · Esc cancel",
         crate::app::InputKind::PingHost => "Enter run · Esc cancel",
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
@@ -1111,7 +1109,21 @@ fn draw_input(f: &mut Frame, area: Rect, app: &App) {
         crate::app::InputKind::RestartConfirm => {
             "Enter runs it · Esc cancels · this drops the connection"
         }
-    };
+    }
+}
+
+/// A search is drawn on the line of the window or panel it searches.
+fn in_place(kind: crate::app::InputKind) -> bool {
+    use crate::app::InputKind as K;
+    matches!(kind, K::HelpSearch | K::ListSearch | K::ClientSearch)
+}
+
+/// One-line text prompt (the DNS pair, the restart word) drawn in place of
+/// the status bar.
+fn draw_input(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(input) = &app.input else { return };
+    let hint = input_hint(input.kind);
     // The help's search fits its hint between entries, never mid-word.
     let hint = if input.kind == crate::app::InputKind::HelpSearch {
         let used = input.label.chars().count() + input.value.chars().count() + 7;

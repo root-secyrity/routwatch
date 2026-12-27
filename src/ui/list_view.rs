@@ -178,7 +178,16 @@ pub fn draw_list(f: &mut Frame, body: Rect, app: &App) {
     let rows = viewers::list_rows(app);
     let sel = viewers::selected(l, &rows);
     let dim = Style::default().fg(t.dim);
-    let mut lines = vec![Line::from(Span::styled(head_line(app, l, width), dim))];
+    // The search field takes the line that names the search.
+    let searching = app
+        .input
+        .as_ref()
+        .is_some_and(|i| i.kind == crate::app::InputKind::ListSearch);
+    let mut lines = vec![if searching {
+        dialog::field_line(app, width, "")
+    } else {
+        Line::from(Span::styled(head_line(app, l, width), dim))
+    }];
     let (heads, widths) = columns(l);
     let heads: Vec<String> = heads.iter().map(|h| (*h).to_string()).collect();
     let head = if l.full {
