@@ -973,21 +973,35 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // thing to give up space on a narrow terminal (never `q quit · ? help`).
     // `i events` is discoverability, not a requirement: it is advertised only
     // when the line has room left for it (the rule per tab is below).
-    let global_tail = short_tail.as_str();
+    let note = app
+        .live_notice()
+        .map(|n| (n, t.accent))
+        .or_else(|| app.error_log.front().map(|e| (e.as_str(), t.danger)));
     // A notice is bounded by the keys behind it, not by half the row: half the
     // row plus a router name and a key list still overflows 80 columns, and then
     // the row ends mid-key.
-    let note_room = (area.width as usize)
-        .saturating_sub(used + global_tail.chars().count() + 4)
-        .max(8);
-    if let Some(note) = app.live_notice() {
-        let text = format!(" · {}", truncate(note, note_room));
+    let note_room = |tail: &str| width.saturating_sub(used + tail.chars().count() + 4).max(8);
+    // A message the row cannot hold whole takes the place of `: menu` while
+    // it is on the row: the message is what happened, the key is in `?`.
+    let mut with_menu = with_menu;
+    let mut global_tail = short_tail.clone();
+    if let Some((text, _)) = note {
+        if with_menu && UnicodeWidthStr::width(text) > note_room(&global_tail) {
+            with_menu = false;
+            global_tail = joined(
+                &tail
+                    .iter()
+                    .copied()
+                    .filter(|p| *p != "i events" && *p != ": menu")
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    let global_tail = global_tail.as_str();
+    if let Some((note, color)) = note {
+        let text = format!(" · {}", truncate(note, note_room(global_tail)));
         used += text.chars().count();
-        spans.push(Span::styled(text, Style::default().fg(t.accent)));
-    } else if let Some(err) = app.error_log.front() {
-        let text = format!(" · {}", truncate(err, note_room));
-        used += text.chars().count();
-        spans.push(Span::styled(text, Style::default().fg(t.danger)));
+        spans.push(Span::styled(text, Style::default().fg(color)));
     }
 
     let hint = own.join(" · ");
@@ -4641,6 +4655,41 @@ mod tests {
         for want in ["Full lan ", "Full CPE", "Dense lan "] {
             assert!(seen_plain.contains(want), "{want}: {seen_plain:?}");
         }
+    }
+
+    #[test]
+    fn a_message_that_does_not_fit_takes_the_place_of_the_menu_key() {
+        let long = "settings saved to /home/someone/.config/routwatch/config.toml";
+        for w in [80u16, 100] {
+            for tab in [Tab::Dashboard, Tab::Traffic, Tab::Bands] {
+                let mut app = fixture_app();
+                app.select_tab(tab);
+                app.note(long);
+                let text = render_to_string(&app, w, 36);
+                let status = text.lines().last().unwrap_or_default();
+                assert!(!status.contains(": menu"), "{tab:?} {w}: {status}");
+                // Bands also carries its mask, so less of the message fits.
+                let shown = if tab == Tab::Bands && w == 80 {
+                    "setting"
+                } else {
+                    "settings saved to /ho"
+                };
+                assert!(status.contains(shown), "{tab:?} {w}: {status}");
+                assert!(
+                    status.trim_end().ends_with("q quit · ? help"),
+                    "{tab:?} {w}: {status}"
+                );
+            }
+        }
+        // A message that fits keeps the menu's key.
+        let mut app = fixture_app();
+        app.note("saved");
+        let text = render_to_string(&app, 80, 36);
+        let status = text.lines().last().unwrap_or_default();
+        assert!(
+            status.contains("saved") && status.contains(": menu · q quit"),
+            "{status}"
+        );
     }
 
     #[test]

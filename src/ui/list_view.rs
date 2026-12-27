@@ -128,16 +128,26 @@ fn level_style(app: &App, r: &ListRow) -> Style {
 }
 
 /// What a list says when it has no row to show. A saved log that was not
-/// read says why, never that it is empty.
+/// read says why, and one with no readable row says so, before any filter
+/// or search: neither could have matched a row the log never gave.
 fn empty_text(app: &App, l: &ListState) -> String {
     let unread = l.saved.as_ref().and_then(viewers::read_failed);
+    let saved = (l.kind, l.source) == (ListKind::Events, EventSource::Saved);
+    if saved {
+        if let Some(why) = viewers::saved_off(app).or(unread) {
+            return why.into();
+        }
+        if l.saved
+            .as_ref()
+            .is_some_and(|s| s.rows.is_empty() && s.damaged > 0)
+        {
+            return "the saved log holds no readable event".into();
+        }
+    }
     match (l.kind, l.source) {
         _ if !viewers::query(app).is_empty() => "no row matches the search".into(),
         (ListKind::Events, _) if l.filter > 0 => "no event matches the filter".into(),
-        (ListKind::Events, EventSource::Saved) => viewers::saved_off(app)
-            .or(unread)
-            .unwrap_or("the saved log holds no event")
-            .into(),
+        (ListKind::Events, EventSource::Saved) => "the saved log holds no event".into(),
         (ListKind::Events, EventSource::Session) => "no event in this session yet".into(),
         (ListKind::Ledger, _) => "the ledger holds no day yet".into(),
         (ListKind::Known, _) => "every device the router knows is connected".into(),

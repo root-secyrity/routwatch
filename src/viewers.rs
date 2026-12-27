@@ -311,25 +311,37 @@ pub fn list_rows(a: &App) -> Vec<ListRow> {
                 .map(|s| saved_rows(s, l.filter))
                 .unwrap_or_default(),
         },
-        ListKind::Known => crate::ui::hosts_view::known_hosts(a)
-            .into_iter()
-            .map(|k| {
-                let name = k.name.clone().unwrap_or_else(|| "(unnamed)".into());
-                let ip = k.ip.clone().unwrap_or_else(|| "-".into());
-                let mac = k.mac.clone().unwrap_or_else(|| "-".into());
-                let key = match &k.mac {
-                    Some(m) => format!("mac {}", m.to_lowercase()),
-                    None => format!("ip {ip} name {name}"),
-                };
-                ListRow {
-                    text: format!("{name} {ip} {mac}"),
-                    copy: k.mac.clone(),
-                    cells: vec![name, ip, mac],
-                    key: Some(RowKey::Id(key)),
-                    ..ListRow::default()
-                }
-            })
-            .collect(),
+        ListKind::Known => {
+            // The router's list may repeat a device or send rows with no
+            // MAC, IP or name, so a repeated id takes its occurrence number
+            // and every row stays one the selection can stand on.
+            let mut seen: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            crate::ui::hosts_view::known_hosts(a)
+                .into_iter()
+                .map(|k| {
+                    let name = k.name.clone().unwrap_or_else(|| "(unnamed)".into());
+                    let ip = k.ip.clone().unwrap_or_else(|| "-".into());
+                    let mac = k.mac.clone().unwrap_or_else(|| "-".into());
+                    let mut key = match &k.mac {
+                        Some(m) => format!("mac {}", m.to_lowercase()),
+                        None => format!("ip {ip} name {name}"),
+                    };
+                    let n = seen.entry(key.clone()).or_insert(0);
+                    *n += 1;
+                    if *n > 1 {
+                        key += &format!(" #{n}");
+                    }
+                    ListRow {
+                        text: format!("{name} {ip} {mac}"),
+                        copy: k.mac.clone(),
+                        cells: vec![name, ip, mac],
+                        key: Some(RowKey::Id(key)),
+                        ..ListRow::default()
+                    }
+                })
+                .collect()
+        }
     };
     let q = query(a).to_lowercase();
     if q.is_empty() {
@@ -1104,6 +1116,80 @@ mod tests {
         a.open_list(ListKind::Events);
         list_key(&mut a, K::Enter, 20);
         assert!(!a.list.as_ref().unwrap().full);
+    }
+
+    #[test]
+    fn known_rows_that_share_an_id_are_each_reached() {
+        let blank = || KnownHost {
+            name: None,
+            ip: None,
+            mac: None,
+        };
+        let same = |i: usize| KnownHost {
+            name: Some(format!("twin-{i}")),
+            ip: Some(format!("192.0.2.{}", 50 + i)),
+            mac: Some("02:00:00:00:0a:01".into()),
+        };
+        let cases: [(&str, Vec<KnownHost>); 2] = [
+            (
+                "one MAC",
+                vec![
+                    same(0),
+                    same(1),
+                    same(2),
+                    KnownHost {
+                        name: Some("fourth".into()),
+                        ip: Some("192.0.2.60".into()),
+                        mac: Some("02:00:00:00:0a:02".into()),
+                    },
+                ],
+            ),
+            ("no id", vec![blank(), blank(), blank()]),
+        ];
+        for (name, hosts) in cases {
+            let mut a = app();
+            a.snap.as_mut().unwrap().known_hosts = Some(hosts.clone());
+            a.open_list(ListKind::Known);
+            let n = list_rows(&a).len();
+            assert_eq!(n, hosts.len(), "{name}: no row is dropped");
+            let at = |a: &App| selected(a.list.as_ref().unwrap(), &list_rows(a));
+            for i in 0..n {
+                assert_eq!(at(&a), i, "{name}: down to row {i}");
+                list_key(&mut a, K::Down, 20);
+            }
+            for i in (0..n).rev() {
+                assert_eq!(at(&a), i, "{name}: up to row {i}");
+                list_key(&mut a, K::Up, 20);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unread_log_says_why_before_a_filter_or_a_search() {
+        let dir = std::env::temp_dir().join(format!("rw-viewers-why-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = |a: &App| frame(a, 100, 28);
+        // A directory where the file should be, with a filter, then a search.
+        let mut a = saved_from(dir.clone());
+        list_key(&mut a, K::Char('f'), 20);
+        let f = body(&a);
+        assert!(!f.contains("no event matches the filter"), "\n{f}");
+        assert!(f.matches("event log not read").count() >= 2, "\n{f}");
+        a.list.as_mut().unwrap().query = "x".into();
+        let f = body(&a);
+        assert!(!f.contains("no row matches the search"), "\n{f}");
+        assert!(f.matches("event log not read").count() >= 2, "\n{f}");
+        // A file whose every row is damaged.
+        let path = dir.join("damaged.jsonl");
+        std::fs::write(&path, b"not json\nnot json either\n").unwrap();
+        let mut a = saved_from(path);
+        for (w, h) in SIZES {
+            let f = frame(&a, w, h);
+            assert!(f.contains("holds no readable event"), "{w}x{h}\n{f}");
+        }
+        list_key(&mut a, K::Char('f'), 20);
+        assert!(body(&a).contains("holds no readable event"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

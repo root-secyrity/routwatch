@@ -21,14 +21,17 @@ review, a typed word or `y` comes before anything is sent or deleted. `Enter`
 on a row, or the row's own key, closes the menu and presses that key, so a
 command chosen there passes the same confirmations as one pressed directly.
 The menu keeps the rows it opened with until it closes. From 80 columns the
-status row names `: menu` before `q quit` on every tab.
+status row names `: menu` before `q quit` on every tab, unless a message the
+row cannot hold whole is on it.
 
 The menu also opens the whole of a panel that shows a part: every day of the
 LEDGER on Traffic (a month a page, newest first, with the month's total, and
 `from MM-DD` on a month the ledger starts inside), the EVENTS / ERRORS of this
 session or of the saved log on Dashboard (the file is read when it is chosen
 and never written; a replay and a preview do not read it, and a log that
-cannot be read says why), and every KNOWN, NOT CONNECTED device on Clients.
+cannot be read says why, before any filter or search), and every KNOWN, NOT
+CONNECTED device on Clients, each row reachable even when the router repeats
+one.
 The selection stays on its row when rows arrive or leave around it. A panel that hides rows
 says so in its title, `34 of 118 · : opens`. A list asks nothing of the
 router.

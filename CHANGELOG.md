@@ -35,12 +35,13 @@ page in view, explains every figure and searches itself**
   the menu and presses that key, through the same confirmations as a direct press. The menu
   keeps the rows it opened with until it closes. From 80 columns the status row names `: menu`
   before `q quit` on every tab, live and in a replay; `i events` gives way first, then the
-  section's keys from the last.
+  section's keys from the last. A message the row cannot hold whole takes the place of `: menu`
+  while it shows.
 - **The menu opens the whole of a panel that shows a part**: every day the usage ledger keeps
   (a month a page, newest first, with the month's total and its days read in full; a month the
   ledger starts inside says `from MM-DD` beside its name), this session's events or the saved
-  event log (read when chosen, never written; a log that cannot be read says why, and damaged
-  rows are counted; `f` filters by level or kind, `/` searches, `Enter` shows a whole message,
+  event log (read when chosen, never written; a log that cannot be read says why, even under a
+  filter or a search, and damaged rows are counted; `f` filters by level or kind, `/` searches, `Enter` shows a whole message,
   which scrolls), and every known device that is not
   connected (`/` searches, `c` copies the MAC). A panel that hides rows says how many in its
   title, `34 of 118 · : opens`. A list asks nothing of the router.
