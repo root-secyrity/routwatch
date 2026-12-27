@@ -72,9 +72,6 @@ pub struct FormState {
     /// A refusal and the field it is about, drawn under that field. The
     /// form stays open, so the text can be corrected rather than retyped.
     pub error: Option<(usize, String)>,
-    /// The rows asked at opening: the fields, the kind's notes, an error's
-    /// rows and the buttons, so neither a choice nor an error moves the box.
-    pub height: u16,
     /// The text the form opened with is untouched: the first letter typed
     /// replaces it, so a new host is typed without clearing the old one;
     /// any other key keeps it for editing.
@@ -88,12 +85,6 @@ impl FormState {
         fields: Vec<FormField>,
         buttons: Vec<&'static str>,
     ) -> Self {
-        // The fields, the notes, an error's rows, a blank line and the buttons,
-        // inside the border, the more line and the key line.
-        let rows = fields.len()
-            + crate::ui::form_view::note_rows(kind)
-            + crate::ui::form_view::ERROR_ROWS
-            + 2;
         FormState {
             kind,
             title,
@@ -102,7 +93,6 @@ impl FormState {
             focus: 0,
             button: 0,
             error: None,
-            height: (rows + 4) as u16,
             fresh: true,
         }
     }
@@ -298,6 +288,39 @@ pub fn run_refusal(a: &App) -> Option<&'static str> {
         .then_some("a speed test is running; start the run after it")
 }
 
+/// Every refusal a form of `kind` can show, the checks' own words on the
+/// longest input a field takes, so the form keeps the rows the longest one
+/// needs. `every_form_error_is_whole` draws each one.
+pub fn form_refusals(kind: FormKind) -> Vec<String> {
+    match kind {
+        FormKind::LatencyRun => {
+            let wide: String = std::iter::once('-')
+                .chain(std::iter::repeat_n('中', FORM_TEXT_CAP - 1))
+                .collect();
+            let spaced = format!("a b{}", "c".repeat(FORM_TEXT_CAP - 3));
+            let mut out: Vec<String> = ["", "-c", &spaced, &wide, "中 文"]
+                .iter()
+                .filter_map(|h| crate::network::probe::validate_target(h).err())
+                .collect();
+            out.extend(
+                [
+                    "every stored target is running or selected; cancel a run with x first",
+                    "a speed test is running; start the run after it",
+                    "a preview or a replay never starts a measurement",
+                    "Two probe slots stay free for manual runs and p",
+                    "All probe slots busy",
+                ]
+                .map(String::from),
+            );
+            out.push(format!(
+                "At most {} continuous streams",
+                crate::network::engine::MAX_CONTINUOUS
+            ));
+            out
+        }
+    }
+}
+
 /// The run form's Start (`start`) or Select only: the host stored with the
 /// chosen protocol alone, the mode as `m` sets it, then the start as Enter.
 /// Every refusal is read before anything changes, so a refused form leaves
@@ -385,7 +408,7 @@ pub fn choice_values(a: &App, kind: ChoiceKind) -> (Vec<String>, usize) {
             let all = crate::network::view::WINDOWS;
             (
                 all.iter()
-                    .map(|s| crate::ui::usage_view::window_word(*s))
+                    .map(|s| crate::antenna::window_label(*s))
                     .collect(),
                 all.iter().position(|s| *s == now).unwrap_or(0),
             )
@@ -404,7 +427,7 @@ pub fn choice_about(kind: ChoiceKind, i: usize) -> String {
             let s = crate::network::view::WINDOWS[i.min(crate::network::view::WINDOWS.len() - 1)];
             format!(
                 "the plots and figures cover the last {}",
-                crate::ui::usage_view::window_word(s)
+                crate::antenna::window_label(s)
             )
         }
         ChoiceKind::Mode => mode_about(RUN_MODES[i.min(RUN_MODES.len() - 1)]),
@@ -461,7 +484,7 @@ pub fn menu_value(a: &App, e: &crate::keys::KeyEntry) -> Option<String> {
         .flatten();
     let reader = matches!(page, Some(P::Latency | P::Correlation | P::Diagnostics));
     Some(match (a.tab, page, e.keys) {
-        (Tab::Network, _, "w") if reader => crate::ui::usage_view::window_word(a.net.seconds()),
+        (Tab::Network, _, "w") if reader => crate::antenna::window_label(a.net.seconds()),
         (Tab::Network, _, "n") if reader => a.net.key()?.target.host.clone(),
         (Tab::Network, _, "o") if reader => protocol(a.net.key()?.kind).to_string(),
         (Tab::Network, Some(P::Latency), "m") => a.net.mode.label().to_string(),

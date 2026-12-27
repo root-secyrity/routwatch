@@ -1880,9 +1880,13 @@ fn the_menu_draws_whole_rows() {
             let rows = keys::menu_rows(&a);
             let first = rows.first().and_then(|r| r.entry());
             if let Some(e) = first {
+                // The row, not the pane beside it that also names the command.
                 let line = frame
                     .lines()
-                    .find(|l| l.contains(e.short))
+                    .find(|l| {
+                        l.split_once(e.short)
+                            .is_some_and(|(pre, _)| pre.trim_end().ends_with(e.keys))
+                    })
                     .unwrap_or_else(|| panic!("{tab:?} {w}x{h}: {} not drawn\n{frame}", e.short));
                 // The row inside the box: between the borders around it.
                 let cells: Vec<char> = line.chars().collect();
@@ -2861,4 +2865,161 @@ fn enter_opens_the_window() {
         );
     }
     assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+// --- the explanation, the value and the hour word ---
+
+/// The rows of `r` in `frame`, inside its border.
+fn inside(frame: &str, r: ratatui::layout::Rect) -> Vec<String> {
+    frame
+        .lines()
+        .skip(r.y as usize + 1)
+        .take(r.height.saturating_sub(2) as usize)
+        .map(|l| {
+            l.chars()
+                .skip(r.x as usize + 1)
+                .take(r.width.saturating_sub(2) as usize)
+                .collect()
+        })
+        .collect()
+}
+
+fn menu_box(a: &App, w: u16, h: u16) -> ratatui::layout::Rect {
+    let body = routwatch::ui::body_rect(ratatui::layout::Rect::new(0, 0, w, h));
+    routwatch::ui::menu_view::menu_rect(a, &a.menu.as_ref().expect("a menu").rows, body)
+}
+
+/// The selected row's explanation as one string: the pane's text, else the
+/// two lines under the rows.
+fn explanation(rows: &[String]) -> String {
+    let pane: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r.split_once('│').map(|(_, p)| p))
+        .collect();
+    let lines = if pane.is_empty() {
+        rows[rows.len().saturating_sub(4)..rows.len() - 2]
+            .iter()
+            .map(String::as_str)
+            .collect()
+    } else {
+        pane
+    };
+    lines.iter().map(|l| l.trim()).collect()
+}
+
+fn select_key(a: &mut App, k: &str) {
+    let m = a.menu.as_mut().expect("a menu");
+    m.sel = m
+        .rows
+        .iter()
+        .position(|r| r.entry().is_some_and(|e| e.keys == k))
+        .unwrap_or_else(|| panic!("no {k} row"));
+}
+
+/// A long value is cut in its row, two cells after the name, and read whole
+/// in the explanation.
+#[test]
+fn m1_a_long_value_reads_whole() {
+    let name = format!("{}.{}.example.com", "a".repeat(50), "b".repeat(50));
+    let (tx, _rx) = channel();
+    for (w, h) in [(80u16, 24u16), (120, 40)] {
+        let mut a = rich();
+        a.select_tab(Tab::Dns);
+        a.dns.name = name.clone();
+        press(&mut a, &tx, ch(':'));
+        select_key(&mut a, "m");
+        let frame = routwatch::ui::render_to_string(&a, w, h);
+        let rows = inside(&frame, menu_box(&a, w, h));
+        let row = rows
+            .iter()
+            .find(|r| {
+                r.split_once("measure DNS")
+                    .is_some_and(|(pre, _)| pre.trim_end().ends_with('m'))
+            })
+            .unwrap_or_else(|| panic!("{w}x{h}\n{frame}"));
+        let after = row.split_once("measure DNS").unwrap().1;
+        let after = after.split('│').next().unwrap();
+        let gap = after.len() - after.trim_start().len();
+        assert!(gap >= 2 && after.contains('…'), "{w}x{h}: {row}");
+        assert!(
+            explanation(&rows)
+                .replace(' ', "")
+                .contains(&format!("now{name}")),
+            "{w}x{h}: the value is not whole\n{frame}"
+        );
+    }
+}
+
+/// The explanation is beside the rows exactly when the window is 90 wide or
+/// more, behind a line, led by the selected row's name; the box holds while
+/// the counts grow under it.
+#[test]
+fn m2_the_pane_follows_the_width() {
+    let (tx, _rx) = channel();
+    for tab in Tab::ALL {
+        for w in [60u16, 80, 89, 90, 100, 120, 150, 212] {
+            for h in [24u16, 40] {
+                let mut a = rich();
+                a.select_tab(tab);
+                with_events(&mut a, 9);
+                routwatch::ui::render_to_string(&a, w, h);
+                press(&mut a, &tx, ch(':'));
+                let Some(m) = a.menu.clone() else { continue };
+                let r = menu_box(&a, w, h);
+                let frame = routwatch::ui::render_to_string(&a, w, h);
+                let rows = inside(&frame, r);
+                let room = &rows[..rows.len() - 2];
+                let what = format!("{tab:?} {w}x{h}");
+                let pane = r.width >= 90;
+                assert_eq!(
+                    room.iter().all(|l| l.contains('│')),
+                    pane,
+                    "{what}\n{frame}"
+                );
+                if pane {
+                    let name = match m.rows[m.sel] {
+                        keys::MenuRow::List(k) => k.title(),
+                        keys::MenuRow::Key(e) => e.short,
+                    };
+                    assert_eq!(room[0].split_once('│').unwrap().1.trim(), name, "{what}");
+                    for l in room {
+                        let left = l.split_once('│').unwrap().0;
+                        assert!(!left.contains(ListKind::Events.about()), "{what}: {l}");
+                    }
+                }
+                with_events(&mut a, 150);
+                routwatch::ui::render_to_string(&a, w, h);
+                assert_eq!(menu_box(&a, w, h), r, "{what}: the box moved");
+            }
+        }
+    }
+}
+
+/// The new windows say an hour as `1 h`.
+#[test]
+fn m4_an_hour_reads_1_h() {
+    let (tx, _rx) = channel();
+    let mut a = latency_app();
+    while a.net.seconds() != 3600 {
+        press(&mut a, &tx, ch('w'));
+    }
+    press(&mut a, &tx, ch(':'));
+    select_key(&mut a, "w");
+    let menu = inside(
+        &routwatch::ui::render_to_string(&a, 120, 40),
+        menu_box(&a, 120, 40),
+    )
+    .join("\n");
+    press(&mut a, &tx, key(KeyCode::Enter));
+    let c = a.choice.expect("the choice window");
+    let body = routwatch::ui::body_rect(ratatui::layout::Rect::new(0, 0, 120, 40));
+    let r = routwatch::ui::dialog::window_rect(
+        body,
+        false,
+        routwatch::ui::choice_view::height(&a, c.kind),
+    );
+    let choice = inside(&routwatch::ui::render_to_string(&a, 120, 40), r).join("\n");
+    for text in [menu, choice] {
+        assert!(text.contains("1 h") && !text.contains("1.0h"), "{text}");
+    }
 }

@@ -52,7 +52,8 @@ pub fn rect_for(body: Rect, want: (u16, u16)) -> Rect {
 /// that cannot hold it gives the viewer the whole body.
 pub const MIN_VIEWER: (u16, u16) = (100, 32);
 
-/// The narrowest menu, form or choice window, for the same reason.
+/// The narrowest menu, form or choice window, for the same reason; from this
+/// width on an explanation goes beside the rows.
 const MIN_WINDOW_WIDTH: u16 = 90;
 
 /// The one rect of every window, from the body under the tab bar. A viewer
@@ -72,6 +73,52 @@ pub fn window_rect(body: Rect, viewer: bool, height: u16) -> Rect {
         (part(body.width, 60).max(MIN_WINDOW_WIDTH), height)
     };
     rect_for(body, want)
+}
+
+/// The rect of a menu, form or choice window whose rows depend on its text
+/// width: the width the body gives, then the rows `rows_at` needs there. A
+/// body too short for them gives the whole body, measured again at its width.
+pub fn fitted_rect(body: Rect, rows_at: impl Fn(Rect) -> u16) -> Rect {
+    let first = window_rect(body, false, 1);
+    let rect = window_rect(body, false, rows_at(first));
+    if rect.width == first.width {
+        rect
+    } else {
+        window_rect(body, false, rows_at(rect))
+    }
+}
+
+/// The text columns of a window split for an explanation beside its rows:
+/// the rows' and the pane's, a line of three cells between. `None` in a
+/// window narrower than `MIN_WINDOW_WIDTH`, where the explanation takes two
+/// lines under the rows. The window's width alone decides, on every tab.
+pub fn pane_split(rect: Rect) -> Option<(usize, usize)> {
+    let width = text_width(rect);
+    let pane = width / 3;
+    (rect.width >= MIN_WINDOW_WIDTH).then_some((width.saturating_sub(pane + 3), pane))
+}
+
+/// `rows`, each padded to `left` cells, beside `pane` over `room` lines,
+/// with the dividing line drawn on every one of them.
+pub fn with_pane<'a>(
+    app: &App,
+    rows: Vec<Line<'a>>,
+    left: usize,
+    pane: Vec<Line<'a>>,
+    room: usize,
+) -> Vec<Line<'a>> {
+    let bar = if app.graph.is_ascii() { " | " } else { " │ " };
+    let (mut rows, mut pane) = (rows.into_iter(), pane.into_iter());
+    (0..room)
+        .map(|_| {
+            let mut spans = rows.next().map(|l| l.spans).unwrap_or_default();
+            let used: usize = spans.iter().map(|s| s.width()).sum();
+            spans.push(Span::raw(" ".repeat(left.saturating_sub(used))));
+            spans.push(Span::styled(bar, Style::default().fg(app.theme.dim)));
+            spans.extend(pane.next().map(|l| l.spans).unwrap_or_default());
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// The rows of the box left for its body: the borders, the line for the rows

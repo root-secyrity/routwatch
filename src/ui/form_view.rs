@@ -12,8 +12,9 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::ui::dialog::{self, Dialog};
+use crate::ui::tabs::wrap_to_cells;
 use crate::ui::widgets::{pad, width_of};
-use crate::viewers::{protocol, FormField, FormKind, FormState};
+use crate::viewers::{form_refusals, protocol, FormField, FormKind, FormState};
 
 /// The cells before a note or an error line, past the marker column.
 const NOTE_INDENT: usize = 3;
@@ -178,10 +179,24 @@ fn buttons_text(f: &FormState) -> String {
         .join(" ")
 }
 
-/// The rows an error takes under its field, kept from the opening so an
-/// error never moves the buttons; `every_form_error_is_whole` holds every
-/// refusal the run form shows, to its last word, at every size.
-pub const ERROR_ROWS: usize = 5;
+/// The rows an error takes under its field at a text width: as many as the
+/// kind's longest refusal wraps to there, so no refusal moves the buttons
+/// and no empty rows wait for one that cannot come.
+pub fn error_rows(kind: FormKind, width: usize) -> usize {
+    form_refusals(kind)
+        .iter()
+        .map(|m| wrap_to_cells(m, width.saturating_sub(NOTE_INDENT), usize::MAX).len())
+        .max()
+        .unwrap_or(0)
+}
+
+/// The rows a form takes in `rect`: its fields, notes and error rows, a
+/// blank and the buttons, inside the frame, the more line and the key line.
+/// It changes with the terminal alone.
+pub fn form_height(f: &FormState, rect: Rect) -> u16 {
+    let width = dialog::text_width(rect);
+    (f.fields.len() + note_rows(f.kind) + error_rows(f.kind, width) + 2 + 4) as u16
+}
 
 /// The form's lines in order, the index of the line the focus is on, and
 /// the last line of an error when one is shown.
@@ -222,8 +237,8 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, O
         }
         out.push(Line::from(spans));
         if let Some((_, msg)) = f.error.as_ref().filter(|(e, _)| *e == i) {
-            let rows =
-                crate::ui::tabs::wrap_to_cells(msg, width.saturating_sub(NOTE_INDENT), ERROR_ROWS);
+            // Whole, however long: a refusal no list foresaw scrolls the form.
+            let rows = wrap_to_cells(msg, width.saturating_sub(NOTE_INDENT), usize::MAX);
             for row in rows {
                 out.push(Line::from(Span::styled(
                     format!("{}{row}", " ".repeat(NOTE_INDENT)),
@@ -241,7 +256,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, O
     }
     // The lines an absent error and absent notes would take stay blank, so
     // the button row keeps its place.
-    let fixed = f.fields.len() + note_rows(f.kind) + ERROR_ROWS;
+    let fixed = f.fields.len() + note_rows(f.kind) + error_rows(f.kind, width);
     while out.len() < fixed {
         out.push(Line::from(""));
     }
@@ -265,7 +280,7 @@ pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
     let Some(form) = &app.form else {
         return;
     };
-    let rect = dialog::window_rect(body, false, form.height);
+    let rect = dialog::fitted_rect(body, |r| form_height(form, r));
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).max(1);
     let (all, at, err_end) = lines(app, form, width);
@@ -344,7 +359,8 @@ mod tests {
         term.draw(|f| {
             crate::ui::draw(f, a);
             let body = crate::ui::body_rect(f.area());
-            at = dialog::window_rect(body, false, a.form.as_ref().expect("a form").height);
+            let form = a.form.as_ref().expect("a form");
+            at = dialog::fitted_rect(body, |r| form_height(form, r));
         })
         .expect("draw");
         let buf = term.backend().buffer();
@@ -634,32 +650,55 @@ mod tests {
         a.net.cancel();
     }
 
+    fn refusals() -> Vec<String> {
+        form_refusals(FormKind::LatencyRun)
+    }
+
+    /// The rows kept for an error are the rows the longest refusal takes at
+    /// the width in force, and no refusal moves the buttons.
+    #[test]
+    fn m3_the_error_rows_fit_the_width() {
+        let messages = refusals();
+        // At 60x12 the body is shorter than the form, which scrolls.
+        for (w, h) in &SIZES[1..] {
+            let (w, h) = (*w, *h);
+            let mut a = app();
+            a.open_form(FormKind::LatencyRun);
+            a.form.as_mut().unwrap().focus = 3;
+            let (at, rows) = frame(&a, w, h);
+            let buttons = |rows: &[String]| rows.iter().position(|r| r.contains("Select only"));
+            let y = buttons(&rows);
+            for msg in &messages {
+                for field in [0usize, 2] {
+                    a.form.as_mut().unwrap().error = Some((field, msg.clone()));
+                    let (_, rows) = frame(&a, w, h);
+                    assert_eq!(buttons(&rows), y, "{w}x{h} {msg}");
+                }
+            }
+            if (w, h) == (120, 40) || (w, h) == (80, 24) {
+                let width = dialog::text_width(at) - NOTE_INDENT;
+                let need = messages
+                    .iter()
+                    .map(|m| crate::ui::tabs::wrap_to_cells(m, width, usize::MAX).len())
+                    .max()
+                    .unwrap();
+                let about = crate::viewers::mode_about(crate::network::engine::MeasureMode::Manual);
+                let note = rows.iter().position(|r| r.contains(&about)).unwrap();
+                assert_eq!(
+                    y.unwrap() - note - 1,
+                    need + 1,
+                    "{w}x{h}\n{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
+
     /// Every refusal the run form can show is drawn whole, to its last word,
     /// at every size.
     #[test]
     fn every_form_error_is_whole() {
-        let wide: String = std::iter::once('-')
-            .chain(std::iter::repeat_n('中', 63))
-            .collect();
-        let spaced: String = format!("a b{}", "c".repeat(60));
-        let mut messages: Vec<String> = ["", "-c", spaced.as_str(), wide.as_str(), "中 文"]
-            .iter()
-            .filter_map(|h| crate::network::probe::validate_target(h).err())
-            .collect();
-        messages.extend(
-            [
-                "every stored target is running or selected; cancel a run with x first",
-                "a speed test is running; start the run after it",
-                "a preview or a replay never starts a measurement",
-                "Two probe slots stay free for manual runs and p",
-                "All probe slots busy",
-            ]
-            .map(String::from),
-        );
-        messages.push(format!(
-            "At most {} continuous streams",
-            crate::network::engine::MAX_CONTINUOUS
-        ));
+        let messages = refusals();
         for (w, h) in SIZES {
             for msg in &messages {
                 for field in [0usize, 2] {

@@ -72,8 +72,12 @@ page in view, explains every figure and searches itself**
   least 90 columns). A screen too small for that gives the window the whole area.
 - **The `:` menu shows each command's value** (the time window, the mode, the lane, the sort,
   the filter, the DNS test name) in place of `run`, and explains the selected row from the help
-  text beside the rows, or in two lines under them on a narrow screen, with `asks first` where
-  the command asks before it sends.
+  text, with `asks first` where the command asks before it sends. A window 90 columns wide or
+  more puts the explanation beside the rows, behind a line and under the command's name, and a
+  list row then keeps only its name and count; a narrower one puts it in two lines under them.
+  A value too long for its row is cut there and read whole in the explanation. The menu and
+  the forms keep their size while a count grows or an error shows, and a form keeps only the
+  rows its longest refusal needs at that width. An hour reads `1 h` in these windows.
 - **`u`, a host and `Enter` start the run** on Latency, Correlation and Diagnostics; the host
   used to be selected first and started by a second `Enter`.
 - **Only the window on top takes a key**: a text field, a write in flight, a confirmation, a
