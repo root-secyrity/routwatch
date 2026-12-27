@@ -1045,6 +1045,8 @@ pub struct App {
     pub list: Option<crate::viewers::ListState>,
     /// The form on top, while it is open.
     pub form: Option<crate::viewers::FormState>,
+    /// The choice window on top, while it is open.
+    pub choice: Option<crate::viewers::ChoiceState>,
     /// The rows each panel drew on the last frame, for the menu.
     pub panel_counts: crate::viewers::PanelCounts,
     /// The first row of the open list in view, and the rows it shows: set
@@ -1304,6 +1306,7 @@ impl App {
             menu: None,
             list: None,
             form: None,
+            choice: None,
             panel_counts: Default::default(),
             list_top: std::cell::Cell::new(0),
             list_page: std::cell::Cell::new(1),
@@ -3744,6 +3747,15 @@ impl App {
         self.menu = None;
         self.list = None;
         self.form = Some(crate::viewers::new_form(self, kind));
+    }
+
+    /// Open the choice window of `kind` on the value in force.
+    pub fn open_choice(&mut self, kind: crate::viewers::ChoiceKind) {
+        self.menu = None;
+        self.list = None;
+        self.form = None;
+        let (_, sel) = crate::viewers::choice_values(self, kind);
+        self.choice = Some(crate::viewers::ChoiceState { kind, sel });
     }
 
     /// `:` on the screen: the menu of this tab's lists and commands, on its

@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use routwatch::app::{App, InputKind, Tab, View};
 use routwatch::keys::{self, KeyEntry};
 use routwatch::viewers::ListKind;
-use routwatch::viewers::{FormField, FormKind, FormState};
+use routwatch::viewers::{ChoiceKind, FormField, FormKind, FormState};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -946,6 +946,21 @@ fn form_contexts() -> Vec<Ctx> {
             size: (120, 40),
         },
     ];
+    out.push(ctx("choice window", |a| {
+        latency(a);
+        a.open_choice(ChoiceKind::Window);
+    }));
+    out.push(Ctx {
+        name: "replay choice window".into(),
+        setup: Box::new(|a| {
+            latency(a);
+            a.net.preview = false;
+            a.net.replay = Some(Default::default());
+            a.open_choice(ChoiceKind::Mode);
+        }),
+        replay: true,
+        size: (120, 40),
+    });
     out.extend(vec![
         ctx("form text field", |a| a.form = Some(test_form())),
         ctx("form choice", |a| {
@@ -2562,4 +2577,144 @@ fn targets_enter_waits_for_the_speed_test() {
     assert!(said.contains("speed test"), "{said:?}");
     assert_eq!(sent(&rx), Vec::<String>::new());
     a.net.cancel();
+}
+
+// --- the choice window ---
+
+/// A frame with its clock and its timings read as marks, so two sessions
+/// built a moment apart compare alike.
+fn steady(a: &App, w: u16, h: u16) -> String {
+    let mut out = String::new();
+    for c in timeless(&routwatch::ui::render_to_string(a, w, h)).chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
+}
+
+/// A key to a live session or a replay, as the loop would hand it.
+fn hand(a: &mut App, tx: &Sender<WorkerCmd>, k: KeyEvent, replay: bool) {
+    if replay {
+        replay_key(a, k);
+    } else {
+        press(a, tx, k);
+    }
+}
+
+/// Choosing a value in the window does what pressing its key until the
+/// value is reached does, for every value of both kinds, live and in a
+/// replay; Esc leaves the value in force.
+#[test]
+fn choosing_equals_the_key() {
+    let (tx, rx) = channel();
+    for kind in [ChoiceKind::Window, ChoiceKind::Mode] {
+        for replay in [false, true] {
+            let fresh = || {
+                let mut a = latency_app();
+                if replay {
+                    a.net.replay = Some(Default::default());
+                }
+                a
+            };
+            let n = routwatch::viewers::choice_values(&fresh(), kind).0.len();
+            for target in 0..n {
+                let what = format!("{kind:?} replay={replay} value {target}");
+                let mut chosen = fresh();
+                chosen.open_choice(kind);
+                for _ in 0..n {
+                    hand(&mut chosen, &tx, key(KeyCode::Up), replay);
+                }
+                for _ in 0..target {
+                    hand(&mut chosen, &tx, key(KeyCode::Down), replay);
+                }
+                hand(&mut chosen, &tx, key(KeyCode::Enter), replay);
+                assert!(chosen.choice.is_none(), "{what}: Enter closes");
+                let mut keyed = fresh();
+                for _ in 0..n {
+                    if routwatch::viewers::choice_values(&keyed, kind).1 == target {
+                        break;
+                    }
+                    hand(&mut keyed, &tx, ch(kind.key()), replay);
+                }
+                assert_eq!(
+                    routwatch::viewers::choice_values(&chosen, kind).1,
+                    target,
+                    "{what}"
+                );
+                assert_eq!(
+                    (chosen.net.seconds(), chosen.net.mode),
+                    (keyed.net.seconds(), keyed.net.mode),
+                    "{what}"
+                );
+                assert_eq!(steady(&chosen, 120, 40), steady(&keyed, 120, 40), "{what}");
+                assert_eq!(
+                    chosen.notice.as_ref().map(|n| n.0.clone()),
+                    keyed.notice.as_ref().map(|n| n.0.clone()),
+                    "{what}"
+                );
+                // Esc after moving leaves the value in force.
+                let mut esc = fresh();
+                let before = routwatch::viewers::choice_values(&esc, kind).1;
+                esc.open_choice(kind);
+                hand(&mut esc, &tx, key(KeyCode::Down), replay);
+                hand(&mut esc, &tx, key(KeyCode::Esc), replay);
+                assert!(esc.choice.is_none(), "{what}: Esc closes");
+                assert_eq!(
+                    routwatch::viewers::choice_values(&esc, kind).1,
+                    before,
+                    "{what}"
+                );
+            }
+        }
+    }
+    let mut q = latency_app();
+    q.open_choice(ChoiceKind::Window);
+    press(&mut q, &tx, ch('3'));
+    assert!(q.choice.is_some(), "a digit does nothing in the window");
+    press(&mut q, &tx, ch('q'));
+    assert!(q.quit, "q quits from the window");
+    assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// A viewer drawn at the sizes the owner set: EVENTS at 85% of the body,
+/// LEDGER over the whole body where a month needs it.
+#[test]
+fn a_viewer_draws_at_its_size() {
+    let boxed = |screen: &str, title: &str| -> (usize, usize) {
+        let rows: Vec<Vec<char>> = screen.lines().map(|r| r.chars().collect()).collect();
+        for (y, r) in rows.iter().enumerate() {
+            let line: String = r.iter().collect();
+            if let Some(at) = line.find(&format!("┌ {title}")) {
+                let x = line[..at].chars().count();
+                let w = r[x..].iter().position(|c| *c == '┐').unwrap() + 1;
+                let h = rows[y..]
+                    .iter()
+                    .position(|r| r.get(x) == Some(&'└'))
+                    .unwrap()
+                    + 1;
+                return (w, h);
+            }
+        }
+        panic!("no {title} box\n{screen}");
+    };
+    for ((w, h), size) in [((212u16, 68u16), (180, 55)), ((120, 40), (102, 32))] {
+        let mut a = app();
+        with_events(&mut a, 60);
+        a.open_list(ListKind::Events);
+        let screen = routwatch::ui::render_to_string(&a, w, h);
+        assert_eq!(boxed(&screen, "EVENTS"), size, "{w}x{h}");
+    }
+    let mut a = app();
+    a.select_tab(Tab::Traffic);
+    with_days(&mut a, 70);
+    a.open_list(ListKind::Ledger);
+    let screen = routwatch::ui::render_to_string(&a, 120, 40);
+    assert_eq!(
+        boxed(&screen, "LEDGER"),
+        (120, 37),
+        "LEDGER takes the body at 120x40"
+    );
 }

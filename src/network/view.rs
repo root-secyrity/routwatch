@@ -27,7 +27,7 @@ pub const PAGES: [&str; 6] = [
     "Correlation",
     "Diagnostics",
 ];
-const WINDOWS: [u64; 4] = [60, 300, 900, 3600];
+pub const WINDOWS: [u64; 4] = [60, 300, 900, 3600];
 
 /// The Network sub-pages, in the order of [`PAGES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

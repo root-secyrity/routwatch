@@ -87,6 +87,7 @@ pub enum KeyLayer {
     Menu,
     List,
     Form,
+    Choice,
     Help,
     Events,
     RadioDetails,
@@ -137,6 +138,8 @@ pub fn top_layer(a: &App) -> KeyLayer {
         KeyLayer::List
     } else if a.form.is_some() {
         KeyLayer::Form
+    } else if a.choice.is_some() {
+        KeyLayer::Choice
     } else if a.help {
         KeyLayer::Help
     } else if a.events_open {
@@ -363,6 +366,7 @@ fn layer_title(l: KeyLayer) -> &'static str {
         KeyLayer::Menu => "command menu",
         KeyLayer::List => "list",
         KeyLayer::Form => "form",
+        KeyLayer::Choice => "choice",
         KeyLayer::Help => "help",
         KeyLayer::Events => "event feed",
         KeyLayer::RadioDetails => "radio details",
@@ -652,6 +656,7 @@ fn sections(replay: bool) -> Vec<(String, Vec<&'static KeyEntry>)> {
         KeyLayer::Menu,
         KeyLayer::List,
         KeyLayer::Form,
+        KeyLayer::Choice,
         KeyLayer::Help,
         KeyLayer::Events,
         KeyLayer::RadioDetails,
@@ -1304,6 +1309,14 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .when(form_typing),
     row(&[Code(KeyCode::Backspace)], "Backspace", Layers(&[KeyLayer::Form]), "", "delete a letter", "delete the character before the cursor")
         .when(form_typing),
+    // --- a choice window ---
+    // `w` and `m` answer in a replay, so their windows do too.
+    row(&[ESC], "Esc", Layers(&[KeyLayer::Choice]), "Esc close", "close", "close the window; the value in force stays")
+        .in_replay(),
+    row(MOVE, "j k / ↑ ↓", Layers(&[KeyLayer::Choice]), "↑/↓ move", "move", "move over the values; the line below says what the selected one does")
+        .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::Choice]), "Enter choose", "choose", "use the selected value, as pressing the command's key until it is reached")
+        .in_replay(),
     // --- help ---
     // Closing and the sections lead: a narrow status row keeps its first hints.
     row(&[Key('?'), ESC], "? / Esc", Layers(&[KeyLayer::Help]), "? or Esc close", "close", "close the help")

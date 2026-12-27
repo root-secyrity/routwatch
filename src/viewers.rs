@@ -344,6 +344,116 @@ pub fn latency_run(a: &mut App, start: bool) -> Result<(), (usize, String)> {
     Ok(())
 }
 
+/// What a choice window picks: every value a key steps through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceKind {
+    /// The time window `w` steps through on the reader pages.
+    Window,
+    /// The mode of the next run, `m` on Latency.
+    Mode,
+}
+
+/// A choice window while it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChoiceState {
+    pub kind: ChoiceKind,
+    /// The selected value, counted over [`choice_values`].
+    pub sel: usize,
+}
+
+impl ChoiceKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            ChoiceKind::Window => "Time window",
+            ChoiceKind::Mode => "Mode of the next run",
+        }
+    }
+
+    /// The key that steps through the values, once per value.
+    pub fn key(self) -> char {
+        match self {
+            ChoiceKind::Window => 'w',
+            ChoiceKind::Mode => 'm',
+        }
+    }
+}
+
+/// The values of `kind` in the order its key steps through them, and the
+/// one in force.
+pub fn choice_values(a: &App, kind: ChoiceKind) -> (Vec<String>, usize) {
+    match kind {
+        ChoiceKind::Window => {
+            let now = a.net.seconds();
+            let all = crate::network::view::WINDOWS;
+            (
+                all.iter()
+                    .map(|s| crate::ui::usage_view::window_word(*s))
+                    .collect(),
+                all.iter().position(|s| *s == now).unwrap_or(0),
+            )
+        }
+        ChoiceKind::Mode => (
+            RUN_MODES.iter().map(|m| m.label().to_string()).collect(),
+            RUN_MODES.iter().position(|m| *m == a.net.mode).unwrap_or(0),
+        ),
+    }
+}
+
+/// What value `i` of `kind` does, for the line under the values.
+pub fn choice_about(kind: ChoiceKind, i: usize) -> String {
+    match kind {
+        ChoiceKind::Window => {
+            let s = crate::network::view::WINDOWS[i.min(crate::network::view::WINDOWS.len() - 1)];
+            format!(
+                "the plots and figures cover the last {}",
+                crate::ui::usage_view::window_word(s)
+            )
+        }
+        ChoiceKind::Mode => mode_about(RUN_MODES[i.min(RUN_MODES.len() - 1)]),
+    }
+}
+
+/// What a run of `mode` does, from the engine's constants.
+pub fn mode_about(mode: crate::network::engine::MeasureMode) -> String {
+    use crate::network::engine::{
+        MeasureMode, ATTEMPTS, MAX_CONTINUOUS, PERIODIC_ATTEMPTS, PERIODIC_SECS,
+    };
+    match mode {
+        MeasureMode::Manual => format!("one run of {ATTEMPTS} attempts, then it stops"),
+        MeasureMode::Periodic => format!(
+            "an attempt every {} min, {PERIODIC_ATTEMPTS} times; x stops it",
+            PERIODIC_SECS / 60
+        ),
+        MeasureMode::Continuous => {
+            format!("an attempt a second until x, {MAX_CONTINUOUS} at most")
+        }
+    }
+}
+
+/// A key in the open choice window. Enter closes it and returns the key to
+/// press and how many times, so the value is reached as its own key
+/// reaches it; Esc closes with no trace.
+pub fn choice_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option<(char, usize)> {
+    use ratatui::crossterm::event::KeyCode as K;
+    let c = a.choice?;
+    let (values, now) = choice_values(a, c.kind);
+    let last = values.len().saturating_sub(1);
+    let ch = a.choice.as_mut()?;
+    match code {
+        K::Esc => a.choice = None,
+        K::Up | K::Char('k') => ch.sel = ch.sel.saturating_sub(1),
+        K::Down | K::Char('j') => ch.sel = (ch.sel + 1).min(last),
+        K::Enter => {
+            a.choice = None;
+            let n = values.len().max(1);
+            let presses = (c.sel + n - now) % n;
+            return (presses > 0).then_some((c.kind.key(), presses));
+        }
+        _ => {}
+    }
+    None
+}
+
 /// A list the menu opens: each is the whole of a panel that shows a part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKind {

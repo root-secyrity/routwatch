@@ -29,9 +29,7 @@ pub fn note_rows(kind: FormKind) -> usize {
 /// note with nothing to say is an empty line, so the rows below keep their
 /// place while the host is typed.
 fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
-    use crate::network::engine::{
-        MeasureMode, ATTEMPTS, MAX_CONTINUOUS, PERIODIC_ATTEMPTS, PERIODIC_SECS,
-    };
+    use crate::network::engine::MeasureMode;
     use crate::viewers::{RUN_HOST, RUN_MODE, RUN_PROTOCOL};
     match f.kind {
         FormKind::LatencyRun => {
@@ -62,16 +60,7 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
                 Some(2) => MeasureMode::Continuous,
                 _ => MeasureMode::Manual,
             };
-            let about = match mode {
-                MeasureMode::Manual => format!("one run of {ATTEMPTS} attempts, then it stops"),
-                MeasureMode::Periodic => format!(
-                    "an attempt every {} min, {PERIODIC_ATTEMPTS} times; x stops it",
-                    PERIODIC_SECS / 60
-                ),
-                MeasureMode::Continuous => {
-                    format!("an attempt a second until x, {MAX_CONTINUOUS} at most")
-                }
-            };
+            let about = crate::viewers::mode_about(mode);
             vec![(RUN_HOST, replaces), (RUN_MODE, about)]
         }
     }

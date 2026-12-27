@@ -2,6 +2,7 @@
 
 pub(crate) mod adapt;
 pub mod chart;
+pub mod choice_view;
 pub mod dash;
 #[cfg(test)]
 mod dash_tests;
@@ -173,6 +174,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if app.form.is_some() {
         form_view::draw_form(f, body, app);
+    }
+    if app.choice.is_some() {
+        choice_view::draw_choice(f, body, app);
     }
 
     if !matches!(app.write, crate::write::WriteState::Idle) {
@@ -836,7 +840,10 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // only the way out.
     let own = if matches!(
         crate::keys::top_layer(app),
-        crate::keys::KeyLayer::Menu | crate::keys::KeyLayer::List | crate::keys::KeyLayer::Form
+        crate::keys::KeyLayer::Menu
+            | crate::keys::KeyLayer::List
+            | crate::keys::KeyLayer::Form
+            | crate::keys::KeyLayer::Choice
     ) {
         Vec::new()
     } else {

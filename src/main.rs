@@ -4454,6 +4454,14 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
             list_step(app, code);
             return ReplayKey::Draw;
         }
+        KeyLayer::Choice => {
+            if let Some((c, n)) = routwatch::viewers::choice_key(app, code) {
+                for _ in 0..n {
+                    replay_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                }
+            }
+            return ReplayKey::Draw;
+        }
         _ => {}
     }
     match code {
@@ -5414,6 +5422,14 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             return;
         }
         KeyLayer::Busy => return,
+        KeyLayer::Choice => {
+            if let Some((c, n)) = routwatch::viewers::choice_key(app, code) {
+                for _ in 0..n {
+                    handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), tx);
+                }
+            }
+            return;
+        }
         // A form took its keys above, before the q check.
         KeyLayer::Input | KeyLayer::Form | KeyLayer::Base => {}
     }

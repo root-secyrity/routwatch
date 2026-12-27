@@ -309,6 +309,14 @@ to paste here.
 | `letters` | form | type into the field; q, the colon and digits are letters here |
 | `Backspace` | form | delete the character before the cursor |
 
+### CHOICE (overlay)
+
+| Key | Where | Action |
+|---|---|---|
+| `Esc` | choice; replay too | close the window; the value in force stays |
+| `j k / ↑ ↓` | choice; replay too | move over the values; the line below says what the selected one does |
+| `Enter` | choice; replay too | use the selected value, as pressing the command's key until it is reached |
+
 ### HELP (overlay)
 
 | Key | Where | Action |
