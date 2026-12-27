@@ -70,6 +70,11 @@ impl ProbeSupervisor {
     pub fn in_use(&self) -> usize {
         self.used.load(Ordering::Acquire)
     }
+
+    /// A slot is free now; another thread may still take it first.
+    pub fn has_room(&self) -> bool {
+        self.in_use() < self.limit
+    }
 }
 
 /// What a bounded run left behind.

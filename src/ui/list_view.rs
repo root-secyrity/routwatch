@@ -122,7 +122,7 @@ fn head_line(app: &App, l: &ListState, width: usize) -> String {
             } else {
                 vec![
                     "this session's targets".to_string(),
-                    "a ninth replaces the oldest idle one".to_string(),
+                    "a new host replaces the oldest idle one".to_string(),
                 ]
             }
         }

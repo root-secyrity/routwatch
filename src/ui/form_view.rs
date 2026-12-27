@@ -48,17 +48,13 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
                 String::new()
             } else {
                 match app.net.replaced_by(host, kind) {
-                    Ok(gone) if gone.is_empty() => String::new(),
-                    Ok(gone) => {
-                        let names: Vec<String> = gone
-                            .iter()
-                            .map(|k| format!("{} {}", k.target.host, protocol(k.kind)))
-                            .collect();
-                        let all = format!("replaces {}", names.join(" and "));
+                    Ok(None) => String::new(),
+                    Ok(Some(k)) => {
+                        let all = format!("replaces {} {}", k.target.host, protocol(k.kind));
                         if width_of(&all) <= room {
                             all
                         } else {
-                            format!("replaces {} stored targets", gone.len())
+                            "replaces a stored target".into()
                         }
                     }
                     Err(why) => why,
@@ -105,12 +101,30 @@ fn text_spans(
     (focused, fresh): (bool, bool),
     base: Style,
 ) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthChar;
     let inner = width.saturating_sub(2).max(1);
-    let chars: Vec<char> = value.chars().collect();
-    // The cursor may stand after the last character, so the window holds
-    // one more cell than the text.
-    let start = (cursor + 1).saturating_sub(inner);
-    let shown: String = chars.iter().skip(start).take(inner).collect();
+    let chars: Vec<(char, usize)> = value
+        .chars()
+        .map(|c| (c, UnicodeWidthChar::width(c).unwrap_or(0)))
+        .collect();
+    // The window is counted in cells and ends on the cursor's cell, which
+    // stands after the last character when the cursor is at the end.
+    let cursor = cursor.min(chars.len());
+    let mut used = chars.get(cursor).map_or(1, |c| c.1.max(1));
+    let mut start = cursor;
+    while start > 0 && used + chars[start - 1].1 <= inner {
+        start -= 1;
+        used += chars[start].1;
+    }
+    let mut cells = 0;
+    let shown: String = chars[start..]
+        .iter()
+        .take_while(|(_, w)| {
+            cells += w;
+            cells <= inner
+        })
+        .map(|(c, _)| *c)
+        .collect();
     let mut out = vec![Span::styled("[", base)];
     if focused && fresh {
         // The text a letter replaces is reversed whole, as a selection.
@@ -121,7 +135,11 @@ fn text_spans(
         let at = cursor - start;
         let before: String = shown.chars().take(at).collect();
         let under: String = shown.chars().nth(at).map_or(" ".into(), String::from);
-        let after: String = shown.chars().skip(at + 1).collect();
+        let mut after: String = shown.chars().skip(at + 1).collect();
+        // A wide character after the cursor may not fit the last cell.
+        while width_of(&before) + width_of(&under) + width_of(&after) > inner {
+            after.pop();
+        }
         let used = width_of(&before) + width_of(&under) + width_of(&after);
         out.push(Span::styled(before, base));
         out.push(Span::styled(under, base.add_modifier(Modifier::REVERSED)));
@@ -130,7 +148,11 @@ fn text_spans(
             base,
         ));
     } else {
-        out.push(Span::styled(pad(&shown, inner), base));
+        let used = width_of(&shown);
+        out.push(Span::styled(
+            format!("{shown}{}", " ".repeat(inner.saturating_sub(used))),
+            base,
+        ));
     }
     out.push(Span::styled("]", base));
     out
@@ -170,8 +192,14 @@ fn buttons_text(f: &FormState) -> String {
         .join(" ")
 }
 
-/// The form's lines in order, and the index of the line the focus is on.
-fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
+/// The rows an error takes under its field, kept from the opening so an
+/// error never moves the buttons; `every_form_error_is_whole` holds every
+/// refusal the run form shows to them at the narrowest width.
+pub const ERROR_ROWS: usize = 5;
+
+/// The form's lines in order, the index of the line the focus is on, and
+/// the last line of an error when one is shown.
+fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize, Option<usize>) {
     let t = &app.theme;
     let fg = Style::default().fg(t.fg);
     let dim = Style::default().fg(t.dim);
@@ -179,6 +207,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
     let notes = notes(app, f, width.saturating_sub(NOTE_INDENT));
     let mut out: Vec<Line> = Vec::new();
     let mut at = 0;
+    let mut err_end = None;
     for (i, field) in f.fields.iter().enumerate() {
         let focused = f.focus == i;
         if focused {
@@ -207,10 +236,15 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
         }
         out.push(Line::from(spans));
         if let Some((_, msg)) = f.error.as_ref().filter(|(e, _)| *e == i) {
-            out.push(Line::from(Span::styled(
-                format!("{}{msg}", " ".repeat(NOTE_INDENT)),
-                Style::default().fg(t.danger),
-            )));
+            let rows =
+                crate::ui::tabs::wrap_to_cells(msg, width.saturating_sub(NOTE_INDENT), ERROR_ROWS);
+            for row in rows {
+                out.push(Line::from(Span::styled(
+                    format!("{}{row}", " ".repeat(NOTE_INDENT)),
+                    Style::default().fg(t.danger),
+                )));
+            }
+            err_end = Some(out.len() - 1);
         }
         for (_, n) in notes.iter().filter(|(after, _)| *after == i) {
             out.push(Line::from(Span::styled(
@@ -221,7 +255,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
     }
     // The lines an absent error and absent notes would take stay blank, so
     // the button row keeps its place.
-    let fixed = f.fields.len() + note_rows(f.kind) + 1;
+    let fixed = f.fields.len() + note_rows(f.kind) + ERROR_ROWS;
     while out.len() < fixed {
         out.push(Line::from(""));
     }
@@ -238,7 +272,7 @@ fn lines<'a>(app: &App, f: &FormState, width: usize) -> (Vec<Line<'a>>, usize) {
             fg
         },
     )));
-    (out, at)
+    (out, at, err_end)
 }
 
 pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
@@ -248,8 +282,10 @@ pub fn draw_form(f: &mut Frame, body: Rect, app: &App) {
     let rect = dialog::rect_for(body, form.want);
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).max(1);
-    let (all, at) = lines(app, form, width);
-    // A short body scrolls the rows so the focused one stays in view.
+    let (all, at, err_end) = lines(app, form, width);
+    // A short body scrolls the rows so an error, else the focused row,
+    // stays in view.
+    let at = err_end.unwrap_or(at);
     let top = (at + 1)
         .saturating_sub(room)
         .min(all.len().saturating_sub(room));
@@ -440,7 +476,7 @@ mod tests {
                 })
                 .cloned()
                 .collect();
-            assert_eq!(named.len(), if tcp { 2 } else { 1 }, "tcp={tcp}: {line}");
+            assert_eq!(named.len(), 1, "tcp={tcp}: {line}");
             form_key(&mut a, KeyCode::Enter);
             assert!(a.form.is_none(), "tcp={tcp}: Start closes the form");
             let after: Vec<String> = a
@@ -538,6 +574,143 @@ mod tests {
                     a.net.cancel();
                 }
             }
+        }
+    }
+
+    /// Start one continuous run on each of `hosts`, already stored.
+    fn continuous(a: &mut App, hosts: &[&str]) {
+        use crate::network::engine::MeasureMode;
+        while a.net.mode != MeasureMode::Continuous {
+            a.net.cycle_mode();
+        }
+        for h in hosts {
+            a.net.target(h).expect("loopback");
+            a.net.start();
+        }
+        while a.net.mode != MeasureMode::Manual {
+            a.net.cycle_mode();
+        }
+    }
+
+    fn ids(a: &App) -> Vec<String> {
+        a.net
+            .streams()
+            .iter()
+            .map(|(k, _, _)| crate::viewers::target_id(k))
+            .collect()
+    }
+
+    /// A new host on the other protocol stores that protocol alone and
+    /// removes one stream at most.
+    #[test]
+    fn a_new_host_stores_its_protocol_only() {
+        use crate::network::store::STREAMS;
+        let mut a = stored(STREAMS);
+        let before = ids(&a);
+        a.open_form(FormKind::LatencyRun);
+        type_host(&mut a, "127.0.0.50");
+        form_key(&mut a, KeyCode::Down);
+        form_key(&mut a, KeyCode::Right);
+        form_key(&mut a, KeyCode::Enter);
+        assert!(a.form.is_none(), "Start closes the form");
+        let after = ids(&a);
+        assert!(
+            after.contains(&"TCP 443 127.0.0.50".to_string()),
+            "{after:?}"
+        );
+        assert!(!after.contains(&"ICMP 127.0.0.50".to_string()), "{after:?}");
+        let gone = before.iter().filter(|b| !after.contains(b)).count();
+        assert_eq!(gone, 1, "{before:?} -> {after:?}");
+        a.net.cancel();
+    }
+
+    /// A start the engine refuses leaves the stored streams, the selection
+    /// and the mode as they were, before Esc and after it.
+    #[test]
+    fn a_refused_start_changes_nothing() {
+        use crate::network::store::STREAMS;
+        let mut a = stored(STREAMS);
+        continuous(&mut a, &["127.0.0.7", "127.0.0.8"]);
+        assert_eq!(a.net.monitoring(), 2, "two continuous runs");
+        a.net.target("127.0.0.3").expect("loopback");
+        let look = |a: &App| (ids(a), a.net.key().cloned(), a.net.mode);
+        let before = look(&a);
+        a.open_form(FormKind::LatencyRun);
+        type_host(&mut a, "127.0.0.60");
+        form_key(&mut a, KeyCode::Down);
+        form_key(&mut a, KeyCode::Down);
+        form_key(&mut a, KeyCode::Right);
+        form_key(&mut a, KeyCode::Right);
+        form_key(&mut a, KeyCode::Enter);
+        let err = a.form.as_ref().and_then(|f| f.error.clone());
+        assert!(err.is_some(), "the start is refused in the form");
+        assert_eq!(look(&a), before, "refused: {err:?}");
+        form_key(&mut a, KeyCode::Esc);
+        assert_eq!(look(&a), before, "after Esc");
+        a.net.cancel();
+    }
+
+    /// Every refusal the run form can show is drawn whole, to its last word,
+    /// at every size.
+    #[test]
+    fn every_form_error_is_whole() {
+        let wide: String = std::iter::once('-')
+            .chain(std::iter::repeat_n('中', 63))
+            .collect();
+        let spaced: String = format!("a b{}", "c".repeat(60));
+        let mut messages: Vec<String> = ["", "-c", spaced.as_str(), wide.as_str(), "中 文"]
+            .iter()
+            .filter_map(|h| crate::network::probe::validate_target(h).err())
+            .collect();
+        messages.extend(
+            [
+                "every stored target is running or selected; cancel a run with x first",
+                "a speed test is running; start the run after it",
+                "a preview or a replay never starts a measurement",
+                "Two probe slots stay free for manual runs and p",
+                "All probe slots busy",
+            ]
+            .map(String::from),
+        );
+        messages.push(format!(
+            "At most {} continuous streams",
+            crate::network::engine::MAX_CONTINUOUS
+        ));
+        for (w, h) in SIZES {
+            for msg in &messages {
+                for field in [0usize, 2] {
+                    let mut a = app();
+                    a.open_form(FormKind::LatencyRun);
+                    let f = a.form.as_mut().unwrap();
+                    f.focus = 3;
+                    f.error = Some((field, msg.clone()));
+                    let (_, rows) = frame(&a, w, h);
+                    let last = msg.split_whitespace().last().unwrap();
+                    assert!(
+                        rows.iter().any(|r| r.contains(last)),
+                        "{w}x{h} field {field}: {last:?} of {msg:?} missing\n{}",
+                        rows.join("\n")
+                    );
+                }
+            }
+        }
+    }
+
+    /// Wide characters count two cells: the cursor and the closing bracket
+    /// stay inside the box.
+    #[test]
+    fn a_wide_host_stays_in_its_box() {
+        let wide: String = std::iter::repeat_n('中', 28).collect();
+        for (w, h) in SIZES {
+            let mut a = app();
+            a.open_form(FormKind::LatencyRun);
+            type_host(&mut a, &wide);
+            let (_, rows) = frame(&a, w, h);
+            let line = rows
+                .iter()
+                .find(|r| r.contains("Host"))
+                .unwrap_or_else(|| panic!("{w}x{h}: no Host row"));
+            assert!(line.contains(']'), "{w}x{h}: the field is cut\n{line}");
         }
     }
 }

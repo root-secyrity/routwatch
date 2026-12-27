@@ -347,6 +347,28 @@ impl MeasureEngine {
         self.start_budget(key, pool, mode, mode.attempts())
     }
 
+    /// Why a run of `mode` would be refused now, read before anything is
+    /// stored or selected so a refused start changes nothing.
+    pub fn refusal(&self, pool: &ProbeSupervisor, mode: MeasureMode) -> Option<String> {
+        if mode == MeasureMode::Continuous
+            && self.jobs.iter().filter(|j| j.mode == mode).count() >= MAX_CONTINUOUS
+        {
+            return Some(format!("At most {MAX_CONTINUOUS} continuous streams"));
+        }
+        // Two slots stay free: one for a manual run, one for the router
+        // ping (`p`), which draws on the same pool.
+        if mode.monitors()
+            && self.jobs.iter().filter(|j| j.mode.monitors()).count() + 2
+                >= crate::network::probe::PROBE_SLOTS
+        {
+            return Some("Two probe slots stay free for manual runs and p".into());
+        }
+        if !pool.has_room() {
+            return Some("All probe slots busy".into());
+        }
+        None
+    }
+
     /// `start_mode` with a budget of `attempts`: a run resumed after a pause
     /// carries what its first part left.
     pub fn start_budget(
@@ -356,18 +378,8 @@ impl MeasureEngine {
         mode: MeasureMode,
         attempts: u32,
     ) -> Result<ProbeRunId, String> {
-        if mode == MeasureMode::Continuous
-            && self.jobs.iter().filter(|j| j.mode == mode).count() >= MAX_CONTINUOUS
-        {
-            return Err(format!("At most {MAX_CONTINUOUS} continuous streams"));
-        }
-        // Two slots stay free: one for a manual run, one for the router
-        // ping (`p`), which draws on the same pool.
-        if mode.monitors()
-            && self.jobs.iter().filter(|j| j.mode.monitors()).count() + 2
-                >= crate::network::probe::PROBE_SLOTS
-        {
-            return Err("Two probe slots stay free for manual runs and p".into());
+        if let Some(why) = self.refusal(pool, mode) {
+            return Err(why);
         }
         let slot = pool
             .try_acquire()

@@ -710,36 +710,39 @@ impl NetworkView {
             kind,
         }
     }
-    /// The streams a new run on `host` with `kind` removes, in the order it
-    /// stores them: the host with the selected stream's kind first, as
-    /// [`target`](Self::target) does, then with `kind`, as `o` does. An
-    /// error says no stream can make room.
-    pub fn replaced_by(&self, host: &str, kind: ProbeKind) -> Result<Vec<WindowKey>, String> {
-        let protected = self.engine.keys();
-        let mut keys: Vec<WindowKey> = (0..self.store.len())
-            .filter_map(|i| self.store.key(i).cloned())
+    /// The stream storing `host` with `kind` removes, if any. An error says
+    /// no stream can make room.
+    pub fn replaced_by(&self, host: &str, kind: ProbeKind) -> Result<Option<WindowKey>, String> {
+        let key = Self::host_key(host.to_owned(), kind);
+        let keys: Vec<&WindowKey> = (0..self.store.len())
+            .filter_map(|i| self.store.key(i))
             .collect();
-        let mut selected = self.index;
-        let first = self.key().map_or(ProbeKind::Icmp, |k| k.kind);
-        let mut gone = Vec::new();
-        for k in [first, kind] {
-            let key = Self::host_key(host.to_owned(), k);
-            let refs: Vec<&WindowKey> = keys.iter().collect();
-            let removed = MeasureStore::makes_room(&refs, &key, &protected, selected)
-                .ok_or("every stored target is running or selected; cancel a run with x first")?;
-            if let Some(i) = removed {
-                gone.push(keys.remove(i));
-            }
-            // The stored key is selected next, as `choose` does.
-            selected = match keys.iter().position(|q| q == &key) {
-                Some(i) => i,
-                None => {
-                    keys.push(key);
-                    keys.len() - 1
-                }
-            };
+        let removed = MeasureStore::makes_room(&keys, &key, &self.engine.keys(), self.index)
+            .ok_or("every stored target is running or selected; cancel a run with x first")?;
+        Ok(removed.and_then(|i| keys.get(i).map(|k| (*k).clone())))
+    }
+    /// Store `host` with `kind` and select it: the run form knows both, so
+    /// only the stream asked for is stored.
+    pub fn target_as(&mut self, host: &str, kind: ProbeKind) -> Result<(), String> {
+        validate_target(host)?;
+        let key = Self::host_key(host.to_owned(), kind);
+        let i = self
+            .ensure(key)
+            .ok_or("every stored target is running or selected; cancel a run with x first")?;
+        self.choose(i);
+        Ok(())
+    }
+    /// Why starting `key` in `mode` would be refused now; `None` when it
+    /// runs already or would start. [`start`](Self::start) applies the same
+    /// checks, so a caller can refuse before it changes anything.
+    pub fn start_refusal(&self, key: &WindowKey, mode: MeasureMode) -> Option<String> {
+        if self.preview || self.replay.is_some() {
+            return Some("a preview or a replay never starts a measurement".into());
         }
-        Ok(gone)
+        if self.engine.running(key).is_some() {
+            return None;
+        }
+        self.engine.refusal(&self.probes, mode)
     }
     /// Select the stored stream `key`; false when it is not stored.
     pub fn select_key(&mut self, key: &WindowKey) -> bool {

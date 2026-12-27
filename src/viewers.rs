@@ -91,9 +91,12 @@ impl FormState {
         fields: Vec<FormField>,
         buttons: Vec<&'static str>,
     ) -> Self {
-        // The fields, the notes, an error, a blank line and the buttons,
+        // The fields, the notes, an error's rows, a blank line and the buttons,
         // inside the border, the more line and the key line.
-        let rows = fields.len() + crate::ui::form_view::note_rows(kind) + 3;
+        let rows = fields.len()
+            + crate::ui::form_view::note_rows(kind)
+            + crate::ui::form_view::ERROR_ROWS
+            + 2;
         FormState {
             kind,
             title,
@@ -291,11 +294,18 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
     }
 }
 
-/// The run form's Start (`start`) or Select only, through the keys' own
-/// path in their order: the host as `u` and Enter chose it, the protocol
-/// as `o`, the mode as `m`, then the start as Enter. Nothing changes when a
-/// check refuses first; a refused start leaves the selection made, as the
-/// keys did. Success closes the form.
+/// Why no latency run may start now, for every way to start one: the page's
+/// Enter, the run form and TARGETS.
+pub fn run_refusal(a: &App) -> Option<&'static str> {
+    a.speed_running
+        .then_some("a speed test is running; start the run after it")
+}
+
+/// The run form's Start (`start`) or Select only: the host stored with the
+/// chosen protocol alone, the mode as `m` sets it, then the start as Enter.
+/// Every refusal is read before anything changes, so a refused form leaves
+/// the stored streams, the selection and the mode as they were. Success
+/// closes the form.
 pub fn latency_run(a: &mut App, start: bool) -> Result<(), (usize, String)> {
     use crate::network::ProbeKind;
     let Some(f) = a.form.as_ref() else {
@@ -310,23 +320,20 @@ pub fn latency_run(a: &mut App, start: bool) -> Result<(), (usize, String)> {
     let mode = RUN_MODES[f.chosen(RUN_MODE).unwrap_or(0).min(RUN_MODES.len() - 1)];
     crate::network::probe::validate_target(&host).map_err(|e| (RUN_HOST, e))?;
     a.net.replaced_by(&host, kind).map_err(|e| (RUN_HOST, e))?;
-    if start && a.speed_running {
-        return Err((
-            RUN_MODE,
-            "a speed test is running; start the run after it".into(),
-        ));
+    if start {
+        if let Some(why) = run_refusal(a) {
+            return Err((RUN_MODE, why.into()));
+        }
+        let key = crate::network::view::NetworkView::host_key(host.clone(), kind);
+        if let Some(why) = a.net.start_refusal(&key, mode) {
+            return Err((RUN_MODE, why));
+        }
     }
-    a.net.target(&host).map_err(|e| (RUN_HOST, e))?;
-    if a.net.key().map(|k| k.kind) != Some(kind) {
-        a.net.cycle(true);
-    }
+    a.net.target_as(&host, kind).map_err(|e| (RUN_HOST, e))?;
     while a.net.mode != mode {
         a.net.cycle_mode();
     }
     if start {
-        if a.net.preview {
-            a.note("a preview never starts a measurement");
-        }
         a.net.start();
         let key = a.net.key().cloned();
         let running = key.is_some_and(|k| a.net.active().any(|(_, r, _, _)| *r == k));
@@ -661,7 +668,7 @@ pub fn protocol(kind: crate::network::ProbeKind) -> &'static str {
 }
 
 /// What a TARGETS row stands for, apart from where it stands.
-pub(crate) fn target_id(k: &crate::network::stats::WindowKey) -> String {
+pub fn target_id(k: &crate::network::stats::WindowKey) -> String {
     format!("{} {}", protocol(k.kind), k.target.host)
 }
 
@@ -1031,6 +1038,12 @@ fn pick_target(a: &mut App, row: &ListRow, start: bool) {
     else {
         return;
     };
+    if start {
+        if let Some(why) = run_refusal(a) {
+            a.note(why);
+            return;
+        }
+    }
     a.net.select_key(&key);
     if start {
         if a.net.preview {

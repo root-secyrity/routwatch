@@ -763,7 +763,7 @@ fn not_replay(a: &App) -> bool {
     !replaying(a)
 }
 fn idle(a: &App) -> bool {
-    !replaying(a) && !a.speed_running
+    !replaying(a) && crate::viewers::run_refusal(a).is_none()
 }
 fn speed_running(a: &App) -> bool {
     a.speed_running

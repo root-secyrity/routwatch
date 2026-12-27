@@ -1732,8 +1732,20 @@ fn outcome(c: &Ctx, keys: &[KeyEvent]) -> Outcome {
             handle_key(&mut a, *k, &tx);
         }
     }
-    // A dump's file name and a notice carry the second they were made in.
-    let no_digits = |s: String| s.replace(|c: char| c.is_ascii_digit(), "#");
+    // A dump's file name and a notice carry the second they were made in,
+    // and the header the time a poll took: a run of digits is one mark, so
+    // 999 and 1000 read alike.
+    let no_digits = |s: String| {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if !c.is_ascii_digit() {
+                out.push(c);
+            } else if !out.ends_with('#') {
+                out.push('#');
+            }
+        }
+        out
+    };
     let frame = no_digits(timeless(&routwatch::ui::render_to_string(&a, w, h)));
     let sent = rx
         .try_iter()
@@ -2361,7 +2373,8 @@ fn run_state(a: &App) -> impl PartialEq + std::fmt::Debug {
 
 /// Start in the run form does what the keys did: `u` and a host with Enter,
 /// `o` when the protocol differs, `m` to the mode, then Enter. For a stored
-/// host and a new one, both protocols and every mode, on loopback only.
+/// host and a new one, both protocols and every mode, on loopback only; a
+/// new host on the other protocol stores that protocol alone.
 #[test]
 fn form_start_is_the_old_route() {
     for host in ["127.0.0.1", "127.0.0.2"] {
@@ -2404,7 +2417,21 @@ fn form_start_is_the_old_route() {
                 }
                 press(&mut by_keys, &tx, key(KeyCode::Enter));
 
-                assert_eq!(run_state(&by_form), run_state(&by_keys), "{what}");
+                if host == "127.0.0.2" && tcp {
+                    // The keys pass through the selected protocol before `o`;
+                    // the form stores the protocol asked for alone.
+                    let ids: Vec<String> = by_form
+                        .net
+                        .streams()
+                        .iter()
+                        .map(|(k, _, _)| routwatch::viewers::target_id(k))
+                        .collect();
+                    assert_eq!(ids, ["ICMP 127.0.0.1", "TCP 443 127.0.0.2"], "{what}");
+                    assert_eq!(by_form.net.key(), by_keys.net.key(), "{what}");
+                    assert_eq!(by_form.net.mode, by_keys.net.mode, "{what}");
+                } else {
+                    assert_eq!(run_state(&by_form), run_state(&by_keys), "{what}");
+                }
                 assert!(by_form.form.is_none(), "{what}: Start closes the form");
                 assert_eq!(sent(&rx), Vec::<String>::new(), "{what}");
                 by_form.net.cancel();
@@ -2511,4 +2538,28 @@ fn every_target_is_reached() {
         Some("127.0.0.1")
     );
     assert_eq!(r.net.active().count(), 0, "a replay starts nothing");
+}
+
+/// Enter in TARGETS waits for a speed test as the page's Enter and the run
+/// form do: the selection stays and the reason is said.
+#[test]
+fn targets_enter_waits_for_the_speed_test() {
+    let (tx, rx) = channel();
+    let mut a = latency_app();
+    a.net.target("127.0.0.2").expect("loopback");
+    a.net.target("127.0.0.1").expect("loopback");
+    a.speed_running = true;
+    a.open_list(ListKind::ProbeTargets);
+    press(&mut a, &tx, key(KeyCode::Home));
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert_eq!(a.net.active().count(), 0, "no run during the speed test");
+    assert_eq!(
+        a.net.key().map(|k| k.target.host.as_str()),
+        Some("127.0.0.1"),
+        "the selection stays"
+    );
+    let said = a.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+    assert!(said.contains("speed test"), "{said:?}");
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    a.net.cancel();
 }
