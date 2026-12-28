@@ -47,7 +47,7 @@ routwatch - `routwatch doctor --json` reports a `helpers` capability instead:
 
 | Helper | Package | Used for |
 |---|---|---|
-| `ping` | `iputils-ping` (Debian/Ubuntu) · `iputils` (Arch/Fedora) · busybox (Alpine) | `p`, the Network ICMP probes, the speed test's latency phases, `routwatch ping` |
+| `ping` | `iputils-ping` (Debian/Ubuntu) · `iputils` (Arch/Fedora) · busybox (Alpine) | `p` on Speed & Quality, the Network ICMP probes, the speed test's latency phases, `routwatch ping` |
 | `wl-copy` / `xclip` / `xsel` | `wl-clipboard` · `xclip` · `xsel` | copying a client MAC (first one found wins) |
 | `secret-tool` | `libsecret-tools` (Debian/Ubuntu) · `libsecret` (Arch) | password keyring (falls back to env/config) |
 | `tracepath` | `iputils-tracepath` (Debian/Ubuntu) · `iputils` (Arch/Fedora) | the Network Topology PATH run (`g`); not part of the `helpers` check |

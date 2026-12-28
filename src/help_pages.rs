@@ -177,7 +177,7 @@ fn full(id: PageId) -> PageHelp {
             why: "Nothing is measured until a run starts.",
             odd: &[
                 ("-", "nothing was measured yet: Enter starts a run"),
-                ("saved", "the newest saved speed test, not this moment: T runs a new one"),
+                ("saved", "the newest saved speed test, not this moment: T on Speed & Quality runs a new one"),
                 ("no samples in the last", "nothing recent on this target: a run fills the trend"),
             ],
             ..NONE
@@ -262,7 +262,7 @@ fn full(id: PageId) -> PageHelp {
         PageId::Net(P::Correlation) => PageHelp {
             goal: "line up a drop with the radio",
             steps: &[
-                HelpStep { keys: "Enter", press: &[ENTER], text: "start a run on the selected target" },
+                HelpStep { keys: ": Enter Enter", press: &[K(':'), ENTER, ENTER], text: "start the selected target from TARGETS" },
                 HelpStep { keys: "f", press: &[K('f')], text: "show one kind of event" },
                 HelpStep { keys: "< >", press: &[K('>')], text: "walk to an event: the window follows it" },
             ],
@@ -276,7 +276,7 @@ fn full(id: PageId) -> PageHelp {
         PageId::Net(P::Diagnostics) => PageHelp {
             goal: "find why a target fails",
             steps: &[
-                HelpStep { keys: "Enter", press: &[ENTER], text: "start a run on the selected target" },
+                HelpStep { keys: ": Enter Enter", press: &[K(':'), ENTER, ENTER], text: "start the selected target from TARGETS" },
                 HelpStep { keys: "a", press: &[K('a')], text: "where both do not fit, swap the activity and the attempts list" },
                 HelpStep { keys: "x", press: &[K('x')], text: "cancel the run" },
             ],

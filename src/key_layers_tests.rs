@@ -643,12 +643,21 @@ fn contexts() -> Vec<Ctx> {
         hide_dns(a);
         a.view = View::Gauges;
     }));
-    for (name, page) in [("Speed", 2), ("Overview", 0)] {
+    for (name, page) in [("Speed", 2), ("Overview", 0), ("Latency", 1)] {
         out.push(ctx(format!("{name} with a test running"), move |a| {
             net(page, T::Map)(a);
             a.start_speed_test();
         }));
     }
+    out.push(ctx("Classic with a test running", |a| {
+        a.select_tab(Tab::Network);
+        a.net.classic = true;
+        a.start_speed_test();
+    }));
+    out.push(ctx("Latency recording", |a| {
+        net(1, T::Map)(a);
+        recording(a);
+    }));
     out.push(ctx("Clients narrowed", |a| {
         a.select_tab(Tab::Clients);
         a.client_query = "phone".into();
@@ -842,6 +851,15 @@ fn with_events(a: &mut App, n: usize) {
         };
         a.log(level, format!("synthetic event {i}"));
     }
+}
+
+/// A recording that runs, its file already unlinked, so a stop leaves nothing.
+fn recording(a: &mut App) {
+    static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let at = u64::from(std::process::id()) * 1_000_000 + AT.fetch_add(1, Ordering::Relaxed);
+    let r = routwatch::record::Recorder::start(&std::env::temp_dir(), at).expect("a recording");
+    let _ = std::fs::remove_file(&r.path);
+    a.recorder = Some(r);
 }
 
 /// A ledger of `n` days to the fixture's day, so the list has months.
@@ -1405,7 +1423,8 @@ fn status_every_key_on_the_bar_answers() {
 
 #[test]
 fn dns_reset_is_z_on_the_bar_and_d_upper_resets() {
-    for tab in [Tab::Traffic, Tab::Dns] {
+    {
+        let tab = Tab::Dns;
         let mut a = app();
         a.select_tab(tab);
         let row = status_row(&a, 300, 40);
@@ -1427,7 +1446,8 @@ fn dns_reset_is_z_on_the_bar_and_d_upper_resets() {
 
 #[test]
 fn dns_hidden_setting_says_so_and_leaves_the_bar() {
-    for tab in [Tab::Traffic, Tab::Dns] {
+    {
+        let tab = Tab::Dns;
         let mut a = app();
         a.select_tab(tab);
         hide_dns(&mut a);
@@ -1641,26 +1661,26 @@ fn docs_keys_md_is_the_table() {
 /// have always used, before keys it shares with other tabs and the global ones.
 #[test]
 fn status_bar_leads_with_each_tab_own_keys() {
-    let want: [(Tab, [&str; 3]); 10] = [
-        (Tab::Dashboard, ["j/k", "enter open", "s sort"]),
-        (Tab::Bands, ["space tick", "s save", "a apply"]),
-        (Tab::Traffic, ["d edit DNS", "b reset budget", "z auto DNS"]),
+    let want: [(Tab, &[&str]); 10] = [
+        (Tab::Dashboard, &["j/k", "enter open", "s sort"]),
+        (Tab::Bands, &["space tick", "s save", "a apply"]),
+        (Tab::Traffic, &["b reset budget"]),
         (
             Tab::Network,
-            ["Enter start latency run", "T speed test", "←/→ sub-page"],
+            &["Enter start latency run", "c Classic", "* rec"],
         ),
-        (Tab::Clients, ["j/k", "/ search", "f filter"]),
-        (Tab::Sms, ["j/k", "Enter open", "space mark"]),
-        (Tab::Device, ["x dump json", "b restart", "W renew"]),
-        (Tab::Dns, ["m measure", "x stop", "n test name"]),
-        (Tab::Signal, ["d details", "p ping host", "e report"]),
-        (Tab::Align, ["h scale", "d details", "p ping host"]),
+        (Tab::Clients, &["j/k", "/ search", "f filter"]),
+        (Tab::Sms, &["j/k", "Enter open", "space mark"]),
+        (Tab::Device, &["x dump json", "b restart", "W renew"]),
+        (Tab::Dns, &["m measure", "x stop", "n test name"]),
+        (Tab::Signal, &["d details"]),
+        (Tab::Align, &["h scale", "d details"]),
     ];
     for (tab, first) in want {
         let mut a = app();
         a.select_tab(tab);
         let (own, _) = keys::status_hints(&a);
-        assert_eq!(own[..3], first, "{tab:?}: {own:?}");
+        assert!(own.starts_with(first), "{tab:?}: {own:?}");
         // The drawn bar shows them too, in that order.
         let row = status_row(&a, 200, 40);
         assert!(row.contains(&first.join(" · ")), "{tab:?}: {row}");
@@ -1682,7 +1702,7 @@ fn correlation_bar_leads_with_its_own_keys() {
     let (own, _) = keys::status_hints(&a);
     assert_eq!(
         own[..4],
-        ["</> event", "m lanes", "f filter", "Enter start"],
+        ["</> event", "m lanes", "f filter", "j/k sample"],
         "{own:?}"
     );
     // The keys follow the session prefix of the row, and these three come first.
@@ -1694,10 +1714,10 @@ fn correlation_bar_leads_with_its_own_keys() {
     );
 }
 
-/// `n` on Correlation switches the target the lanes read, live and in a
-/// replay, and the drawn reading follows it.
+/// `n` on Latency switches the target Correlation's lanes read, live and in
+/// a replay, and Correlation's drawn reading follows it.
 #[test]
-fn n_on_correlation_switches_the_target() {
+fn n_on_latency_switches_the_target_correlation_reads() {
     for replay in [false, true] {
         let mut a = rich();
         if replay {
@@ -1709,12 +1729,14 @@ fn n_on_correlation_switches_the_target() {
             format!("{:?}", a.net.key()),
             routwatch::ui::render_to_string(&a, 120, 40),
         );
+        a.net.page = 1;
         if replay {
             replay_key(&mut a, ch('n'));
         } else {
             let (tx, _rx) = channel();
             press(&mut a, &tx, ch('n'));
         }
+        a.net.page = 4;
         let after = (
             format!("{:?}", a.net.key()),
             routwatch::ui::render_to_string(&a, 120, 40),
@@ -3380,4 +3402,219 @@ fn n3_a_search_names_enter_and_esc() {
             "{w}x{h}: {field}"
         );
     }
+}
+
+/// The `:` menu of every Network page, Topology view and Classic holds the
+/// keys that act there, in this order, and no other.
+#[test]
+fn n4_the_menu_of_each_page_is_the_table() {
+    use routwatch::network::view::TopoView as T;
+    let names = |a: &App| -> Vec<String> {
+        keys::menu_rows(a)
+            .iter()
+            .map(|r| match r {
+                keys::MenuRow::List(_) => "TARGETS".to_string(),
+                keys::MenuRow::Key(e) => e.keys.to_string(),
+            })
+            .collect()
+    };
+    let want: [(usize, T, &[&str]); 8] = [
+        (0, T::Map, &["Enter", "c", "*"]),
+        (
+            1,
+            T::Map,
+            &["TARGETS", "Enter", "x", "w", "n", "o", "u", "m", "f"],
+        ),
+        (2, T::Map, &["T", "p"]),
+        (3, T::Map, &["Enter", "space", "b", "z"]),
+        (3, T::Host, &["Enter", "r", "b", "z"]),
+        (3, T::Path, &["n", "g", "x", "b", "z"]),
+        (4, T::Map, &["TARGETS", "m", "f", "w"]),
+        (5, T::Map, &["TARGETS", "x", "a", "w"]),
+    ];
+    for (page, view, rows) in want {
+        let mut a = rich();
+        net(page, view)(&mut a);
+        assert_eq!(names(&a), rows, "page {page} {view:?}");
+    }
+    let mut a = rich();
+    a.select_tab(Tab::Network);
+    a.net.classic = true;
+    assert_eq!(names(&a), ["T", "p", "c", "*"], "Classic");
+}
+
+/// A key that left a place says where it acts now and does nothing else
+/// there: no command, no window, the theme and the state as they were. It
+/// acts in its new place.
+#[test]
+fn n4_a_moved_key_only_names_its_place() {
+    use routwatch::network::view::TopoView as T;
+    let state = |a: &App| {
+        format!(
+            "{:?}",
+            (
+                (&a.theme.id, a.tab, a.view, a.net.page, a.net.classic),
+                (a.speed_confirm, a.recorder.is_some(), a.input.is_some()),
+                (a.form.is_some(), a.menu.is_some(), a.list.is_some()),
+                (
+                    a.choice.is_some(),
+                    a.settings_open,
+                    a.write.intent().is_some()
+                ),
+                (format!("{:?}", a.net.key()), a.net.active().count()),
+            )
+        )
+    };
+    let speed = "speed test: Network · Speed & Quality";
+    let ping = "ping: Network · Speed & Quality";
+    type Case = (Box<dyn Fn(&mut App)>, char, &'static str);
+    let mut cases: Vec<Case> = Vec::new();
+    for page in [0, 1, 3, 4, 5] {
+        cases.push((Box::new(net(page, T::Map)), 'T', speed));
+        cases.push((Box::new(net(page, T::Map)), 'p', ping));
+    }
+    for page in [1, 2, 3, 4, 5] {
+        cases.push((
+            Box::new(net(page, T::Map)),
+            'c',
+            "Classic: Network · Overview",
+        ));
+        cases.push((
+            Box::new(net(page, T::Map)),
+            '*',
+            "record: Network · Overview",
+        ));
+    }
+    for page in [4, 5] {
+        cases.push((
+            Box::new(net(page, T::Map)),
+            '\n',
+            "start a run: Network · Latency",
+        ));
+        cases.push((
+            Box::new(net(page, T::Map)),
+            'n',
+            "next target: Network · Latency",
+        ));
+        cases.push((
+            Box::new(net(page, T::Map)),
+            'o',
+            "protocol: Network · Latency",
+        ));
+        cases.push((
+            Box::new(net(page, T::Map)),
+            'u',
+            "new run: Network · Latency",
+        ));
+    }
+    for tab in Tab::ALL {
+        if !matches!(tab, Tab::Sms | Tab::Network) {
+            cases.push((Box::new(on(tab)), 'p', ping));
+        }
+    }
+    for view in [View::Gauges, View::Lite, View::Dense] {
+        cases.push((Box::new(move |a: &mut App| a.view = view), 'p', ping));
+    }
+    for k in ['d', 'z', 'D'] {
+        cases.push((Box::new(on(Tab::Traffic)), k, "DNS servers: the DNS tab"));
+    }
+    for (setup, k, note) in &cases {
+        let (tx, rx) = channel();
+        let mut a = rich();
+        setup(&mut a);
+        let before = state(&a);
+        let k = if *k == '\n' {
+            key(KeyCode::Enter)
+        } else {
+            ch(*k)
+        };
+        press(&mut a, &tx, k);
+        assert_eq!(sent(&rx), Vec::<String>::new(), "{k:?} {before}");
+        assert_eq!(state(&a), before, "{k:?}");
+        assert_eq!(a.live_notice(), Some(*note), "{k:?} {before}");
+    }
+    // Each acts where it is now.
+    let (tx, _rx) = channel();
+    let mut a = rich();
+    net(2, T::Map)(&mut a);
+    press(&mut a, &tx, ch('T'));
+    assert!(a.speed_confirm, "T on Speed & Quality asks");
+    let mut a = rich();
+    net(2, T::Map)(&mut a);
+    press(&mut a, &tx, ch('p'));
+    assert_eq!(a.form.as_ref().map(|f| f.kind), Some(FormKind::Ping));
+    let mut a = rich();
+    net(0, T::Map)(&mut a);
+    press(&mut a, &tx, ch('c'));
+    assert!(a.net.classic, "c on Overview");
+    press(&mut a, &tx, ch('p'));
+    assert_eq!(
+        a.form.as_ref().map(|f| f.kind),
+        Some(FormKind::Ping),
+        "p in Classic"
+    );
+    a.form = None;
+    press(&mut a, &tx, ch('T'));
+    assert!(a.speed_confirm, "T in Classic asks");
+    let mut a = rich();
+    net(1, T::Map)(&mut a);
+    press(&mut a, &tx, ch('u'));
+    assert_eq!(a.form.as_ref().map(|f| f.kind), Some(FormKind::LatencyRun));
+    let mut a = rich();
+    a.select_tab(Tab::Dns);
+    press(&mut a, &tx, ch('z'));
+    assert!(a.write.intent().is_some(), "z on DNS stages the reset");
+}
+
+/// `Esc` stops a running speed test and `*` a running recording from every
+/// Network page and from Classic.
+#[test]
+fn n4_esc_and_star_stop_from_every_page() {
+    use routwatch::network::view::TopoView as T;
+    let (tx, _rx) = channel();
+    for page in 0..7 {
+        let setup = |a: &mut App| {
+            net(page.min(5), T::Map)(a);
+            a.net.classic = page == 6;
+        };
+        let mut a = rich();
+        setup(&mut a);
+        a.start_speed_test();
+        press(&mut a, &tx, key(KeyCode::Esc));
+        assert!(a.speed_cancel.load(Ordering::Relaxed), "Esc on {page}");
+        let mut a = rich();
+        setup(&mut a);
+        recording(&mut a);
+        press(&mut a, &tx, ch('*'));
+        assert!(a.recorder.is_none(), "* on {page}");
+    }
+}
+
+/// The menu's title names the Network page, and the Topology view; a narrow
+/// title drops the tab's name first.
+#[test]
+fn n4_the_menu_title_names_the_page() {
+    use routwatch::network::view::TopoView as T;
+    for (page, view, title) in [
+        (1, T::Map, "MENU · Network · Latency"),
+        (2, T::Map, "MENU · Network · Speed & Quality"),
+        (3, T::Path, "MENU · Network · Topology · PATH"),
+    ] {
+        let mut a = rich();
+        net(page, view)(&mut a);
+        a.open_menu();
+        let frame = routwatch::ui::render_to_string(&a, 120, 40);
+        assert!(frame.contains(title), "{title}\n{frame}");
+    }
+    let mut a = rich();
+    a.select_tab(Tab::Network);
+    a.net.classic = true;
+    a.open_menu();
+    let frame = routwatch::ui::render_to_string(&a, 120, 40);
+    assert!(frame.contains("MENU · Network · Classic"), "{frame}");
+    net(3, T::Path)(&mut a);
+    assert_eq!(
+        routwatch::ui::menu_view::menu_title(&a, 24),
+        "MENU · Topology · PATH"
+    );
 }

@@ -4425,6 +4425,10 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
             app.note(keys::FULL_VIEW_NOTE);
             return ReplayKey::Draw;
         }
+        Admit::Elsewhere(note) => {
+            app.note(note);
+            return ReplayKey::Draw;
+        }
         Admit::No => return ReplayKey::Nothing,
     }
     // The help's search owns the keyboard here too: `q` is a letter in it.
@@ -5296,6 +5300,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             app.note(keys::FULL_VIEW_NOTE);
             return;
         }
+        // Before any handler: `T` here must not reach the theme's `t`.
+        Admit::Elsewhere(note) => {
+            app.note(note);
+            return;
+        }
         Admit::No => return,
     }
     let layer = keys::top_layer(app);
@@ -5560,8 +5569,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
         // Must stay AFTER the SMS/Device arm above: those two sections own `e`.
         KeyCode::Char('e') => export_report(app),
-        // Two keys, one job each: `p` pings, `P` pauses, from any section.
-        // Shift represents `P` here because letters are matched case-free.
+        // Two keys, one job each: `p` pings (the table admits it on Speed &
+        // Quality and in Classic), `P` pauses from any section. Shift
+        // represents `P` here because letters are matched case-free.
         KeyCode::Char('p') if shift => {
             app.paused = !app.paused;
             let _ = tx.send(WorkerCmd::Pause(app.paused));
@@ -5569,22 +5579,20 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         KeyCode::Char('p') if app.tab != Tab::Sms => {
             app.open_form(routwatch::viewers::FormKind::Ping);
         }
-        // --- Traffic / DNS tab ---
+        // --- DNS tab ---
         // A router that hides its DNS setting would refuse the write, so the
         // keys say so instead of opening a review it cannot pass.
-        KeyCode::Char('d' | 'z')
-            if matches!(app.tab, Tab::Traffic | Tab::Dns) && app.dns_setting_hidden() =>
-        {
+        KeyCode::Char('d' | 'z') if app.tab == Tab::Dns && app.dns_setting_hidden() => {
             app.note("this router hides its DNS setting")
         }
-        KeyCode::Char('d') if matches!(app.tab, Tab::Traffic | Tab::Dns) => {
+        KeyCode::Char('d') if app.tab == Tab::Dns => {
             if shift {
                 app.begin_dns_reset();
             } else {
                 app.open_input(InputKind::Dns);
             }
         }
-        KeyCode::Char('z') if matches!(app.tab, Tab::Traffic | Tab::Dns) => app.begin_dns_reset(),
+        KeyCode::Char('z') if app.tab == Tab::Dns => app.begin_dns_reset(),
         // The dashboard's client row opens in the Clients tab, with that client
         // still selected: `enter open` in the panel footer is this arm.
         KeyCode::Enter if app.tab == Tab::Dashboard => {
@@ -7712,13 +7720,14 @@ mod key_tests {
         }
     }
 
-    /// `d` opens the overlay only where it had no meaning: Traffic and DNS
-    /// still open the DNS input, SMS still owns its delete, and a digit that
-    /// leaves the radio tabs closes the overlay.
+    /// `d` opens the overlay only where it had no meaning: DNS still opens
+    /// the DNS input, SMS still owns its delete, and a digit that leaves the
+    /// radio tabs closes the overlay.
     #[test]
     fn the_radio_details_key_is_free_on_every_radio_tab() {
         let (tx, rx) = channel();
-        for tab in [Tab::Traffic, Tab::Dns] {
+        {
+            let tab = Tab::Dns;
             let mut app = bare_app();
             app.select_tab(tab);
             handle_key(&mut app, key(KeyCode::Char('d')), &tx);
@@ -8354,11 +8363,10 @@ mod key_tests {
             assert!(text.contains(name), "{name} missing: {text}");
             assert!(rx.try_recv().is_err());
         }
-        handle_key(&mut app, key(KeyCode::Left), &tx);
         handle_key(&mut app, key(KeyCode::Char('c')), &tx);
         assert!(routwatch::ui::render_to_string(&app, 120, 40).contains("TEST"));
         handle_key(&mut app, key(KeyCode::Char('c')), &tx);
-        assert!(routwatch::ui::render_to_string(&app, 120, 40).contains("DIAGNOSTICS"));
+        assert!(routwatch::ui::render_to_string(&app, 120, 40).contains("OVERVIEW"));
         handle_key(&mut app, key(KeyCode::Char(']')), &tx);
         assert!(matches!(rx.try_recv(), Ok(WorkerCmd::SetInterval(_))));
     }
@@ -8399,6 +8407,7 @@ mod key_tests {
         let mut app = bare_app();
         app.select_tab(Tab::Network);
         assert!(rx.try_recv().is_err(), "selecting the tab sends no command");
+        app.net.page = 2;
 
         // Pings in a row: each carries its own run, and only the latest
         // run's answer is shown.
@@ -8452,6 +8461,7 @@ mod key_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = bare_app();
         app.select_tab(Tab::Network);
+        app.net.page = 2;
         handle_key(&mut app, key(KeyCode::Char('p')), &tx);
         handle_key(&mut app, key(KeyCode::Down), &tx);
         for c in "-W".chars() {
@@ -8584,6 +8594,7 @@ mod key_tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = bare_app();
         app.select_tab(Tab::Network);
+        app.net.page = 2;
         handle_key(&mut app, key(KeyCode::Char('p')), &tx);
         handle_key(&mut app, key(KeyCode::Down), &tx);
         assert!(
@@ -8606,15 +8617,16 @@ mod key_tests {
     }
 
     #[test]
-    fn p_pings_and_shift_p_pauses_from_any_section() {
+    fn p_pings_on_speed_and_shift_p_pauses_from_any_section() {
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        // `p` pings from Network and from anywhere else; one job only.
+        // `p` pings from Speed & Quality and names that page elsewhere.
         for tab in [Tab::Network, Tab::Dashboard, Tab::Bands] {
             let mut app = bare_app();
             app.select_tab(tab);
+            app.net.page = 2;
             handle_key(&mut app, key(KeyCode::Char('p')), &tx);
-            assert!(app.form.is_some(), "p must open the ping form on {tab:?}");
+            assert_eq!(app.form.is_some(), tab == Tab::Network, "{tab:?}");
             assert!(!app.paused, "p must not pause on {tab:?}");
         }
 
@@ -9339,6 +9351,7 @@ mod key_tests {
         let (tx, _rx) = channel();
         let mut app = bare_app();
         app.select_tab(Tab::Network);
+        app.net.page = 2;
         let before = app.theme.id.clone();
         handle_key(
             &mut app,

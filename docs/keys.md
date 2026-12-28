@@ -52,7 +52,6 @@ to paste here.
 | `?` | any view; replay too | open this help on the page in view; All keys lists every key |
 | `:` | any tab, full view; replay too | open the menu of this tab's commands; Enter or a command's key runs it |
 | `i` | any view | open the event feed: the session log, newest first |
-| `p` | any view | ping a host from this machine, not through the router, chosen in a form (SMS keeps p for its pages) |
 | `e` | any view | write a Markdown report of the last sample (SMS and Device keep e for their extras) |
 | `v` | any view | cycle the view: full, gauges, lite, dense |
 | `l` | any view | toggle lite and return to the view you came from |
@@ -91,37 +90,38 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `d` | Traffic | type the DNS pair the router hands out, then y |
-| `z / D` | Traffic, DNS | hand out the router's own DNS again, then y; D does the same |
 | `b` | Traffic | reset the budget baseline (asks first; the router counters stay) |
 
 ### NETWORK (Tab 4)
 
 | Key | Where | Action |
 |---|---|---|
-| `T` | Network | speed test through this host; it asks first and spends data |
+| `T` | Network | in Classic: speed test through this host; it asks first and spends data |
+| `p` | Network | in Classic: ping a host from this machine, chosen in a form |
 | `← →` | Network; replay too | previous or next sub-page; leaves Classic |
-| `c` | Network; replay too | toggle Classic, the single-page layout |
-| `*` | Network | start or stop an interactive recording; a preview or replay says it cannot |
+| `c` | Network; replay too | leave Classic for the pages |
+| `*` | Network | in Classic: start or stop an interactive recording; a preview or replay says it cannot |
 
 ### NETWORK · OVERVIEW
 
 | Key | Where | Action |
 |---|---|---|
 | `Enter` | Network Overview | start the selected latency run |
+| `c` | Network Overview; replay too | Classic: every page on one screen; c there leaves it |
+| `*` | Network Overview | start or stop an interactive recording; a preview or replay says it cannot |
 
 ### NETWORK · LATENCY
 
 | Key | Where | Action |
 |---|---|---|
-| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
+| `Enter` | Network Latency | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
 | `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
 | `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
-| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
+| `n` | Network Latency; replay too | next target with the same protocol |
+| `o` | Network Latency; replay too | switch the target between ICMP and TCP port 443 |
+| `u` | Network Latency | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 | `m` | Network Latency; replay too | mode of the next Enter: manual, periodic, continuous |
 | `f` | Network Latency; replay too | scale to the largest reply instead of the robust range |
 
@@ -129,6 +129,8 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
+| `T` | Network Speed | speed test through this host; it asks first and spends data |
+| `p` | Network Speed | ping a host from this machine, not through the router, chosen in a form |
 | `j k / ↑ ↓` | Network Speed; replay too | select an older or newer saved speed test |
 | `End` | Network Speed; replay too | back to the newest saved speed test |
 | `< >` | Network Speed; replay too | walk the intervals of the last run; past either end the inspector closes |
@@ -174,25 +176,17 @@ to paste here.
 | `< > PgUp/Dn` | Network Correlation; replay too | previous or next event; the window follows it |
 | `m` | Network Correlation; replay too | next metric lane in focus |
 | `f` | Network Correlation; replay too | next event filter |
-| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `j k / ↑ ↓` | Network Latency, Correlation; replay too | move the cursor one sample; the chart pins there |
 | `End` | Network Latency, Correlation; replay too | back to the newest sample |
 | `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
-| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 
 ### NETWORK · DIAGNOSTICS
 
 | Key | Where | Action |
 |---|---|---|
-| `Enter` | Network Latency, Correlation, Diagnostics | start a probe run on the selected target |
 | `x` | Network Latency, Diagnostics | cancel the running probe runs; says so when none runs |
-| `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
-| `n` | Network Latency, Correlation, Diagnostics; replay too | next target with the same protocol |
-| `o` | Network Latency, Correlation, Diagnostics; replay too | switch the target between ICMP and TCP port 443 |
-| `u` | Network Latency, Correlation, Diagnostics | a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it |
 | `a` | Network Diagnostics; replay too | swap the activity and the attempts list where both do not fit |
+| `w` | Network Latency, Correlation, Diagnostics; replay too | next time window: 60 s, 5 min, 15 min, 1 h |
 
 ### CLIENTS (Tab 5)
 
@@ -235,13 +229,13 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `z / D` | Traffic, DNS | hand out the router's own DNS again, then y; D does the same |
 | `m` | DNS | time this host's DNS server (at most 32 queries, sent only by this key) |
 | `x` | DNS | stop the DNS measurement and keep the last result; says so when none runs |
 | `n` | DNS | choose or type the name the measurement asks for, in a form that can measure with it |
 | `j k / ↑ ↓` | DNS | move over the DNS presets |
 | `Enter / a` | DNS | apply the selected preset as a write; the Custom row opens the field |
 | `d` | DNS | type the DNS pair the router hands out, then y |
+| `z / D` | DNS | hand out the router's own DNS again, then y; D does the same |
 
 ### SIGNAL (Tab 9)
 
@@ -394,8 +388,7 @@ to paste here.
 
 ## Notes
 
-**Writes.** The write keys (`a` and `u` on Bands, `d`, `z`, `D`, `Enter` and `a` on Traffic and
-DNS, `b`, `W`, `f` and `F` on Device, `d` and `m` on SMS) are the only ones that change the
+**Writes.** The write keys (`a` and `u` on Bands, `d`, `z`, `D`, `Enter` and `a` on DNS, `b`, `W`, `f` and `F` on Device, `d` and `m` on SMS) are the only ones that change the
 router; `b` on Traffic only moves the local budget baseline, which is why it asks for a `y` but
 dials nothing, and `x` on Bands only edits the config file, after naming the preset. All of
 them stay off unless the TUI is started with `--allow-write`; without it nothing is sent. `f`,

@@ -118,7 +118,7 @@ pub(super) fn target_list(f: &mut Frame, area: Rect, a: &App) {
     let t = &a.theme;
     let streams = n.streams();
     let title = if area.width >= 40 {
-        format!("TARGETS · {} · u add · o protocol", streams.len())
+        format!("TARGETS · {}", streams.len())
     } else {
         "TARGETS".into()
     };
@@ -126,7 +126,7 @@ pub(super) fn target_list(f: &mut Frame, area: Rect, a: &App) {
     let w = usize::from(inner.width);
     let mut lines: Vec<(String, Color)> = Vec::new();
     if streams.is_empty() {
-        lines.push((" No target yet: u adds one.".into(), t.dim));
+        lines.push((" No target yet: u on Latency adds one.".into(), t.dim));
         lines.push((String::new(), t.fg));
     }
     let now = n.now();
@@ -231,13 +231,7 @@ fn inspector(f: &mut Frame, area: Rect, a: &App) {
     let t = &a.theme;
     let Some(k) = n.key() else {
         let inner = panel(f, area, a, "NO TARGET");
-        row(
-            f,
-            inner,
-            0,
-            " u adds a host to measure; Enter runs it.",
-            t.dim,
-        );
+        row(f, inner, 0, " u on Latency adds a host to measure.", t.dim);
         return;
     };
     let rows = n.visible();

@@ -277,7 +277,7 @@ pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
     };
     let hidden = items.len().saturating_sub(top + list_room);
     let (keys, _) = crate::keys::status_hints(app);
-    let title = dialog::fit_parts(&["MENU", app.tab.title()], dialog::title_room(rect));
+    let title = menu_title(app, dialog::title_room(rect));
     let d = Dialog {
         title,
         lines,
@@ -285,4 +285,26 @@ pub fn draw_menu(f: &mut Frame, body: Rect, app: &App) {
         keys,
     };
     dialog::draw_dialog(f, body, rect, app, &d);
+}
+
+/// `MENU`, the tab and, on Network, the page (and the Topology view, or
+/// Classic). A title wider than `room` drops the tab first, then parts from
+/// the end.
+pub fn menu_title(app: &App, room: usize) -> String {
+    let mut parts = vec!["MENU", app.tab.title()];
+    if app.tab == crate::app::Tab::Network {
+        let page = app.net.page_kind();
+        parts.push(match page {
+            _ if app.net.classic => "Classic",
+            Some(p) => p.title(),
+            None => "",
+        });
+        if !app.net.classic && page == Some(crate::network::view::NetworkPage::Topology) {
+            parts.push(app.net.topo.view.label());
+        }
+        if width_of(&parts.join(dialog::SEP)) > room {
+            parts.remove(1);
+        }
+    }
+    dialog::fit_parts(&parts, room)
 }

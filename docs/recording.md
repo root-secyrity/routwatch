@@ -3,14 +3,14 @@
 This file answers: how do I record a session, what is in a `.rwr` file, how is it
 pruned and masked, and what does a replay show?
 
-The network appendix, the interactive `*` recording on the Network tab and what a
+The network appendix, the interactive `*` recording on Network Overview and what a
 replay draws on the Network pages are described in
 [network.md](network.md#record-and-replay); the replay keys are in
 [keys.md](keys.md#replay). This file covers the file itself and the two commands.
 
 ## Two recorders
 
-| | `routwatch record` | `*` on the Network tab |
+| | `routwatch record` | `*` on Network Overview |
 |---|---|---|
 | started by | the command | the key, in a live TUI only (never in a replay or a preview) |
 | frames | one router snapshot every `--interval` seconds (2 by default, at least 1) plus the time the read took | one per router read of the session |

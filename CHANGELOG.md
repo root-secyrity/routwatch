@@ -51,7 +51,7 @@ page in view, explains every figure and searches itself**
   digits included, and the first letter replaces the text the form opened with. On a list of
   choices a letter or a digit starts a new entry on its typed line; `↑`/`↓` walk the list. A refusal is
   written under its field and the form stays open with the text kept.
-- **`u` on Latency, Correlation and Diagnostics opens the run form**: Host, Protocol (ICMP or
+- **`u` on Latency opens the run form**: Host, Protocol (ICMP or
   TCP 443) and Mode, filled from the target and mode in view, with a line on what the mode does,
   and Start, Select only and Cancel. Start takes the same path as the keys did (the host, `o`,
   `m`, then `Enter`). When the session already stores all the targets it keeps, the form
@@ -87,6 +87,11 @@ page in view, explains every figure and searches itself**
 
 ### Changed
 
+- **A key acts on the page whose menu lists it**: `T` and `p` on Speed & Quality, `c` and `*` on
+  Network Overview, `Enter`, `n`, `o` and `u` on Latency, and the DNS writes (`d`, `z`, `D`) on the
+  DNS tab; Classic keeps `T`, `p`, `c` and `*`. Pressed where it used to act, such a key only names
+  its page (`ping: Network · Speed & Quality`). `Esc` still stops a speed test from anywhere and
+  `*` a recording from every Network page. The menu's title names the page.
 - **Windows take their size from the terminal**: a list takes 85% of the screen under the tab
   bar (at least 100 by 32, and LEDGER a whole month), the menu and the forms 60% of its width (at
   least 90 columns). A screen too small for that gives the window the whole area.

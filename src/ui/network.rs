@@ -86,10 +86,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             f,
             r,
             0,
-            format!(
-                "{} · c Classic",
-                n.page_kind().map_or("Network", |p| p.title())
-            ),
+            match n.page_kind() {
+                Some(NetworkPage::Overview) => "Overview · c Classic".to_string(),
+                p => p.map_or("Network", |p| p.title()).to_string(),
+            },
             t.accent,
         );
         return;

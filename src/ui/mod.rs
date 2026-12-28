@@ -3444,7 +3444,8 @@ mod tests {
             assert!(rows[0].contains("dns"), "{}", rows[0]);
             assert!(rows[0].contains("tab 8 writes it"), "{}", rows[0]);
             assert!(!text.contains("┌ DNS"), "{w}x{h}: no DNS panel\n{text}");
-            assert!(text.contains("d edit DNS"), "{w}x{h}: the key stays");
+            // The write is the DNS tab's: the row says so and the bar has no key for it.
+            assert!(!text.contains("d edit DNS"), "{w}x{h}: the key moved");
         }
     }
 
@@ -4758,8 +4759,7 @@ mod tests {
         let mut app = fixture_app();
         let cases = [
             (Tab::Bands, "s save"),
-            (Tab::Traffic, "d edit DNS"),
-            (Tab::Network, "p ping host"),
+            (Tab::Network, "c Classic"),
             (Tab::Clients, "c copy mac"),
             (Tab::Dns, "Enter apply"),
             (Tab::Device, "x dump json"),

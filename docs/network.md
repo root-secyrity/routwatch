@@ -27,7 +27,8 @@ Host measurement engine (ICMP / TCP probes, speed test phases)         │
 
 ## The six sub-pages
 
-`Left` and `Right` move between them; `c` toggles Classic.
+`Left` and `Right` move between them; `c` on Overview toggles Classic. Each page answers its
+own keys; a key pressed on another page names the page it acts on.
 
 | Page | What it shows |
 |---|---|
@@ -69,9 +70,9 @@ say one caused the other.
 
 ## The measurement engine
 
-- **Explicit start**: nothing is probed until you press `Enter` on Latency,
-  Correlation or Diagnostics. The default target is the IPv4 default gateway read
-  from `/proc/net/route` at startup, or `127.0.0.1` when there is none. `u` adds a
+- **Explicit start**: nothing is probed until you press `Enter` on Overview or
+  Latency, or on a target in TARGETS. The default target is the IPv4 default gateway read
+  from `/proc/net/route` at startup, or `127.0.0.1` when there is none. On Latency `u` adds a
   host, `n` moves to the next target, `o` switches between ICMP and TCP (port 443).
 - **One run, bounded**: a run sends at most 60 attempts, one per second. ICMP uses
   the system `ping` (one echo, three-second bound per attempt); TCP connects with a
@@ -92,7 +93,7 @@ say one caused the other.
   no reply, connection refused, unreachable, permission denied, tool unavailable,
   resolution failed, cancelled, internal error or not measured. Statistics use
   replies only; a target with no reply shows `-`, never `0 ms`.
-- **Speed test**: `T` still runs the same speed test. While it runs, latency is
+- **Speed test**: `T` on Speed & Quality (or in Classic) runs the same speed test. While it runs, latency is
   sampled in phases (idle baseline, download, upload), each with its coverage
   (complete, partial, too few replies, cancelled, not measured). Host probes and the
   speed test do not overlap: the test refuses to start while a manual probe runs,
@@ -220,7 +221,7 @@ no frame so far carried network data. `routwatch record` does not fill the
 appendix, so its recordings replay the network pages as not recorded, while every
 router panel replays as before.
 
-`*` on the Network tab starts an interactive recording: a new `tui-<time>.rwr` file
+`*` on Network Overview (or in Classic) starts an interactive recording: a new `tui-<time>.rwr` file
 (0600, never overwritten) in the recordings directory, one frame per router read.
 Every frame is masked as `--redact` masks a recording: the router snapshot through
 the report redactor (IMEI, serial, MACs, SSIDs, client names and addresses, WAN and
@@ -231,7 +232,7 @@ one appendix per frame; the rest waits for the next frame and is marked written
 only once its frame is on disk, so a retry never writes a sample twice. A sample
 the page evicts before its turn is counted, and the stop message names samples
 still waiting. The header shows `REC`. A write error or the 64 MiB cap stops it
-with a message. `*` again stops it. A replay refuses `*`, and nothing records on
+with a message. `*` again stops it, from any Network page. A replay refuses `*`, and nothing records on
 its own.
 
 Back: [README](../README.md) · [all docs](README.md)

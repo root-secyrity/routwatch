@@ -75,12 +75,12 @@ lost.
 ## `ping` or `tracepath` is missing
 
 - Without `ping`, the Network ICMP probes report `tool unavailable` instead of a
-  figure, `p` and `routwatch ping` say `cannot run ping: ...` (the command adds the
+  figure, `p` (Speed & Quality) and `routwatch ping` say `cannot run ping: ...` (the command adds the
   package to install), and `doctor --json` reports the `helpers`
   capability as `degraded` (`ping missing` in its detail).
 - Without `tracepath`, the Topology PATH run (`g`) says `tracepath is not installed`;
   nothing else needs it. `doctor` does not check it.
-- TCP probes (`o` on the Network pages) need no tool.
+- TCP probes (`o` on Latency) need no tool.
 
 The package names per distribution are in [platforms.md](platforms.md).
 

@@ -452,7 +452,10 @@ fn state_lines(a: &App, room: usize) -> Vec<Line> {
                 lines.push((saved[2].clone(), t.dim));
             }
         }
-        None => lines.push((" Saved test · none yet · T runs one".into(), t.dim)),
+        None => lines.push((
+            " Saved test · none yet · T on Speed & Quality".into(),
+            t.dim,
+        )),
     }
     if let Some(snap) = &a.snap {
         lines.push((

@@ -140,7 +140,7 @@ press `Enter`, and `x` cancels them.
 - **Evidence, not guesses**: every topology link says whether it was observed, reported by
   the router, measured, inferred or unverified, and Correlation shows what happened at the
   same time, never what caused it.
-- **Recording**: `*` records the Network tab to a redacted `.rwr` file that `routwatch
+- **Recording**: `*` on Network Overview records the Network tab to a redacted `.rwr` file that `routwatch
   replay` plays back without probing.
 
 Details: [`docs/network.md`](docs/network.md) · keys: [`docs/keys.md`](docs/keys.md#network-tab-4).
@@ -218,8 +218,8 @@ without a router session. Every command, flag, exit code and `--redact` rule:
 | `v` / `t` | cycle the view (full, gauges, lite, dense) / the colour theme |
 | `r`, `[` / `]`, `P` | refresh now, refresh period, pause polling |
 | `Left` `Right` | Network pages |
-| `Enter`, `x`, `u`, `o`, `m`, `w` | Network: start a probe, cancel, add a host, ICMP or TCP, mode, time window |
-| `T` | speed test (asks first) |
+| `Enter`, `x`, `u`, `o`, `m`, `w` | Network Latency: start a probe, cancel, add a host, ICMP or TCP, mode, time window |
+| `T`, `p` | Network Speed & Quality: speed test (asks first), ping a host |
 | `z` | Topology: MAP, HOST, PATH |
 | `d` | radio details on Bands, Signal and Align |
 | `q` | quit |

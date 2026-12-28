@@ -237,6 +237,8 @@ pub struct KeyEntry {
     /// Also answers in a replay.
     pub replay: bool,
     pub menu: MenuMark,
+    /// Where a key that left this place acts now; the row only says so.
+    pub moved_to: &'static str,
 }
 
 const fn row(
@@ -258,6 +260,7 @@ const fn row(
         full,
         replay: false,
         menu: MenuMark::Unmarked,
+        moved_to: "",
     }
 }
 
@@ -277,6 +280,17 @@ impl KeyEntry {
     /// A second meaning of a listed key in another state: no help row.
     const fn quiet(self) -> Self {
         KeyEntry { full: "", ..self }
+    }
+    /// A key that left this place: it only names where it acts now, and no
+    /// list, bar or menu shows the row.
+    const fn moved_to(self, note: &'static str) -> Self {
+        KeyEntry {
+            moved_to: note,
+            bar: "",
+            full: "",
+            menu: MenuMark::Unmarked,
+            ..self
+        }
     }
     const fn nav(self) -> Self {
         KeyEntry {
@@ -450,6 +464,8 @@ pub enum Admit {
     Yes,
     /// A tab key outside the full view: say [`FULL_VIEW_NOTE`].
     FullView,
+    /// A key that acts elsewhere now: say where, and nothing else.
+    Elsewhere(&'static str),
     /// No row answers: nothing happens.
     No,
 }
@@ -459,6 +475,7 @@ pub fn admit(a: &App, code: KeyCode, mods: KeyModifiers) -> Admit {
         return Admit::FullView;
     }
     match taker(a, code, mods, a.view) {
+        Some(e) if !e.moved_to.is_empty() => Admit::Elsewhere(e.moved_to),
         Some(_) => Admit::Yes,
         None => Admit::No,
     }
@@ -799,8 +816,20 @@ fn sms_closable(a: &App) -> bool {
 fn clients_narrowed(a: &App) -> bool {
     a.client_narrowed() && !a.speed_running
 }
-fn not_sms(a: &App) -> bool {
-    a.tab != Tab::Sms
+/// `p` acts on Speed & Quality and in Classic, in the full view; anywhere
+/// else but SMS it names that place.
+fn ping_moved(a: &App) -> bool {
+    let here = a.net.classic || a.net.page_kind() == Some(P::Speed);
+    a.tab != Tab::Sms && !(a.view == View::Full && a.tab == Tab::Network && here)
+}
+fn net_classic(a: &App) -> bool {
+    a.net.classic
+}
+fn recording_runs(a: &App) -> bool {
+    a.recorder.is_some()
+}
+fn not_recording(a: &App) -> bool {
+    a.recorder.is_none()
 }
 fn report_tab(a: &App) -> bool {
     !matches!(a.tab, Tab::Sms | Tab::Device)
@@ -935,9 +964,24 @@ const SWITCH: &[Chord] = &[
 
 const NET: &[Tab] = &[Tab::Network];
 const RADIO: &[Tab] = &[Tab::Bands, Tab::Signal, Tab::Align];
-const DNS_TABS: &[Tab] = &[Tab::Traffic, Tab::Dns];
-/// The pages that read one probe target: a run and a time window.
+/// The pages that read one probe target: a time window.
 const READERS: &[P] = &[P::Latency, P::Correlation, P::Diagnostics];
+/// The pages a key left for Speed & Quality, Overview or Latency.
+const OFF_SPEED: &[P] = &[
+    P::Overview,
+    P::Latency,
+    P::Topology,
+    P::Correlation,
+    P::Diagnostics,
+];
+const OFF_OVERVIEW: &[P] = &[
+    P::Latency,
+    P::Speed,
+    P::Topology,
+    P::Correlation,
+    P::Diagnostics,
+];
+const OFF_LATENCY: &[P] = &[P::Correlation, P::Diagnostics];
 /// The pages that draw a sample cursor over a chart.
 const CHARTS: &[P] = &[P::Latency, P::Correlation];
 const PAGES_ALL: &[P] = &[
@@ -973,8 +1017,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
         .tail(1),
-    row(&[Plain('p')], "p", Global, "p ping host", "ping a host", "ping a host from this machine, not through the router, chosen in a form (SMS keeps p for its pages)")
-        .when(not_sms),
+    row(&[Plain('p')], "p", Global, "", "", "")
+        .when(ping_moved)
+        .moved_to("ping: Network · Speed & Quality"),
     row(&[Key('e')], "e", Global, "e report", "Markdown report", "write a Markdown report of the last sample (SMS and Device keep e for their extras)")
         .when(report_tab),
     row(&[Key('v')], "v", Global, "v view", "view: full/gauges/lite/dense", "cycle the view: full, gauges, lite, dense"),
@@ -1019,28 +1064,27 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('d')], "d", Tabs(RADIO), "d details", "radio details", "open the radio details, read only")
         .in_replay()
         .run(),
-    // --- Traffic and DNS ---
-    row(&[Plain('d')], "d", Tabs(&[Tab::Traffic]), "d edit DNS", "type DNS servers", "type the DNS pair the router hands out, then y")
-        .when(dns_shown)
-        .asks(),
-    row(&[Key('z'), Shift('d')], "z / D", Tabs(DNS_TABS), "z auto DNS", "back to automatic", "hand out the router's own DNS again, then y; D does the same")
-        .when(dns_shown)
-        .asks(),
-    row(&[Key('z'), Key('d')], "d z D", Tabs(DNS_TABS), "", "", "")
-        .when(dns_hidden)
-        .quiet(),
+    // --- Traffic ---
     row(&[Key('b')], "b", Tabs(&[Tab::Traffic]), "b reset budget", "reset the budget", "reset the budget baseline (asks first; the router counters stay)")
         .asks(),
-    // --- Network: every page and Classic ---
-    row(&[Shift('t')], "T", Tabs(NET), "T speed test", "speed test", "speed test through this host; it asks first and spends data")
+    row(&[Plain('d'), Key('z'), Shift('d')], "d z D", Tabs(&[Tab::Traffic]), "", "", "")
+        .moved_to("DNS servers: the DNS tab"),
+    // --- Network: every page, and Classic, which keeps the keys of its pages ---
+    row(&[Shift('t')], "T", Tabs(NET), "T speed test", "speed test", "in Classic: speed test through this host; it asks first and spends data")
+        .when(net_classic)
         .asks(),
+    row(&[Plain('p')], "p", Tabs(NET), "p ping host", "ping a host", "in Classic: ping a host from this machine, chosen in a form")
+        .when(net_classic)
+        .run(),
     row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Tabs(NET), "←/→ sub-page", "previous / next page", "previous or next sub-page; leaves Classic")
         .in_replay()
         .nav(),
-    row(&[Key('c')], "c", Tabs(NET), "c Classic", "Classic on / off", "toggle Classic, the single-page layout")
+    row(&[Key('c')], "c", Tabs(NET), "c Classic", "Classic off", "leave Classic for the pages")
+        .when(net_classic)
         .in_replay()
         .run(),
-    row(&[Key('*')], "*", Tabs(NET), "* rec", "record", "start or stop an interactive recording; a preview or replay says it cannot")
+    row(&[Key('*')], "*", Tabs(NET), "* rec", "record", "in Classic: start or stop an interactive recording; a preview or replay says it cannot")
+        .when(net_classic)
         .run(),
     // In a replay these say why they do nothing: there is no live run to
     // record or cancel.
@@ -1074,10 +1118,43 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[ENTER], "Enter", Pages(&[P::Overview]), "Enter start latency run", "start a latency run", "start the selected latency run")
         .when(idle)
         .run(),
-    row(&[ENTER], "Enter", Pages(READERS), "Enter start", "start a run", "start a probe run on the selected target")
+    row(&[Key('c')], "c", Pages(&[P::Overview]), "c Classic", "Classic on", "Classic: every page on one screen; c there leaves it")
+        .in_replay()
+        .run(),
+    row(&[Key('*')], "*", Pages(&[P::Overview]), "* rec", "record", "start or stop an interactive recording; a preview or replay says it cannot")
+        .run(),
+    // A key that left a page says where it acts now. `*` still stops a
+    // recording from every page.
+    row(&[Key('*')], "*", Pages(OFF_OVERVIEW), "", "", "")
+        .when(recording_runs)
+        .quiet(),
+    row(&[Key('*')], "*", Pages(OFF_OVERVIEW), "", "", "")
+        .when(not_recording)
+        .moved_to("record: Network · Overview"),
+    row(&[Key('c')], "c", Pages(OFF_OVERVIEW), "", "", "")
+        .in_replay()
+        .moved_to("Classic: Network · Overview"),
+    row(&[Shift('t')], "T", Pages(OFF_SPEED), "", "", "")
+        .moved_to("speed test: Network · Speed & Quality"),
+    row(&[ENTER], "Enter", Pages(OFF_LATENCY), "", "", "")
+        .when(idle)
+        .moved_to("start a run: Network · Latency"),
+    row(&[Key('n')], "n", Pages(OFF_LATENCY), "", "", "")
+        .in_replay()
+        .moved_to("next target: Network · Latency"),
+    row(&[Key('o')], "o", Pages(OFF_LATENCY), "", "", "")
+        .in_replay()
+        .moved_to("protocol: Network · Latency"),
+    row(&[Key('u')], "u", Pages(OFF_LATENCY), "", "", "")
+        .when(not_replay)
+        .moved_to("new run: Network · Latency"),
+    row(&[ENTER], "Enter", Pages(&[P::Latency]), "Enter start", "start a run", "start a probe run on the selected target")
         .when(idle)
         .run(),
     row(&[Key('x')], "x", Pages(&[P::Latency, P::Diagnostics]), "x cancel", "cancel the runs", "cancel the running probe runs; says so when none runs")
+        .run(),
+    row(&[Key('a')], "a", Pages(&[P::Diagnostics]), "a attempts", "attempts list", "swap the activity and the attempts list where both do not fit")
+        .in_replay()
         .run(),
     row(MOVE, "j k / ↑ ↓", Pages(CHARTS), "j/k sample", "move the cursor", "move the cursor one sample; the chart pins there")
         .in_replay()
@@ -1088,13 +1165,13 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('w')], "w", Pages(READERS), "w window", "next window", "next time window: 60 s, 5 min, 15 min, 1 h")
         .in_replay()
         .run(),
-    row(&[Key('n')], "n", Pages(READERS), "n target", "next target", "next target with the same protocol")
+    row(&[Key('n')], "n", Pages(&[P::Latency]), "n target", "next target", "next target with the same protocol")
         .in_replay()
         .run(),
-    row(&[Key('o')], "o", Pages(READERS), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
+    row(&[Key('o')], "o", Pages(&[P::Latency]), "o protocol", "ICMP / TCP 443", "switch the target between ICMP and TCP port 443")
         .in_replay()
         .run(),
-    row(&[Key('u')], "u", Pages(READERS), "u host", "new latency run", "a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it")
+    row(&[Key('u')], "u", Pages(&[P::Latency]), "u host", "new latency run", "a form for a new run: the host, ICMP or TCP 443 and the mode; Enter starts it")
         .when(not_replay)
         .run(),
     row(&[Key('m')], "m", Pages(&[P::Latency]), "m mode", "mode of the next run", "mode of the next Enter: manual, periodic, continuous")
@@ -1103,8 +1180,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Key('f')], "f", Pages(&[P::Latency]), "f full range", "full range", "scale to the largest reply instead of the robust range")
         .in_replay()
         .run(),
-    row(&[Key('a')], "a", Pages(&[P::Diagnostics]), "a attempts", "attempts list", "swap the activity and the attempts list where both do not fit")
-        .in_replay()
+    row(&[Shift('t')], "T", Pages(&[P::Speed]), "T speed test", "speed test", "speed test through this host; it asks first and spends data")
+        .asks(),
+    row(&[Plain('p')], "p", Pages(&[P::Speed]), "p ping host", "ping a host", "ping a host from this machine, not through the router, chosen in a form")
         .run(),
     row(MOVE, "j k / ↑ ↓", Pages(&[P::Speed]), "j/k saved test", "older saved test", "select an older or newer saved speed test")
         .in_replay()
@@ -1226,6 +1304,12 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "type the DNS pair the router hands out, then y")
         .when(dns_shown)
         .asks(),
+    row(&[Key('z'), Shift('d')], "z / D", Tabs(&[Tab::Dns]), "z auto DNS", "back to automatic", "hand out the router's own DNS again, then y; D does the same")
+        .when(dns_shown)
+        .asks(),
+    row(&[Key('z'), Key('d')], "d z D", Tabs(&[Tab::Dns]), "", "", "")
+        .when(dns_hidden)
+        .quiet(),
     row(&[Key('j'), Key('k'), DOWN, UP, ENTER, Key('a')], "j k Enter a", Tabs(&[Tab::Dns]), "", "", "")
         .when(dns_hidden)
         .quiet(),
@@ -1497,13 +1581,15 @@ mod tests {
     #[test]
     fn a_quiet_row_has_a_listed_twin() {
         // A quiet row is a second state of a key the help already lists, so
-        // every chord it takes is taken by a listed row of an overlapping scope.
+        // every chord it takes is taken by a listed row of an overlapping scope;
+        // a moved key's twin is where it acts now, in any scope.
         for q in KEY_TABLE.iter().filter(|e| e.full.is_empty()) {
             for c in q.chords {
                 let listed = KEY_TABLE.iter().any(|e| {
                     !e.full.is_empty()
                         && e.chords.contains(c)
-                        && std::mem::discriminant(&e.scope) == std::mem::discriminant(&q.scope)
+                        && (!q.moved_to.is_empty()
+                            || std::mem::discriminant(&e.scope) == std::mem::discriminant(&q.scope))
                 });
                 assert!(listed, "{} {c:?} has no listed row", q.keys);
             }
@@ -1541,7 +1627,7 @@ mod tests {
             .filter_map(|r| r.entry())
             .map(|e| e.keys)
             .collect();
-        assert_eq!(keys, ["d", "b", "z / D"]);
+        assert_eq!(keys, ["b"]);
         // A movement key is no command.
         a.tab = Tab::Clients;
         assert!(menu_rows(&a)
