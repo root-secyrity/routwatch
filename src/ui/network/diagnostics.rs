@@ -126,7 +126,7 @@ pub(super) fn target_list(f: &mut Frame, area: Rect, a: &App) {
     let w = usize::from(inner.width);
     let mut lines: Vec<(String, Color)> = Vec::new();
     if streams.is_empty() {
-        lines.push((" No target yet: u on Latency adds one.".into(), t.dim));
+        lines.push((" No target yet · u on Latency".into(), t.dim));
         lines.push((String::new(), t.fg));
     }
     let now = n.now();

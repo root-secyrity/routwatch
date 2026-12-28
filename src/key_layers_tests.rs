@@ -3564,6 +3564,20 @@ fn n4_a_moved_key_only_names_its_place() {
     a.select_tab(Tab::Dns);
     press(&mut a, &tx, ch('z'));
     assert!(a.write.intent().is_some(), "z on DNS stages the reset");
+    // A page text that names where a key acts is drawn whole.
+    let mut a = app();
+    net(5, T::Map)(&mut a);
+    for (w, h) in [(80, 24), (100, 28), (120, 40), (212, 68)] {
+        let frame = routwatch::ui::render_to_string(&a, w, h);
+        let named: Vec<&str> = frame
+            .lines()
+            .filter(|l| l.contains("u on Latency"))
+            .collect();
+        assert!(!named.is_empty(), "{w}x{h}\n{frame}");
+        for l in named {
+            assert!(!l.contains('…'), "{w}x{h}: {l}");
+        }
+    }
 }
 
 /// `Esc` stops a running speed test and `*` a running recording from every
