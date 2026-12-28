@@ -107,6 +107,9 @@ mod tests {
             ChoiceKind::Lane,
             ChoiceKind::CorrFilter,
             ChoiceKind::View,
+            ChoiceKind::BandMode,
+            ChoiceKind::NrOption,
+            ChoiceKind::Preset,
         ] {
             for (w, h) in SIZES {
                 for theme in crate::theme::names() {

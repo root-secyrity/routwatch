@@ -4225,3 +4225,90 @@ fn b1_the_review_is_the_payload() {
         }
     }
 }
+
+/// B2: the Bands choices for the mode, the NR option and the presets. Each
+/// value chosen is the letter pressed to it; nothing is sent and no review
+/// opens.
+#[test]
+fn b2_the_band_choices_change_the_draft_only() {
+    let draft = |a: &App| {
+        format!(
+            "{:?}",
+            (
+                &a.band_mode,
+                &a.band_option,
+                &a.bands_selected,
+                a.preset_cursor
+            )
+        )
+    };
+    let presets = |a: &mut App| {
+        a.select_tab(Tab::Bands);
+        a.bands_supported = vec![1, 3, 7, 28];
+        a.band_presets = ["1 3", "3 7", "7 28"]
+            .iter()
+            .map(|b| routwatch::config::BandPreset {
+                name: b.replace(' ', "+"),
+                bands: b.split(' ').map(|n| n.parse().unwrap()).collect(),
+            })
+            .collect();
+    };
+    for loaded in [None, Some(1)] {
+        for (k, len) in [("m", 3), ("o", 3), ("n", 3)] {
+            let fresh = || {
+                let mut a = rich();
+                presets(&mut a);
+                a.preset_cursor = loaded;
+                a
+            };
+            let (tx, rx) = channel();
+            let mut a = fresh();
+            let before = draft(&a);
+            menu_enter(&mut a, &tx, k);
+            let kind = a
+                .choice
+                .map(|c| c.kind)
+                .unwrap_or_else(|| panic!("{k}: Enter opened no window"));
+            let (values, now) = routwatch::viewers::choice_values(&a, kind);
+            assert_eq!(values.len(), len, "{k}: {values:?}");
+            if k == "o" {
+                assert_eq!(values, ["0 (nsa)", "1 (sa)", "2 (sa+nsa)"]);
+                let about = routwatch::viewers::choice_about(kind, 0);
+                assert!(about.contains("sent with 5G NR only"), "{about}");
+            }
+            press(&mut a, &tx, key(KeyCode::Down));
+            press(&mut a, &tx, key(KeyCode::Esc));
+            assert_eq!(draft(&a), before, "{k}: Esc changed the draft");
+            for i in 0..len {
+                let mut by_window = fresh();
+                menu_enter(&mut by_window, &tx, k);
+                for _ in 0..len {
+                    press(&mut by_window, &tx, key(KeyCode::Up));
+                }
+                for _ in 0..i {
+                    press(&mut by_window, &tx, key(KeyCode::Down));
+                }
+                press(&mut by_window, &tx, key(KeyCode::Enter));
+                let presses = match (k, loaded) {
+                    ("n", None) => i + 1,
+                    ("n", Some(c)) if i == c => len,
+                    _ => (i + len - now) % len,
+                };
+                let mut by_key = fresh();
+                for _ in 0..presses {
+                    press(&mut by_key, &tx, ch(k.chars().next().unwrap()));
+                }
+                assert_eq!(
+                    draft(&by_window),
+                    draft(&by_key),
+                    "{k} {loaded:?} value {i}"
+                );
+                assert!(by_window.write.intent().is_none(), "{k}: a review opened");
+                if k == "n" {
+                    assert_eq!(by_window.preset_cursor, Some(i), "{k} value {i}");
+                }
+            }
+            assert_eq!(sent(&rx), Vec::<String>::new(), "{k}: a command was sent");
+        }
+    }
+}

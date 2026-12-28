@@ -592,6 +592,12 @@ pub enum ChoiceKind {
     /// The destination PATH traces, `n` there: the stored targets of the
     /// selected one's protocol.
     PathTarget,
+    /// The network mode of the next band write, `m` on Bands.
+    BandMode,
+    /// The NR option of the next band write, `o` on Bands.
+    NrOption,
+    /// A saved merge preset to load into the ticks, `n` on Bands.
+    Preset,
 }
 
 /// A choice window while it is open.
@@ -614,6 +620,9 @@ impl ChoiceKind {
             ChoiceKind::CorrFilter => "Events shown",
             ChoiceKind::View => "Topology view",
             ChoiceKind::PathTarget => "Destination",
+            ChoiceKind::BandMode => "Network mode of the next apply",
+            ChoiceKind::NrOption => "NR option of the next apply",
+            ChoiceKind::Preset => "Preset to load",
         }
     }
 
@@ -625,9 +634,10 @@ impl ChoiceKind {
             ChoiceKind::Theme => 't',
             ChoiceKind::Sort => 's',
             ChoiceKind::DashShown | ChoiceKind::ClientsShown | ChoiceKind::CorrFilter => 'f',
-            ChoiceKind::Lane => 'm',
+            ChoiceKind::Lane | ChoiceKind::BandMode => 'm',
             ChoiceKind::View => 'z',
-            ChoiceKind::PathTarget => 'n',
+            ChoiceKind::PathTarget | ChoiceKind::Preset => 'n',
+            ChoiceKind::NrOption => 'o',
         }
     }
 }
@@ -707,7 +717,32 @@ pub fn choice_values(a: &App, kind: ChoiceKind) -> (Vec<String>, usize) {
             let now = all.iter().position(|(_, sel)| *sel).unwrap_or(0);
             (all.into_iter().map(|(host, _)| host).collect(), now)
         }
+        // The codes in the order cycle_mode and cycle_option step through.
+        ChoiceKind::BandMode => codes(&["00", "03", "08"], &a.band_mode, |c| {
+            crate::router::bands::mode_name(c).to_string()
+        }),
+        ChoiceKind::NrOption => codes(&["0", "1", "2"], &a.band_option, |c| {
+            crate::router::bands::option_name(c)
+        }),
+        ChoiceKind::Preset => (
+            a.band_presets
+                .iter()
+                .map(|p| {
+                    let bands: Vec<String> = p.bands.iter().map(|b| format!("B{b}")).collect();
+                    format!("{} · {}", p.name, bands.join(" "))
+                })
+                .collect(),
+            a.preset_cursor.unwrap_or(0),
+        ),
     }
+}
+
+/// Codes named by `name`, and where `now` stands among them.
+fn codes(all: &[&str], now: &str, name: impl Fn(&str) -> String) -> (Vec<String>, usize) {
+    (
+        all.iter().map(|c| name(c)).collect(),
+        all.iter().position(|c| *c == now).unwrap_or(0),
+    )
 }
 
 /// The values a key steps through from `first`, and where `now` stands.
@@ -807,6 +842,9 @@ pub fn choice_about(kind: ChoiceKind, i: usize) -> String {
         ][i.min(2)]
         .into(),
         ChoiceKind::PathTarget => "the destination PATH traces, of the same protocol".into(),
+        ChoiceKind::BandMode => "the draft only: a sends it, after the review and y".into(),
+        ChoiceKind::NrOption => "sent with 5G NR only".into(),
+        ChoiceKind::Preset => "loads its bands into the ticks: a sends them, after y".into(),
     }
 }
 
@@ -844,6 +882,14 @@ pub fn choice_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Opti
             a.choice = None;
             let n = values.len().max(1);
             let presses = (c.sel + n - now) % n;
+            // A preset is loaded by the press that reaches it, so the one in
+            // force takes a whole round to load again, and none loaded yet
+            // takes one press more.
+            let presses = match (c.kind, a.preset_cursor) {
+                (ChoiceKind::Preset, None) => c.sel + 1,
+                (ChoiceKind::Preset, Some(_)) if presses == 0 => n,
+                _ => presses,
+            };
             return (presses > 0).then_some((c.kind.key(), presses));
         }
         _ => {}
@@ -885,6 +931,9 @@ pub fn menu_value(a: &App, e: &crate::keys::KeyEntry) -> Option<String> {
         // `a` marks the page in view; n and p move between pages.
         (Tab::Sms, _, "a") => format!("page {}", a.sms.page_or_one()),
         (Tab::Sms, _, "space") => format!("{} marked", a.sms.selected.len()),
+        (Tab::Bands, _, "m") => crate::router::bands::mode_name(&a.band_mode).to_string(),
+        (Tab::Bands, _, "o") => crate::router::bands::option_name(&a.band_option),
+        (Tab::Bands, _, "n") => a.band_presets.get(a.preset_cursor?)?.name.clone(),
         (Tab::Network, Some(P::Diagnostics), "a") => if a.net.attempts_view {
             "attempts"
         } else {
@@ -914,6 +963,11 @@ pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<Opens> {
         return Some(Opens::Form(FormKind::DnsName));
     }
     match (a.tab, e.keys) {
+        (Tab::Bands, "m") => return Some(Opens::Choice(ChoiceKind::BandMode)),
+        (Tab::Bands, "o") => return Some(Opens::Choice(ChoiceKind::NrOption)),
+        (Tab::Bands, "n") if !a.band_presets.is_empty() => {
+            return Some(Opens::Choice(ChoiceKind::Preset))
+        }
         (Tab::Dashboard | Tab::Clients, "s") => return Some(Opens::Choice(ChoiceKind::Sort)),
         (Tab::Dashboard, "f") => return Some(Opens::Choice(ChoiceKind::DashShown)),
         (Tab::Clients, "f") => return Some(Opens::Choice(ChoiceKind::ClientsShown)),
