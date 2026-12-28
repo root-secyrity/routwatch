@@ -23,7 +23,7 @@ const NOTE_INDENT: usize = 3;
 pub fn note_rows(kind: FormKind) -> usize {
     match kind {
         FormKind::LatencyRun => 2,
-        FormKind::DnsName | FormKind::Ping => 0,
+        FormKind::DnsName | FormKind::Ping | FormKind::RouterDns => 0,
     }
 }
 
@@ -65,7 +65,7 @@ fn notes(app: &App, f: &FormState, room: usize) -> Vec<(usize, String)> {
             let about = crate::viewers::mode_about(mode);
             vec![(RUN_HOST, replaces), (RUN_MODE, about)]
         }
-        FormKind::DnsName | FormKind::Ping => Vec::new(),
+        FormKind::DnsName | FormKind::Ping | FormKind::RouterDns => Vec::new(),
     }
 }
 
@@ -232,6 +232,20 @@ fn explained(kind: FormKind) -> Option<(Vec<String>, String)> {
     use crate::network::dns::MAX_QUERIES;
     match kind {
         FormKind::LatencyRun | FormKind::Ping => None,
+        FormKind::RouterDns => Some((
+            vec![
+                "About".into(),
+                String::new(),
+                "The pair the router's DHCP hands to every device.".into(),
+                String::new(),
+                "Review  opens set dns?".into(),
+                "y       writes it".into(),
+                String::new(),
+                "Two IPv4 addresses; a pair pasted into Primary fills both.".into(),
+            ],
+            "Review opens set dns?, then y writes it: two IPv4 addresses, a pasted pair fills both."
+                .into(),
+        )),
         FormKind::DnsName => Some((
             vec![
                 "About".into(),
@@ -876,6 +890,7 @@ mod tests {
             (FormKind::LatencyRun, &[0usize, 2][..]),
             (FormKind::DnsName, &[0][..]),
             (FormKind::Ping, &[0][..]),
+            (FormKind::RouterDns, &[0, 1][..]),
         ] {
             for (w, h) in SIZES {
                 for msg in &form_refusals(kind) {

@@ -40,6 +40,8 @@ pub enum FormKind {
     DnsName,
     /// A host to ping from this machine.
     Ping,
+    /// The DNS pair the router hands out, reviewed and then confirmed with y.
+    RouterDns,
 }
 
 /// What a form's button leaves for the caller that holds the worker.
@@ -266,6 +268,16 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option
                 }
             }
         }
+        // A pair typed or pasted into Primary fills both fields.
+        K::Char(',') if typing && f.kind == FormKind::RouterDns && f.focus == 0 => {
+            f.fresh = false;
+            if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(1) {
+                value.clear();
+                *cursor = 0;
+            }
+            f.focus = 1;
+            clear_error(f, 0);
+        }
         K::Char(c) if typing => {
             let focus = f.focus;
             let mut fresh = std::mem::take(&mut f.fresh);
@@ -328,11 +340,37 @@ fn form_button(a: &mut App, button: usize) -> Option<FormAction> {
                 Err(e) => Err((0, e)),
             }
         }
+        FormKind::RouterDns => router_dns(a),
     };
     if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
         f.error = Some(e);
     }
     None
+}
+
+/// A `parse_dns_pair` refusal under the field it is about: the field shows
+/// the text, so the refusal does not repeat it.
+fn dns_field_refusal(e: &str) -> String {
+    e.split(": \"").next().unwrap_or(e).to_string()
+}
+
+/// Review on the router DNS form: the pair passes `parse_dns_pair`, then the
+/// form closes and `set dns?` asks for y. A refusal stays under the field
+/// it is about; one that names no field goes under Primary, unless only
+/// Secondary is empty.
+fn router_dns(a: &mut App) -> Result<(), (usize, String)> {
+    let f = a.form.as_ref().ok_or((0, String::new()))?;
+    let (p, s) = (
+        f.text(0).unwrap_or_default().trim().to_string(),
+        f.text(1).unwrap_or_default().trim().to_string(),
+    );
+    let raw = format!("{p},{s}");
+    if let Err(e) = crate::write::parse_dns_pair(&raw) {
+        let second = e.starts_with("secondary") || (!p.is_empty() && s.is_empty());
+        return Err((usize::from(second), dns_field_refusal(&e)));
+    }
+    a.form = None;
+    a.begin_dns_confirm(&raw).map_err(|e| (0, e))
 }
 
 /// The DNS form's Measure (`measure`) or Set name only. The name passes
@@ -434,6 +472,30 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
                 vec!["Measure", "Set name only", "Cancel"],
             )
         }
+        FormKind::RouterDns => {
+            let (p, s) = a
+                .snap
+                .as_ref()
+                .and_then(|s| s.dns.as_ref())
+                .map(|d| {
+                    (
+                        d.primary.clone().unwrap_or_default(),
+                        d.secondary.clone().unwrap_or_default(),
+                    )
+                })
+                .unwrap_or_default();
+            let text = |label, value: String| FormField::Text {
+                label,
+                cursor: value.chars().count(),
+                value,
+            };
+            FormState::new(
+                kind,
+                "DNS servers the router hands out",
+                vec![text("Primary", p), text("Secondary", s)],
+                vec!["Review", "Cancel"],
+            )
+        }
         FormKind::Ping => {
             // The default first and only once, then the last host tried and
             // the others of this session; the form opens on the last one.
@@ -503,6 +565,19 @@ pub fn form_refusals(kind: FormKind) -> Vec<String> {
                 crate::network::engine::MAX_CONTINUOUS
             ));
             out
+        }
+        FormKind::RouterDns => {
+            let long = "1".repeat(FORM_TEXT_CAP);
+            [
+                format!("{long},192.0.2.7"),
+                format!("192.0.2.1,{long}"),
+                ",".into(),
+                format!("192.0.2.1,{long},x"),
+            ]
+            .iter()
+            .filter_map(|raw| crate::write::parse_dns_pair(raw).err())
+            .map(|e| dns_field_refusal(&e))
+            .collect()
         }
         FormKind::DnsName => {
             let long = "a".repeat(PICK_TEXT_CAP);

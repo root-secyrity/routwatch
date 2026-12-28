@@ -233,8 +233,8 @@ to paste here.
 | `x` | DNS | stop the DNS measurement and keep the last result; says so when none runs |
 | `n` | DNS | choose or type the name the measurement asks for, in a form that can measure with it |
 | `j k / ↑ ↓` | DNS | move over the DNS presets |
-| `Enter / a` | DNS | apply the selected preset as a write; the Custom row opens the field |
-| `d` | DNS | type the DNS pair the router hands out, then y |
+| `Enter / a` | DNS | apply the selected preset as a write; the Custom row opens the form |
+| `d` | DNS | a form for the DNS pair the router hands out: Review, then y |
 | `z / D` | DNS | hand out the router's own DNS again, then y; D does the same |
 
 ### SIGNAL (Tab 9)

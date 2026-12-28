@@ -4312,3 +4312,86 @@ fn b2_the_band_choices_change_the_draft_only() {
         }
     }
 }
+
+/// B3: `d` and Enter on Custom open the router DNS form; a pasted pair
+/// fills both fields; Review opens `set dns?` and sends nothing; only y with
+/// `--allow-write` writes; a refusal stays under its field.
+#[test]
+fn b3_the_dns_form_reviews_before_y() {
+    let dns = |allow: bool| {
+        let mut a = rich();
+        a.allow_write = allow;
+        a.select_tab(Tab::Dns);
+        a
+    };
+    let typed = |a: &mut App, tx: &Sender<WorkerCmd>, s: &str| {
+        for c in s.chars() {
+            press(a, tx, ch(c));
+        }
+    };
+    for open in ["d", "custom"] {
+        for allow in [false, true] {
+            let (tx, rx) = channel();
+            let mut a = dns(allow);
+            if open == "d" {
+                press(&mut a, &tx, ch('d'));
+            } else {
+                let mut guard = 0;
+                while !a.dns_preset_is_custom() && guard < 16 {
+                    a.dns_preset_move(1);
+                    guard += 1;
+                }
+                press(&mut a, &tx, key(KeyCode::Enter));
+            }
+            assert!(a.input.is_none(), "{open}: a field on the bottom row");
+            assert!(a.form.is_some(), "{open}: no form");
+            typed(&mut a, &tx, "192.0.2.1,192.0.2.7");
+            let f = a.form.as_ref().unwrap();
+            assert_eq!(
+                (f.text(0), f.text(1)),
+                (Some("192.0.2.1"), Some("192.0.2.7"))
+            );
+            press(&mut a, &tx, key(KeyCode::Enter));
+            assert!(a.form.is_none(), "{open}: Review closes the form");
+            let frame = routwatch::ui::render_to_string(&a, 120, 40);
+            assert!(frame.contains("set dns?"), "{open}\n{frame}");
+            assert_eq!(sent(&rx), Vec::<String>::new(), "{open}: Review sent");
+            press(&mut a, &tx, ch('y'));
+            let writes: Vec<String> = sent(&rx)
+                .into_iter()
+                .filter(|c| c.starts_with("ApplyDns"))
+                .collect();
+            assert_eq!(
+                writes.len(),
+                usize::from(allow),
+                "{open} allow {allow}: {writes:?}"
+            );
+            if allow {
+                assert!(writes[0].contains("192.0.2.1") && writes[0].contains("192.0.2.7"));
+            }
+        }
+    }
+    // A refusal under its field, the text kept; Esc and Cancel leave no trace.
+    let (tx, rx) = channel();
+    let mut a = dns(true);
+    press(&mut a, &tx, ch('d'));
+    typed(&mut a, &tx, "192.0.2.1,300.1.1.1");
+    press(&mut a, &tx, key(KeyCode::Enter));
+    let f = a.form.as_ref().expect("a refusal keeps the form");
+    assert_eq!(f.error.as_ref().map(|e| e.0), Some(1), "{:?}", f.error);
+    assert_eq!(f.text(1), Some("300.1.1.1"));
+    press(&mut a, &tx, key(KeyCode::Esc));
+    assert!(a.form.is_none() && a.write.intent().is_none());
+    press(&mut a, &tx, ch('d'));
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, key(KeyCode::Right));
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert!(a.form.is_none() && a.write.intent().is_none(), "Cancel");
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    // A firmware that hides the setting opens no form.
+    let mut a = dns(true);
+    hide_dns(&mut a);
+    press(&mut a, &tx, ch('d'));
+    assert!(a.form.is_none() && a.input.is_none(), "hidden setting");
+}

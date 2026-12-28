@@ -1341,10 +1341,10 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     row(MOVE, "j k / ↑ ↓", Tabs(&[Tab::Dns]), "j/k choose", "choose a preset", "move over the DNS presets")
         .when(dns_shown)
         .nav(),
-    row(&[ENTER, Key('a')], "Enter / a", Tabs(&[Tab::Dns]), "Enter apply", "apply, then y", "apply the selected preset as a write; the Custom row opens the field")
+    row(&[ENTER, Key('a')], "Enter / a", Tabs(&[Tab::Dns]), "Enter apply", "apply, then y", "apply the selected preset as a write; the Custom row opens the form")
         .when(dns_shown)
         .asks(),
-    row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "type the DNS pair the router hands out, then y")
+    row(&[Plain('d')], "d", Tabs(&[Tab::Dns]), "d type", "type DNS servers", "a form for the DNS pair the router hands out: Review, then y")
         .when(dns_shown)
         .asks(),
     row(&[Key('z'), Shift('d')], "z / D", Tabs(&[Tab::Dns]), "z auto DNS", "back to automatic", "hand out the router's own DNS again, then y; D does the same")

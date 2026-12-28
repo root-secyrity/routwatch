@@ -5589,7 +5589,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             if shift {
                 app.begin_dns_reset();
             } else {
-                app.open_input(InputKind::Dns);
+                app.open_form(routwatch::viewers::FormKind::RouterDns);
             }
         }
         KeyCode::Char('z') if app.tab == Tab::Dns => app.begin_dns_reset(),
@@ -5604,9 +5604,9 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         // touches the month counters.
         KeyCode::Char('b') if app.tab == Tab::Traffic => app.reset_confirm = true,
         KeyCode::Enter | KeyCode::Char('a') if app.tab == Tab::Dns => {
-            // The Custom row opens the prompt instead of confirming a fixed pair.
+            // The Custom row opens the form instead of confirming a fixed pair.
             if app.dns_preset_is_custom() {
-                app.open_input(InputKind::Dns);
+                app.open_form(routwatch::viewers::FormKind::RouterDns);
             } else {
                 app.begin_dns_preset();
             }
@@ -7734,10 +7734,10 @@ mod key_tests {
             assert!(!app.radio_details, "d on {tab:?} is not the overlay");
             assert!(
                 matches!(
-                    app.input.as_ref().map(|i| i.kind),
-                    Some(routwatch::app::InputKind::Dns)
+                    app.form.as_ref().map(|f| f.kind),
+                    Some(routwatch::viewers::FormKind::RouterDns)
                 ),
-                "d on {tab:?} still opens the DNS input"
+                "d on {tab:?} still opens the DNS form"
             );
         }
         let mut app = bare_app();
