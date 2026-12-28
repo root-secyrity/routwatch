@@ -31,12 +31,14 @@ pub fn draw_choice(f: &mut Frame, body: Rect, app: &App) {
     let width = dialog::text_width(rect);
     let room = dialog::room(rect).max(1);
     let (values, now) = choice_values(app, c.kind);
+    // No preset is in force before one is loaded, so none is bracketed.
+    let now = (c.kind != ChoiceKind::Preset || app.preset_cursor.is_some()).then_some(now);
     let all: Vec<Line> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
             let selected = i == c.sel;
-            let text = if i == now {
+            let text = if Some(i) == now {
                 format!("{}[{v}]", dialog::marker(app, selected))
             } else {
                 format!("{} {v} ", dialog::marker(app, selected))

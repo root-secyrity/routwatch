@@ -48,17 +48,18 @@ page in view, explains every figure and searches itself**
 - **Forms review several fields before a button acts**: `↑`/`↓` move between the fields and the
   buttons, `←`/`→` change a choice or move the cursor, `Enter` presses the selected button (the
   first from a field), `Esc` closes with nothing used. A text field takes every letter, `q` and
-  digits included, and the first letter replaces the text the form opened with. On a list of
-  choices a letter or a digit starts a new entry on its typed line; `↑`/`↓` walk the list. A refusal is
+  digits included, and the first letter typed in a field the form opened filled replaces its
+  text, unless a key moved the cursor in it first. On a list of choices a letter or a digit
+  starts a new entry on its typed line; `↑`/`↓` walk the list. A refusal is
   written under its field and the form stays open with the text kept.
 - **`u` on Latency opens the run form**: Host, Protocol (ICMP or
   TCP 443) and Mode, filled from the target and mode in view, with a line on what the mode does,
   and Start, Select only and Cancel. Start takes the same path as the keys did (the host, `o`,
   `m`, then `Enter`). When the session already stores all the targets it keeps, the form
   names the target a new host replaces before anything changes.
-- **TARGETS in the `:` menu of those pages** lists every stored target with its protocol and the
-  median of its last run (`not measured` before one); `Enter` selects and starts, `space` only
-  selects, a replay only selects, and `+ new host` opens the run form.
+- **TARGETS in the `:` menu of Latency, Correlation and Diagnostics** lists every stored target
+  with its protocol and the median of its last run (`not measured` before one); `Enter` selects
+  and starts, `space` only selects, a replay only selects, and `+ new host` opens the run form.
 
 - **A choice window for the time window and the run mode**: `Enter` on `w` (Latency,
   Correlation, Diagnostics) or on Latency's `m` in the `:` menu lists every value, the one in
@@ -89,7 +90,8 @@ page in view, explains every figure and searches itself**
   destination when more than one target of its protocol is stored, and on Bands the network
   mode, the NR option and the saved presets. Each lists every value its letter steps through,
   the one in force selected, with a line on what the selected one does; choosing presses the
-  letter until it is reached, so the letter keeps its effect. On Bands this changes the draft
+  letter until it is reached, so the letter keeps its effect. With no preset loaded the presets
+  window brackets none. On Bands this changes the draft
   only: `a` and its review stay the only way to send. The menu names the value in force of
   those rows and of Topology's legend, Align's strip scale, the SMS page and the marked count.
 - **More whole lists in the `:` menu**: Traffic's GAPS, every saved speed test (SPEED, where
@@ -100,8 +102,9 @@ page in view, explains every figure and searches itself**
   radio event, cell seen and band write, and its menu row says so.
 - **The DNS pair the router hands out is a form**: `d` on DNS, or `Enter` on the Custom row,
   opens Primary and Secondary, filled from the router, with Review and Cancel; a pair pasted
-  into Primary fills both. Review checks the pair (two IPv4 addresses) and opens `set dns?`;
-  only `y` with `--allow-write` writes, and the write is read back as before.
+  into Primary fills both, split by a comma or a space. Review checks the pair (two IPv4
+  addresses) and opens `set dns?`; only `y` with `--allow-write` writes, and the write is read
+  back as before.
 - **The restart word is a form**: `b` on Device opens a field that is empty every time, with
   Restart and Cancel. Only `REBOOT`, typed exactly, with `--allow-write` sends the restart;
   otherwise the form says why. No key opens a field on the bottom row any more.
@@ -143,7 +146,7 @@ page in view, explains every figure and searches itself**
   A value too long for its row is cut there and read whole in the explanation. The menu and
   the forms keep their size while a count grows or an error shows, and a form keeps only the
   rows its longest refusal needs at that width. An hour reads `1 h` in these windows.
-- **`u`, a host and `Enter` start the run** on Latency, Correlation and Diagnostics; the host
+- **`u`, a host and `Enter` start the run** on Latency; the host
   used to be selected first and started by a second `Enter`.
 - **Only the window on top takes a key**: a text field, a write in flight, a confirmation, a
   settled write result, the settings, the help, the event feed, the radio details, then the
@@ -156,7 +159,7 @@ page in view, explains every figure and searches itself**
 - **The settings close on `,`, `S` and `Esc`**, and `q` quits from them. `Ctrl+C` quits from every
   window, a text field and a confirmation included, and is never typed into a field.
 - **`j`/`k` move only a list the screen draws**: the sample cursor (`j`/`k`, `End`) on Latency and
-  Correlation, `n` on Latency, Correlation and Diagnostics; `PgUp`/`PgDn` scroll the SMS reader on
+  Correlation, `n` on Latency; `PgUp`/`PgDn` scroll the SMS reader on
   SMS only.
 - **`x` on Bands asks before a merge preset is deleted**, naming it.
 - **`z` is the DNS reset on the status bar** (`D` still works). Where the router hides its DNS

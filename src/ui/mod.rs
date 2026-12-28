@@ -598,8 +598,9 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                 .border_style(Style::default().fg(colour)),
         )
     };
-    // A short frame gives up the context first; what is sent, the warning
-    // and the line that answers stay.
+    // A short frame gives up the clients row, then the signal, then the blank
+    // lines, then what the device carries now; what is sent, the warning and
+    // the line that answers stay.
     let mut body = body;
     for rank in [CLIENTS, SIGNAL, BLANK, CONTEXT] {
         if para(&body).line_count(inner_w) <= usize::from(area.height) {

@@ -4483,7 +4483,7 @@ fn b5_no_key_opens_a_field_on_the_bar() {
     assert!(opened.is_empty(), "{opened:#?}");
 }
 
-/// P1: a router write is confirmed by `y` alone. Enter held down, as a key
+/// A router write is confirmed by `y` alone. Enter held down, as a key
 /// repeat sends it, never writes from any review, and the review stays open.
 #[test]
 fn p1_held_enter_never_writes() {
@@ -4581,7 +4581,7 @@ fn p1_held_enter_never_writes() {
     }
 }
 
-/// P2: the band review keeps what is sent, the warning and `y` at every
+/// The band review keeps what is sent, the warning and `y` at every
 /// size, the revert included, and names the payload's bands once.
 #[test]
 fn p2_the_band_review_keeps_what_is_sent() {
@@ -4657,4 +4657,120 @@ fn p2_the_band_review_keeps_what_is_sent() {
             }
         }
     }
+}
+
+/// A field the form opened filled is replaced by the first letter typed
+/// in it, unless a key moved inside it first; a space after the Primary text
+/// splits the pair as a comma does.
+#[test]
+fn p3_a_filled_field_is_replaced() {
+    let typed = |a: &mut App, tx: &Sender<WorkerCmd>, s: &str| {
+        for c in s.chars() {
+            press(a, tx, ch(c));
+        }
+    };
+    let open = |tx: &Sender<WorkerCmd>| {
+        let mut a = rich();
+        a.select_tab(Tab::Dns);
+        press(&mut a, tx, ch('d'));
+        a
+    };
+    let texts = |a: &App| {
+        let f = a.form.as_ref().expect("the form is open");
+        (
+            f.text(0).unwrap_or_default().to_string(),
+            f.text(1).unwrap_or_default().to_string(),
+        )
+    };
+    let (tx, rx) = channel();
+    let (p0, s0) = texts(&open(&tx));
+    assert!(!p0.is_empty() && !s0.is_empty(), "the form opens filled");
+
+    let mut a = open(&tx);
+    press(&mut a, &tx, key(KeyCode::Down));
+    typed(&mut a, &tx, "9.9.9.9");
+    assert_eq!(texts(&a), (p0.clone(), "9.9.9.9".into()), "Secondary");
+
+    let mut a = open(&tx);
+    press(&mut a, &tx, key(KeyCode::Right));
+    typed(&mut a, &tx, "9");
+    assert_eq!(texts(&a).0, format!("{p0}9"), "a moved cursor appends");
+
+    let mut a = open(&tx);
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, key(KeyCode::Up));
+    typed(&mut a, &tx, "8");
+    assert_eq!(texts(&a), ("8".into(), s0.clone()), "back on Primary");
+
+    let mut a = open(&tx);
+    typed(&mut a, &tx, "9.9.9.9 1.1.1.1");
+    assert_eq!(
+        texts(&a),
+        ("9.9.9.9".into(), "1.1.1.1".into()),
+        "a space splits"
+    );
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert!(a.form.is_none(), "Review closes the form");
+    assert_eq!(
+        a.write.intent().map(|i| i.label()),
+        Some("DNS 9.9.9.9 / 1.1.1.1".to_string())
+    );
+
+    let mut a = open(&tx);
+    typed(&mut a, &tx, "1.2.3");
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert!(
+        a.form.as_ref().is_some_and(|f| f.error.is_some()),
+        "refused"
+    );
+    typed(&mut a, &tx, ".4");
+    assert_eq!(texts(&a).0, "1.2.3.4", "a refused field keeps its text");
+
+    let writes: Vec<String> = sent(&rx)
+        .into_iter()
+        .filter(|c| c.starts_with("ApplyDns"))
+        .collect();
+    assert!(writes.is_empty(), "nothing is sent before y: {writes:?}");
+}
+
+/// The brackets mark the preset in force, so none is bracketed before
+/// one is loaded.
+#[test]
+fn p4_no_brackets_without_a_loaded_preset() {
+    let window = |cursor: Option<usize>| {
+        let (tx, _rx) = channel();
+        let mut a = rich();
+        a.select_tab(Tab::Bands);
+        a.band_presets = vec![
+            routwatch::config::BandPreset {
+                name: "low".into(),
+                bands: vec![1, 3],
+            },
+            routwatch::config::BandPreset {
+                name: "high".into(),
+                bands: vec![7, 38],
+            },
+        ];
+        a.preset_cursor = cursor;
+        menu_enter(&mut a, &tx, "n");
+        assert!(a.choice.is_some(), "Enter on n opened no window");
+        routwatch::ui::render_to_string(&a, 120, 40)
+    };
+    let row = |frame: &str, name: &str| {
+        frame
+            .lines()
+            .find(|l| l.contains(&format!("{name} · B")))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no {name} row\n{frame}"))
+    };
+    let none = window(None);
+    for name in ["low", "high"] {
+        assert!(
+            !row(&none, name).contains(&format!("[{name}")),
+            "{name} bracketed with nothing loaded\n{none}"
+        );
+    }
+    let second = window(Some(1));
+    assert!(row(&second, "high").contains("[high"), "{second}");
+    assert!(!row(&second, "low").contains("[low"), "{second}");
 }

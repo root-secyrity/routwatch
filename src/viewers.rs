@@ -109,6 +109,10 @@ pub struct FormState {
     /// replaces it, so a new host is typed without clearing the old one;
     /// any other key keeps it for editing.
     pub fresh: bool,
+    /// Per field, whether it still holds the text the form opened with,
+    /// untouched: walking onto such a field makes it [`Self::fresh`] again,
+    /// so a filled second field is replaced as the first one is.
+    pub pristine: Vec<bool>,
 }
 
 impl FormState {
@@ -118,6 +122,7 @@ impl FormState {
         fields: Vec<FormField>,
         buttons: Vec<&'static str>,
     ) -> Self {
+        let pristine = vec![true; fields.len()];
         FormState {
             kind,
             title,
@@ -127,6 +132,7 @@ impl FormState {
             button: 0,
             error: None,
             fresh: true,
+            pristine,
         }
     }
 
@@ -238,16 +244,22 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option
                 return form_button(a, b);
             }
         }
-        K::Up => f.walk(false),
-        K::Down => f.walk(true),
-        K::Char('k') if !typing => f.walk(false),
-        K::Char('j') if !typing => f.walk(true),
+        K::Up | K::Down | K::Char('k' | 'j') if matches!(code, K::Up | K::Down) || !typing => {
+            let at = f.focus;
+            f.walk(matches!(code, K::Down | K::Char('j')));
+            if f.focus != at {
+                f.fresh = f.pristine.get(f.focus).copied().unwrap_or(false);
+            }
+        }
         K::Left | K::Right => {
             let by = if code == K::Right { 1 } else { -1 };
             let focus = f.focus;
             if let Some((value, cursor, _)) = f.typed() {
                 let len = value.chars().count();
                 *cursor = (*cursor as isize + by).clamp(0, len as isize) as usize;
+                if let Some(p) = f.pristine.get_mut(focus) {
+                    *p = false;
+                }
             } else {
                 match f.fields.get_mut(focus) {
                     Some(FormField::Choice {
@@ -270,15 +282,25 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option
                     *cursor -= 1;
                     clear_error(f, focus);
                 }
+                if let Some(p) = f.pristine.get_mut(focus) {
+                    *p = false;
+                }
             }
         }
-        // A pair typed or pasted into Primary fills both fields.
-        K::Char(',') if typing && f.kind == FormKind::RouterDns && f.focus == 0 => {
+        // A pair typed or pasted into Primary fills both fields; a space
+        // after text in Primary splits it as the comma does.
+        K::Char(c @ (',' | ' '))
+            if typing
+                && f.kind == FormKind::RouterDns
+                && f.focus == 0
+                && (c == ',' || (!f.fresh && f.text(0).is_some_and(|t| !t.trim().is_empty()))) =>
+        {
             f.fresh = false;
             if let Some(FormField::Text { value, cursor, .. }) = f.fields.get_mut(1) {
                 value.clear();
                 *cursor = 0;
             }
+            f.pristine.iter_mut().take(2).for_each(|p| *p = false);
             f.focus = 1;
             clear_error(f, 0);
         }
@@ -307,6 +329,9 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option
                     value.insert(at, c);
                     *cursor += 1;
                     clear_error(f, focus);
+                }
+                if let Some(p) = f.pristine.get_mut(focus) {
+                    *p = false;
                 }
             }
         }
@@ -360,7 +385,11 @@ fn form_button(a: &mut App, button: usize) -> Option<FormAction> {
             }
         }
     };
+    // A refused text stays to be corrected, so its next letter appends.
     if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
+        if let Some(p) = f.pristine.get_mut(e.0) {
+            *p = false;
+        }
         f.error = Some(e);
     }
     None
