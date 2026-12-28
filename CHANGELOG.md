@@ -126,7 +126,9 @@ page in view, explains every figure and searches itself**
   after it stay whole.
 - **The band review names what it sends**: `apply bands?` and PROPOSED CONFIGURATION name the
   mode as the Bands panel does (`Auto`, `4G only`, `5G NR`) and, with 5G NR, the NR option it
-  carries (`2 (sa+nsa)`); it was `mode 08` with no option.
+  carries (`2 (sa+nsa)`); it was `mode 08` with no option. Three or more consecutive bands read
+  as a range (`B1-B63`), and a short terminal gives up the clients, the signal and the blank
+  lines first, never the bands that are sent, the warning or the `y` line.
 - **A narrow status row keeps a note and the section's first command whole**: the refresh
   interval gives way first, then the router address. Inside the Network tab a moved key names
   the page alone (`speed test: Speed & Quality`).

@@ -13,17 +13,33 @@ pub struct Preflight {
     pub warning: Option<String>,
 }
 
-/// `B1,B3,B5` or `none` - the only shape the router speaks for a mask.
+/// `B1-B3,B5` or `none`: a run of three or more consecutive bands is one range.
 pub fn bands_list(bands: &[u8]) -> String {
     if bands.is_empty() {
         "none".to_string()
     } else {
-        bands
-            .iter()
-            .map(|b| format!("B{b}"))
-            .collect::<Vec<_>>()
-            .join(",")
+        bands_ranges(bands).join(",")
     }
+}
+
+/// The bands as `B<n>` tokens, a run of three or more consecutive ones as
+/// `B<first>-B<last>`, so a full mask reads `B1-B63` and fits a review row.
+pub fn bands_ranges(bands: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bands.len() {
+        let mut j = i;
+        while j + 1 < bands.len() && bands[j + 1] == bands[j].saturating_add(1) {
+            j += 1;
+        }
+        if j - i >= 2 {
+            out.push(format!("B{}-B{}", bands[i], bands[j]));
+        } else {
+            out.extend(bands[i..=j].iter().map(|b| format!("B{b}")));
+        }
+        i = j + 1;
+    }
+    out
 }
 
 /// The LTE bands the router reports right now. Empty when the firmware never
@@ -51,7 +67,7 @@ pub fn for_intent(intent: &WriteIntent, snap: Option<&Snapshot>) -> Preflight {
                     crate::router::bands::mode_name(mode).to_string(),
                 ),
             ];
-            // The NR option row: see `WriteIntent::review_label`.
+            // The NR option is sent with 5G NR alone, so the row shows only then.
             if let Some(o) = option {
                 rows.push((
                     "NR option".to_string(),
@@ -195,6 +211,14 @@ mod tests {
             mask: "0".into(),
             option: None,
         }
+    }
+
+    #[test]
+    fn bands_list_writes_runs_as_ranges() {
+        assert_eq!(bands_list(&[1, 2, 3, 5, 7, 8, 20]), "B1-B3,B5,B7,B8,B20");
+        let all: Vec<u8> = (1..=63).collect();
+        assert_eq!(bands_list(&all), "B1-B63");
+        assert_eq!(bands_list(&[]), "none");
     }
 
     #[test]

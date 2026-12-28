@@ -28,7 +28,9 @@ ticks. In the `:` menu, `Enter` on each of them opens a window with every value,
 and choosing one changes the draft only. The NR option is shown as its code with
 the word `--option` accepts for it: `0 (nsa)`, `1 (sa)`, `2 (sa+nsa)`; what each
 does on a given firmware is not measured here. The `apply bands?` review names the
-mode, the NR option when the write carries one, and the bands before and after.
+mode, the NR option when the write carries one, and the bands before and after, three
+or more consecutive ones as a range (`B1-B63`). On a short terminal it drops the
+clients and signal rows first; the bands sent, the warning and `y` always show.
 
 Presets live in `~/.config/routwatch/config.toml` (`[[app.presets]]`). No
 `presets` key means the built-in merges (`default_presets()` in `src/config.rs`); `presets = []` means you deleted them and

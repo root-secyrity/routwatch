@@ -470,6 +470,13 @@ fn draw_speed_modal(f: &mut Frame, area: Rect, app: &App) {
 /// nothing else in the UI can be triggered while it is open.
 fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
     use crate::write::WriteState;
+    // The order in which a review's lines give way to a short frame; a KEEP
+    // line never does.
+    const KEEP: u8 = 0;
+    const CLIENTS: u8 = 1;
+    const SIGNAL: u8 = 2;
+    const BLANK: u8 = 3;
+    const CONTEXT: u8 = 4;
     let t = &app.theme;
     let (title, body, colour) = match &app.write {
         WriteState::Idle => return,
@@ -488,9 +495,21 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                 WriteIntent::RenewIp => " renew wan ip? ",
                 WriteIntent::SetWifi { .. } => " switch wifi radio? ",
             };
-            let mut body = vec![intent.review_label(), String::new()];
+            // The band rows name the mode, the option and the bands, so a
+            // first line would only repeat them.
+            let mut body = if matches!(intent, WriteIntent::ApplyBands { .. }) {
+                Vec::new()
+            } else {
+                vec![(intent.label(), KEEP), (String::new(), BLANK)]
+            };
             for (key, value) in &p.rows {
-                body.push(format!("  {key:<12} {value}"));
+                let rank = match key.as_str() {
+                    "clients" => CLIENTS,
+                    "signal now" => SIGNAL,
+                    "bands now" => CONTEXT,
+                    _ => KEEP,
+                };
+                body.push((format!("  {key:<12} {value}"), rank));
             }
             // A revert names both masks and the difference, so the review shows
             // what `y` would send rather than only the bands it adds up to.
@@ -501,71 +520,94 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                     .and_then(|s| s.net_mode.lte_band.clone())
                     .map(|m| format!("0x{m}"))
                     .unwrap_or_else(|| "not reported".into());
-                body.push(format!("  {:<12} {now_mask}", "mask now"));
-                body.push(format!("  {:<12} 0x{}", "mask back", payload.lte_band));
+                body.push((format!("  {:<12} {now_mask}", "mask now"), CONTEXT));
+                body.push((
+                    format!("  {:<12} 0x{}", "mask back", payload.lte_band),
+                    KEEP,
+                ));
                 let now = crate::preflight::current_bands(app.snap.as_ref());
-                let mut change: Vec<String> = back
-                    .iter()
-                    .filter(|b| !now.contains(b))
-                    .map(|b| format!("+B{b}"))
+                let added: Vec<u8> = back.iter().copied().filter(|b| !now.contains(b)).collect();
+                let dropped: Vec<u8> = now.iter().copied().filter(|b| !back.contains(b)).collect();
+                let mut change: Vec<String> = crate::preflight::bands_ranges(&added)
+                    .into_iter()
+                    .map(|b| format!("+{b}"))
                     .collect();
                 change.extend(
-                    now.iter()
-                        .filter(|b| !back.contains(b))
-                        .map(|b| format!("-B{b}")),
+                    crate::preflight::bands_ranges(&dropped)
+                        .into_iter()
+                        .map(|b| format!("-{b}")),
                 );
                 let change = if change.is_empty() {
                     "none: the device already carries this mask".to_string()
                 } else {
                     change.join(" ")
                 };
-                body.push(format!("  {:<12} {change}", "change"));
+                body.push((format!("  {:<12} {change}", "change"), KEEP));
             }
             if let Some(warning) = &p.warning {
-                body.push(String::new());
-                body.push(warning.clone());
+                body.push((String::new(), BLANK));
+                body.push((warning.clone(), KEEP));
             }
-            body.push(String::new());
-            body.push("y confirm   ·   n / Esc cancel".into());
+            body.push((String::new(), BLANK));
+            body.push(("y confirm   ·   n / Esc cancel".into(), KEEP));
             (title, body, t.warn)
         }
         WriteState::Pending { .. } | WriteState::Verifying { .. } => (
             " working ",
             vec![
-                app.write.label(),
-                String::new(),
-                "waiting for the router…".into(),
+                (app.write.label(), KEEP),
+                (String::new(), KEEP),
+                ("waiting for the router…".into(), KEEP),
             ],
             t.accent,
         ),
         WriteState::Success { note, .. } => (
             " applied ",
-            vec![note.clone(), String::new(), "Enter / Esc to dismiss".into()],
+            vec![
+                (note.clone(), KEEP),
+                (String::new(), KEEP),
+                ("Enter / Esc to dismiss".into(), KEEP),
+            ],
             t.ok,
         ),
         WriteState::Failed { err, .. } => (
             " failed ",
-            vec![err.clone(), String::new(), "Enter / Esc to dismiss".into()],
+            vec![
+                (err.clone(), KEEP),
+                (String::new(), KEEP),
+                ("Enter / Esc to dismiss".into(), KEEP),
+            ],
             t.danger,
         ),
     };
     let w = 68.min(area.width);
     let inner_w = w.saturating_sub(2);
-    let lines: Vec<Line> = body
-        .into_iter()
-        .map(|l| Line::from(Span::styled(l, Style::default().fg(t.fg))))
-        .collect();
     // The paragraph decides the height: `line_count` on the same width it will be
-    // drawn at. `body.len()` was the bug - one long reason is one body line and
-    // three drawn lines, and the third was cut away by the border.
-    let para = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::bordered()
-            .title(Span::styled(
-                title,
-                Style::default().fg(colour).add_modifier(Modifier::BOLD),
-            ))
-            .border_style(Style::default().fg(colour)),
-    );
+    // drawn at, since one long reason is one body line and several drawn lines.
+    let para = |body: &[(String, u8)]| {
+        let lines: Vec<Line> = body
+            .iter()
+            .map(|(l, _)| Line::from(Span::styled(l.clone(), Style::default().fg(t.fg))))
+            .collect();
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::bordered()
+                .title(Span::styled(
+                    title,
+                    Style::default().fg(colour).add_modifier(Modifier::BOLD),
+                ))
+                .border_style(Style::default().fg(colour)),
+        )
+    };
+    // A short frame gives up the context first; what is sent, the warning
+    // and the line that answers stay.
+    let mut body = body;
+    for rank in [CLIENTS, SIGNAL, BLANK, CONTEXT] {
+        if para(&body).line_count(inner_w) <= usize::from(area.height) {
+            break;
+        }
+        body.retain(|(_, r)| *r != rank);
+    }
+    let para = para(&body);
     let h = (para.line_count(inner_w) as u16).min(area.height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(w)) / 2,

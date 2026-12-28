@@ -4580,3 +4580,81 @@ fn p1_held_enter_never_writes() {
         assert_eq!(writes(&rx).len(), 1, "{name}: y sends one write");
     }
 }
+
+/// P2: the band review keeps what is sent, the warning and `y` at every
+/// size, the revert included, and names the payload's bands once.
+#[test]
+fn p2_the_band_review_keeps_what_is_sent() {
+    let cases: [(&str, Vec<u8>, &str); 3] = [
+        ("2 bands", vec![1, 3], "B1,B3"),
+        (
+            "7 bands",
+            vec![1, 3, 5, 7, 8, 20, 28],
+            "B1,B3,B5,B7,B8,B20,B28",
+        ),
+        ("63 bands", (1..=63).collect(), "B1-B63"),
+    ];
+    for (w, h) in [(60u16, 12u16), (80, 24), (100, 28)] {
+        for revert in [false, true] {
+            for (name, bands, list) in &cases {
+                let tag = format!("{name} {w}x{h} revert {revert}");
+                let (tx, rx) = channel();
+                let mut a = rich();
+                a.select_tab(Tab::Bands);
+                a.band_mode = "08".into();
+                a.band_option = "2".into();
+                a.bands_supported = bands.iter().map(|b| u32::from(*b)).collect();
+                if revert {
+                    let mask = bands.iter().fold(0u64, |m, b| m | 1 << (b - 1));
+                    a.bands_selected = vec![1];
+                    a.undo_full = Some(routwatch::app::UndoPoint {
+                        net_mode: "08".into(),
+                        bands: bands.clone(),
+                        mask: format!("{mask:X}"),
+                        option: Some("2".into()),
+                    });
+                    a.undo_mask = Some(bands.clone());
+                    press(&mut a, &tx, ch('u'));
+                } else {
+                    a.bands_selected = bands.clone();
+                    press(&mut a, &tx, ch('a'));
+                }
+                assert!(
+                    matches!(a.write, routwatch::write::WriteState::Confirming(_)),
+                    "{tag}: no review"
+                );
+                let frame = routwatch::ui::render_to_string(&a, w, h);
+                let row = |k: &str| {
+                    frame
+                        .lines()
+                        .find(|l| l.contains(&format!("  {k:<12} ")))
+                        .map(str::to_string)
+                };
+                let after = row("bands after").unwrap_or_default();
+                assert!(after.contains(list), "{tag}: bands after\n{frame}");
+                assert!(
+                    row("mode").is_some_and(|r| r.contains("5G NR")),
+                    "{tag}: mode\n{frame}"
+                );
+                assert!(
+                    row("NR option").is_some_and(|r| r.contains("2 (sa+nsa)")),
+                    "{tag}: NR option\n{frame}"
+                );
+                if revert {
+                    assert!(row("mask back").is_some(), "{tag}: mask back\n{frame}");
+                    assert!(row("change").is_some(), "{tag}: change\n{frame}");
+                }
+                assert!(
+                    frame.contains("applying bands restarts the radio"),
+                    "{tag}: warning\n{frame}"
+                );
+                assert!(frame.contains("y confirm"), "{tag}: y\n{frame}");
+                assert!(
+                    !frame.contains(" bands ("),
+                    "{tag}: a first line repeats the bands\n{frame}"
+                );
+                assert_eq!(sent(&rx), Vec::<String>::new(), "{tag}: a review sent");
+            }
+        }
+    }
+}
