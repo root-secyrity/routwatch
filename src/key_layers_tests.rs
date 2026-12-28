@@ -3786,3 +3786,138 @@ fn o1_the_bar_keeps_the_notice_and_the_first_command() {
     a.select_tab(Tab::Dashboard);
     assert!(status_row(&a, 212, 40).contains("refresh"));
 }
+
+/// Open `key`'s row of the `:` menu with Enter.
+fn menu_enter(a: &mut App, tx: &Sender<WorkerCmd>, key_name: &str) {
+    let at = keys::menu_rows(a)
+        .iter()
+        .position(|r| r.entry().is_some_and(|e| e.keys == key_name))
+        .unwrap_or_else(|| panic!("{key_name} is not in the menu"));
+    press(a, tx, ch(':'));
+    for _ in 0..at {
+        press(a, tx, key(KeyCode::Down));
+    }
+    press(a, tx, key(KeyCode::Enter));
+}
+
+/// A3: Enter on a menu row opens a window with every value its letter steps
+/// through, the value in force selected; choosing a value is the letter
+/// pressed to it, sends nothing, and Esc changes nothing.
+#[test]
+fn a3_every_choice_window_equals_its_key() {
+    use routwatch::network::view::TopoView as T;
+    use routwatch::viewers::{choice_about, choice_values};
+    let state = |a: &App| {
+        format!(
+            "{:?}",
+            (
+                (a.client_sort, a.dash_filter, a.client_filter),
+                (a.net.metric, a.net.filter, a.net.topo.view),
+                (
+                    a.net.key().map(|k| k.target.host.clone()),
+                    a.tab,
+                    a.net.page
+                ),
+                (a.client_sel, a.net.topo.segment),
+            )
+        )
+    };
+    let rows: Vec<(Setup, &str, usize)> = vec![
+        (Box::new(on(Tab::Dashboard)), "s", 4),
+        (Box::new(on(Tab::Dashboard)), "f", 3),
+        (Box::new(on(Tab::Clients)), "s", 4),
+        (Box::new(on(Tab::Clients)), "f", 5),
+        (Box::new(net(4, T::Map)), "m", 6),
+        (Box::new(net(4, T::Map)), "f", 5),
+        (Box::new(net(3, T::Map)), "z", 3),
+        (Box::new(net(3, T::Path)), "n", 2),
+    ];
+    for (setup, k, len) in &rows {
+        let fresh = || {
+            let mut a = rich();
+            setup(&mut a);
+            a
+        };
+        let (tx, rx) = channel();
+        let mut a = fresh();
+        let before = state(&a);
+        menu_enter(&mut a, &tx, k);
+        let kind = &a
+            .choice
+            .map(|c| c.kind)
+            .unwrap_or_else(|| panic!("{k} on {:?}: Enter opened no window", a.tab));
+        let (values, now) = choice_values(&a, *kind);
+        assert_eq!(values.len(), *len, "{k} {kind:?}: {values:?}");
+        assert_eq!(a.choice.map(|c| c.sel), Some(now), "{k} {kind:?}");
+        for (i, v) in values.iter().enumerate() {
+            assert!(!choice_about(*kind, i).is_empty(), "{kind:?} {v}");
+        }
+        press(&mut a, &tx, key(KeyCode::Down));
+        press(&mut a, &tx, key(KeyCode::Esc));
+        assert_eq!(state(&a), before, "{k} {kind:?}: Esc changed the state");
+        for i in 0..values.len() {
+            let mut by_window = fresh();
+            menu_enter(&mut by_window, &tx, k);
+            for _ in 0..values.len() {
+                press(&mut by_window, &tx, key(KeyCode::Up));
+            }
+            for _ in 0..i {
+                press(&mut by_window, &tx, key(KeyCode::Down));
+            }
+            press(&mut by_window, &tx, key(KeyCode::Enter));
+            assert!(by_window.choice.is_none(), "{k} {kind:?} {i}");
+            let mut by_key = fresh();
+            for _ in 0..(i + values.len() - now) % values.len() {
+                press(&mut by_key, &tx, ch(k.chars().next().unwrap()));
+            }
+            assert_eq!(state(&by_window), state(&by_key), "{k} {kind:?} value {i}");
+            assert_eq!(
+                choice_values(&by_window, *kind).1,
+                i,
+                "{k} {kind:?} value {i}"
+            );
+        }
+        assert_eq!(sent(&rx), Vec::<String>::new(), "{k} {kind:?}");
+    }
+    // One destination of the protocol: no window, and n keeps its effect.
+    let (tx, _rx) = channel();
+    let mut a = app();
+    a.net.target("192.0.2.30").unwrap();
+    net(3, T::Path)(&mut a);
+    menu_enter(&mut a, &tx, "n");
+    assert!(a.choice.is_none(), "one destination opened a window");
+    // Every menu row that holds a state shows it, whole, at every size.
+    let valued: Vec<(Setup, &str)> = vec![
+        (Box::new(net(4, T::Map)), "f"),
+        (Box::new(net(3, T::Map)), "z"),
+        (Box::new(net(3, T::Map)), "b"),
+        (Box::new(net(3, T::Path)), "n"),
+        (Box::new(on(Tab::Align)), "h"),
+        (Box::new(on(Tab::Sms)), "space"),
+        (Box::new(on(Tab::Sms)), "a"),
+    ];
+    for (setup, k) in &valued {
+        for (w, h) in [(60, 12), (80, 24), (100, 28), (120, 40), (212, 68)] {
+            let mut a = rich();
+            setup(&mut a);
+            let row = keys::menu_rows(&a)
+                .into_iter()
+                .find(|r| r.entry().is_some_and(|e| e.keys == *k))
+                .and_then(|r| r.entry())
+                .unwrap_or_else(|| panic!("{k} not in the menu"));
+            let value = routwatch::viewers::menu_value(&a, row)
+                .unwrap_or_else(|| panic!("{k}: no value in the menu"));
+            let (tx, _rx) = channel();
+            let at = keys::menu_rows(&a)
+                .iter()
+                .position(|r| r.entry().is_some_and(|e| e.keys == *k))
+                .unwrap();
+            press(&mut a, &tx, ch(':'));
+            for _ in 0..at {
+                press(&mut a, &tx, key(KeyCode::Down));
+            }
+            let frame = routwatch::ui::render_to_string(&a, w, h);
+            assert!(frame.contains(&value), "{k} {w}x{h}: {value}\n{frame}");
+        }
+    }
+}

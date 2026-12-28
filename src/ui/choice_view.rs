@@ -97,7 +97,17 @@ mod tests {
     /// its last line from 80 columns.
     #[test]
     fn choices_never_cut() {
-        for kind in [ChoiceKind::Window, ChoiceKind::Mode, ChoiceKind::Theme] {
+        for kind in [
+            ChoiceKind::Window,
+            ChoiceKind::Mode,
+            ChoiceKind::Theme,
+            ChoiceKind::Sort,
+            ChoiceKind::DashShown,
+            ChoiceKind::ClientsShown,
+            ChoiceKind::Lane,
+            ChoiceKind::CorrFilter,
+            ChoiceKind::View,
+        ] {
             for (w, h) in SIZES {
                 for theme in crate::theme::names() {
                     for graph in [GraphStyle::Braille, GraphStyle::Ascii] {

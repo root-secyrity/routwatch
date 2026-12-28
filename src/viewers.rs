@@ -577,6 +577,21 @@ pub enum ChoiceKind {
     Mode,
     /// The colour theme, `t` in the settings.
     Theme,
+    /// The client order, `s` on Dashboard and Clients.
+    Sort,
+    /// The clients the Dashboard table shows, `f` there.
+    DashShown,
+    /// The rows the Clients list shows, `f` there.
+    ClientsShown,
+    /// The lane in focus on Correlation, `m` there.
+    Lane,
+    /// The events Correlation lists, `f` there.
+    CorrFilter,
+    /// The Topology view, `z`.
+    View,
+    /// The destination PATH traces, `n` there: the stored targets of the
+    /// selected one's protocol.
+    PathTarget,
 }
 
 /// A choice window while it is open.
@@ -593,6 +608,12 @@ impl ChoiceKind {
             ChoiceKind::Window => "Time window",
             ChoiceKind::Mode => "Mode of the next run",
             ChoiceKind::Theme => "Theme",
+            ChoiceKind::Sort => "Sort the clients",
+            ChoiceKind::DashShown | ChoiceKind::ClientsShown => "Clients shown",
+            ChoiceKind::Lane => "Lane in focus",
+            ChoiceKind::CorrFilter => "Events shown",
+            ChoiceKind::View => "Topology view",
+            ChoiceKind::PathTarget => "Destination",
         }
     }
 
@@ -602,6 +623,11 @@ impl ChoiceKind {
             ChoiceKind::Window => 'w',
             ChoiceKind::Mode => 'm',
             ChoiceKind::Theme => 't',
+            ChoiceKind::Sort => 's',
+            ChoiceKind::DashShown | ChoiceKind::ClientsShown | ChoiceKind::CorrFilter => 'f',
+            ChoiceKind::Lane => 'm',
+            ChoiceKind::View => 'z',
+            ChoiceKind::PathTarget => 'n',
         }
     }
 }
@@ -631,6 +657,97 @@ pub fn choice_values(a: &App, kind: ChoiceKind) -> (Vec<String>, usize) {
                 names.iter().position(|n| *n == a.theme.id).unwrap_or(0),
             )
         }
+        ChoiceKind::Sort => cycle(
+            crate::app::SortKey::Name,
+            a.client_sort,
+            |k| k.next(),
+            |k| k.name(),
+        ),
+        ChoiceKind::DashShown => cycle(
+            crate::app::DashFilter::All,
+            a.dash_filter,
+            |k| k.next(),
+            |k| k.name(),
+        ),
+        ChoiceKind::ClientsShown => cycle(
+            crate::app::ClientFilter::All,
+            a.client_filter,
+            |k| k.next(),
+            |k| k.name(),
+        ),
+        ChoiceKind::Lane => (
+            crate::ui::network::LANES
+                .iter()
+                .map(|l| l.0.to_string())
+                .collect(),
+            a.net.metric,
+        ),
+        ChoiceKind::CorrFilter => {
+            use crate::network::view::EventFilter as F;
+            (
+                F::ALL
+                    .iter()
+                    .map(|f| filter_label(*f).to_string())
+                    .collect(),
+                F::ALL.iter().position(|f| *f == a.net.filter).unwrap_or(0),
+            )
+        }
+        ChoiceKind::View => {
+            use crate::network::view::TopoView as T;
+            (
+                T::ALL.iter().map(|v| v.label().to_string()).collect(),
+                T::ALL
+                    .iter()
+                    .position(|v| *v == a.net.topo.view)
+                    .unwrap_or(0),
+            )
+        }
+        ChoiceKind::PathTarget => {
+            let all = path_targets(a);
+            let now = all.iter().position(|(_, sel)| *sel).unwrap_or(0);
+            (all.into_iter().map(|(host, _)| host).collect(), now)
+        }
+    }
+}
+
+/// The values a key steps through from `first`, and where `now` stands.
+fn cycle<T: Copy + PartialEq>(
+    first: T,
+    now: T,
+    next: impl Fn(T) -> T,
+    name: impl Fn(T) -> &'static str,
+) -> (Vec<String>, usize) {
+    let mut all = vec![first];
+    while let Some(n) = Some(next(*all.last().unwrap_or(&first))).filter(|n| *n != first) {
+        all.push(n);
+    }
+    let at = all.iter().position(|v| *v == now).unwrap_or(0);
+    (all.into_iter().map(|v| name(v).to_string()).collect(), at)
+}
+
+/// The stored targets PATH's `n` steps through: those of the selected
+/// target's protocol, in store order, with the selected one marked.
+pub fn path_targets(a: &App) -> Vec<(String, bool)> {
+    let Some(kind) = a.net.key().map(|k| k.kind) else {
+        return Vec::new();
+    };
+    a.net
+        .streams()
+        .into_iter()
+        .filter(|(k, _, _)| k.kind == kind)
+        .map(|(k, _, sel)| (k.target.host.clone(), sel))
+        .collect()
+}
+
+/// The Correlation event filter in words.
+pub fn filter_label(f: crate::network::view::EventFilter) -> &'static str {
+    use crate::network::view::EventFilter as F;
+    match f {
+        F::All => "all",
+        F::Radio => "radio",
+        F::Measurement => "measurement",
+        F::SpeedTest => "speed test",
+        F::InferredOnly => "inferred only",
     }
 }
 
@@ -653,6 +770,43 @@ pub fn choice_about(kind: ChoiceKind, i: usize) -> String {
             _ => "a palette of its own; Save in the settings keeps it",
         }
         .into(),
+        ChoiceKind::Sort => format!(
+            "the client rows in order of {}",
+            ["name", "IP address", "Wi-Fi band", "connected time"][i.min(3)]
+        ),
+        ChoiceKind::DashShown => [
+            "every client",
+            "clients on 5 GHz Wi-Fi",
+            "clients on 2.4 GHz Wi-Fi",
+        ][i.min(2)]
+        .into(),
+        ChoiceKind::ClientsShown => [
+            "every row",
+            "Wi-Fi clients",
+            "cable (LAN) clients",
+            "clients on 5 GHz Wi-Fi",
+            "clients on 2.4 GHz Wi-Fi",
+        ][i.min(4)]
+        .into(),
+        ChoiceKind::Lane => {
+            let l = crate::ui::network::LANES[i.min(crate::ui::network::LANES.len() - 1)];
+            format!("{} in focus, in {}", l.0, l.1)
+        }
+        ChoiceKind::CorrFilter => [
+            "every event in the window",
+            "radio events only",
+            "host measurement outcomes only",
+            "speed-test phases only",
+            "inferred events only",
+        ][i.min(4)]
+        .into(),
+        ChoiceKind::View => [
+            "the evidence tree",
+            "this host's interfaces",
+            "what is known between this host and the selected target",
+        ][i.min(2)]
+        .into(),
+        ChoiceKind::PathTarget => "the destination PATH traces, of the same protocol".into(),
     }
 }
 
@@ -716,6 +870,21 @@ pub fn menu_value(a: &App, e: &crate::keys::KeyEntry) -> Option<String> {
         (Tab::Network, Some(P::Correlation), "m") => {
             crate::ui::network::LANES.get(a.net.metric)?.0.to_string()
         }
+        (Tab::Network, Some(P::Correlation), "f") => filter_label(a.net.filter).to_string(),
+        (Tab::Network, Some(P::Topology), "z") => a.net.topo.view.label().to_string(),
+        (Tab::Network, Some(P::Topology), "n") => a.net.key()?.target.host.clone(),
+        (Tab::Network, Some(P::Topology), "b") => {
+            if a.net.topo.legend { "shown" } else { "hidden" }.to_string()
+        }
+        (Tab::Align, _, "h") => if a.align_scale_absolute {
+            "the whole SINR range"
+        } else {
+            "the window's own reads"
+        }
+        .to_string(),
+        // `a` marks the page in view; n and p move between pages.
+        (Tab::Sms, _, "a") => format!("page {}", a.sms.page_or_one()),
+        (Tab::Sms, _, "space") => format!("{} marked", a.sms.selected.len()),
         (Tab::Network, Some(P::Diagnostics), "a") => if a.net.attempts_view {
             "attempts"
         } else {
@@ -744,6 +913,12 @@ pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<Opens> {
     if a.tab == Tab::Dns && matches!(e.keys, "m" | "n") {
         return Some(Opens::Form(FormKind::DnsName));
     }
+    match (a.tab, e.keys) {
+        (Tab::Dashboard | Tab::Clients, "s") => return Some(Opens::Choice(ChoiceKind::Sort)),
+        (Tab::Dashboard, "f") => return Some(Opens::Choice(ChoiceKind::DashShown)),
+        (Tab::Clients, "f") => return Some(Opens::Choice(ChoiceKind::ClientsShown)),
+        _ => {}
+    }
     if a.tab != Tab::Network || a.net.classic {
         return None;
     }
@@ -752,6 +927,13 @@ pub fn opens_window(a: &App, e: &crate::keys::KeyEntry) -> Option<Opens> {
             Some(Opens::Choice(ChoiceKind::Window))
         }
         (P::Latency, "m") => Some(Opens::Choice(ChoiceKind::Mode)),
+        (P::Correlation, "m") => Some(Opens::Choice(ChoiceKind::Lane)),
+        (P::Correlation, "f") => Some(Opens::Choice(ChoiceKind::CorrFilter)),
+        (P::Topology, "z") => Some(Opens::Choice(ChoiceKind::View)),
+        // One destination of the protocol: nothing to choose, the key steps.
+        (P::Topology, "n") if path_targets(a).len() > 1 => {
+            Some(Opens::Choice(ChoiceKind::PathTarget))
+        }
         _ => None,
     }
 }
