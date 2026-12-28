@@ -26,7 +26,7 @@ const HEAD: usize = 2;
 fn floor_rows(kind: ListKind) -> u16 {
     match kind {
         ListKind::Ledger => (31 + HEAD + 4) as u16,
-        ListKind::Events | ListKind::Known | ListKind::ProbeTargets => dialog::MIN_VIEWER.1,
+        _ => dialog::MIN_VIEWER.1,
     }
 }
 
@@ -42,6 +42,13 @@ fn columns(l: &ListState) -> (&'static [&'static str], &'static [i16]) {
         (ListKind::Events, EventSource::Saved) => (&["when", "kind", "what"], &[17, 7, 0]),
         (ListKind::Known, _) => (&["name", "IP", "MAC"], &[0, 16, 17]),
         (ListKind::ProbeTargets, _) => (&["host", "protocol", "last median"], &[0, 9, 13]),
+        (ListKind::Gaps, _) => (&["from", "to", "without reads"], &[16, 16, 0]),
+        (ListKind::SpeedTests, _) => (
+            &["test", "started", "down Mbps", "up Mbps", "run"],
+            &[5, 16, -9, -9, 0],
+        ),
+        (ListKind::Activity, _) => (&["event"], &[0]),
+        (ListKind::ClientActivity, _) => (&["at", "event", "device"], &[8, 6, 0]),
     }
 }
 
@@ -109,8 +116,19 @@ fn head_line(app: &App, l: &ListState, width: usize) -> String {
             parts.extend(search);
             parts
         }
-        ListKind::Known => {
-            let mut parts = vec!["the router's list, not active".to_string()];
+        ListKind::Known
+        | ListKind::Gaps
+        | ListKind::SpeedTests
+        | ListKind::Activity
+        | ListKind::ClientActivity => {
+            let lead = match l.kind {
+                ListKind::Known => "the router's list, not active",
+                ListKind::Gaps => "kept by the ledger, never filled",
+                ListKind::SpeedTests => "saved on this machine",
+                ListKind::Activity => "important events only",
+                _ => "this run's client reads",
+            };
+            let mut parts = vec![lead.to_string()];
             parts.extend(search);
             parts
         }
@@ -163,6 +181,16 @@ fn empty_text(app: &App, l: &ListState) -> String {
         (ListKind::Ledger, _) => "the ledger holds no day yet".into(),
         (ListKind::Known, _) => "every device the router knows is connected".into(),
         (ListKind::ProbeTargets, _) => "the recording holds no target".into(),
+        // The panel's own words for an empty list.
+        (ListKind::Gaps, _) => format!(
+            "no gap over {} among the kept reads",
+            crate::usage::span(crate::usage::GAP_SECS)
+        ),
+        (ListKind::SpeedTests, _) => "No saved tests yet. T runs one; each run is saved.".into(),
+        (ListKind::Activity, _) if app.net.replay.is_some() => "Not recorded".into(),
+        (ListKind::Activity, _) => "Not measured".into(),
+        (ListKind::ClientActivity, _) if app.replaying() => "client reads are not recorded".into(),
+        (ListKind::ClientActivity, _) => "no client read yet".into(),
     }
 }
 

@@ -908,6 +908,15 @@ fn list_contexts() -> Vec<Ctx> {
             a.select_tab(Tab::Clients);
             a.open_list(ListKind::Known);
         }),
+        ctx("speed list", |a| {
+            net(2, routwatch::network::view::TopoView::Map)(a);
+            a.open_list(ListKind::SpeedTests);
+        }),
+        ctx("activity list", |a| {
+            net(5, routwatch::network::view::TopoView::Map)(a);
+            a.net.events = (0..40).map(|i| format!("event {i}")).collect();
+            a.open_list(ListKind::Activity);
+        }),
         ctx("known list search", |a| {
             a.select_tab(Tab::Clients);
             a.open_list(ListKind::Known);
@@ -3413,7 +3422,7 @@ fn n4_the_menu_of_each_page_is_the_table() {
         keys::menu_rows(a)
             .iter()
             .map(|r| match r {
-                keys::MenuRow::List(_) => "TARGETS".to_string(),
+                keys::MenuRow::List(k) => k.title().to_string(),
                 keys::MenuRow::Key(e) => e.keys.to_string(),
             })
             .collect()
@@ -3425,12 +3434,12 @@ fn n4_the_menu_of_each_page_is_the_table() {
             T::Map,
             &["TARGETS", "Enter", "x", "w", "n", "o", "u", "m", "f"],
         ),
-        (2, T::Map, &["T", "p"]),
+        (2, T::Map, &["SPEED", "T", "p"]),
         (3, T::Map, &["Enter", "space", "b", "z"]),
         (3, T::Host, &["Enter", "r", "b", "z"]),
         (3, T::Path, &["n", "g", "x", "b", "z"]),
         (4, T::Map, &["TARGETS", "m", "f", "w"]),
-        (5, T::Map, &["TARGETS", "x", "a", "w"]),
+        (5, T::Map, &["TARGETS", "ACTIVITY", "x", "a", "w"]),
     ];
     for (page, view, rows) in want {
         let mut a = rich();
@@ -3920,4 +3929,227 @@ fn a3_every_choice_window_equals_its_key() {
             assert!(frame.contains(&value), "{k} {w}x{h}: {value}\n{frame}");
         }
     }
+}
+
+/// The rows of the window whose top border carries `title`, cut to its
+/// columns, borders included.
+fn window_rows(frame: &str, title: &str) -> Vec<String> {
+    let lines: Vec<Vec<char>> = frame.lines().map(|l| l.chars().collect()).collect();
+    let Some(top) = lines
+        .iter()
+        .position(|l| l.iter().collect::<String>().contains(title))
+    else {
+        return Vec::new();
+    };
+    let corner = |c: char| matches!(c, '┌' | '┐' | '└' | '┘' | '+');
+    let x0 = lines[top].iter().position(|c| corner(*c)).unwrap_or(0);
+    let x1 = lines[top].iter().rposition(|c| corner(*c)).unwrap_or(0);
+    let mut out = Vec::new();
+    for l in &lines[top..] {
+        out.push(
+            l.get(x0..=x1.min(l.len().saturating_sub(1)))
+                .unwrap_or(&[])
+                .iter()
+                .collect(),
+        );
+        if out.len() > 1 && l.get(x0).is_some_and(|c| corner(*c)) {
+            break;
+        }
+    }
+    out
+}
+
+/// Open the `:` menu's list whose title is `title` with Enter.
+fn menu_list(a: &mut App, tx: &Sender<WorkerCmd>, title: &str) {
+    let at = keys::menu_rows(a)
+        .iter()
+        .position(|r| matches!(r, keys::MenuRow::List(k) if k.title() == title))
+        .unwrap_or_else(|| panic!("no {title} in the menu of {:?}", a.tab));
+    press(a, tx, ch(':'));
+    for _ in 0..at {
+        press(a, tx, key(KeyCode::Down));
+    }
+    press(a, tx, key(KeyCode::Enter));
+}
+
+/// A4: each full list opens from its section's menu and reaches every row
+/// kept, newest first; empty, it says the panel's words; a search narrows
+/// it; Enter on a SPEED row selects that test; nothing reaches the worker.
+#[test]
+fn a4_every_full_list_opens_from_the_menu() {
+    use routwatch::app::LogLevel;
+    use routwatch::network::view::TopoView as T;
+    let gaps = |a: &mut App, n: u64| {
+        a.select_tab(Tab::Traffic);
+        a.usage.gaps = (0..n)
+            .map(|i| routwatch::usage::Gap {
+                from: 1_800_000_000 + i * 7200,
+                to: 1_800_000_000 + i * 7200 + 600 + i,
+            })
+            .collect();
+    };
+    let tests = |a: &mut App, n: usize| {
+        net(2, T::Map)(a);
+        a.history = (0..n as u64)
+            .map(|i| {
+                let mut e = routwatch::history::Entry::blank();
+                e.started_unix = 1_800_000_000 - 3600 * i;
+                e.download_bps = if i % 3 == 0 { 0.0 } else { 50e6 };
+                e.bytes_down = if i % 3 == 0 { 0 } else { 1 << 20 };
+                if i == 1 {
+                    e.status = routwatch::history::Status::Partial;
+                }
+                e
+            })
+            .collect();
+    };
+    let activity = |a: &mut App, n: usize| {
+        net(5, T::Map)(a);
+        a.net.events = (0..n).map(|i| format!("event {i:03}")).collect();
+    };
+    let clients = |a: &mut App, n: usize| {
+        a.select_tab(Tab::Clients);
+        a.client_events = (0..n as u64)
+            .rev()
+            .map(|i| routwatch::app::ClientEvent {
+                at: 1_800_000_000 + i,
+                kind: "joined",
+                key: None,
+                text: format!("device-{i:03}"),
+            })
+            .collect();
+    };
+    let gap_needle = routwatch::signal_history::local_stamp(1_800_000_000 + 19 * 7200);
+    type Fill = Box<dyn Fn(&mut App, usize)>;
+    let cases: Vec<(Fill, &str, usize, &str, &str, &str)> = vec![
+        (
+            Box::new(move |a, n| gaps(a, n as u64)),
+            "GAPS",
+            20,
+            "no gap over",
+            &gap_needle,
+            "",
+        ),
+        (
+            Box::new(tests),
+            "SPEED",
+            200,
+            "No saved tests yet",
+            "#200",
+            "#200",
+        ),
+        (
+            Box::new(activity),
+            "ACTIVITY",
+            128,
+            "Not measured",
+            "event 05",
+            "event 127",
+        ),
+        (
+            Box::new(clients),
+            "ACTIVITY · this run",
+            64,
+            "no client read yet",
+            "device-06",
+            "device-063",
+        ),
+    ];
+    for (fill, title, n, empty, needle, newest) in &cases {
+        let (tx, rx) = channel();
+        let mut a = rich();
+        fill(&mut a, *n);
+        menu_list(&mut a, &tx, title);
+        assert_eq!(a.list.as_ref().map(|l| l.kind.title()), Some(*title));
+        let rows = routwatch::viewers::list_rows(&a);
+        assert_eq!(rows.len(), *n, "{title}");
+        if !newest.is_empty() {
+            assert!(rows[0].text.contains(newest), "{title}: {:?}", rows[0].text);
+        }
+        press(&mut a, &tx, key(KeyCode::End));
+        assert_eq!(
+            routwatch::viewers::selected(a.list.as_ref().unwrap(), &rows),
+            n - 1,
+            "{title}: End"
+        );
+        press(&mut a, &tx, ch('/'));
+        for c in needle.chars() {
+            press(&mut a, &tx, ch(c));
+        }
+        press(&mut a, &tx, key(KeyCode::Enter));
+        let narrowed = routwatch::viewers::list_rows(&a).len();
+        assert!(
+            narrowed > 0 && narrowed < *n,
+            "{title}: search {needle} kept {narrowed}"
+        );
+        assert_eq!(sent(&rx), Vec::<String>::new(), "{title}");
+        // Empty, at every size, theme and glyph set, live and in a replay.
+        for replay in [false, true] {
+            for theme in routwatch::theme::names() {
+                for graph in [
+                    routwatch::theme::GraphStyle::Braille,
+                    routwatch::theme::GraphStyle::Ascii,
+                ] {
+                    for full in [false, true] {
+                        let mut a = rich();
+                        a.theme = routwatch::theme::by_name(theme);
+                        a.graph = graph;
+                        fill(&mut a, if full { *n } else { 0 });
+                        let kind = routwatch::viewers::ListKind::on(&a)
+                            .into_iter()
+                            .find(|k| k.title() == *title)
+                            .unwrap();
+                        if replay {
+                            a.net.replay = Some(Default::default());
+                        }
+                        a.open_list(kind);
+                        for (w, h) in [(60, 12), (80, 24), (100, 28), (120, 40), (212, 68)] {
+                            let frame = routwatch::ui::render_to_string(&a, w, h);
+                            let at = format!("{title} {theme} {graph:?} {w}x{h} full {full}");
+                            if full {
+                                if matches!(*title, "GAPS" | "SPEED") {
+                                    let rows = window_rows(&frame, title);
+                                    assert!(rows.len() > 3, "{at}\n{frame}");
+                                    assert!(rows.iter().all(|r| !r.contains('…')), "{at}\n{frame}");
+                                }
+                            } else if *title != "ACTIVITY" || !replay {
+                                let word = empty.split_whitespace().next().unwrap();
+                                assert!(frame.contains(word), "{at}\n{frame}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // SPEED: a missed rate reads `-`, a partial run says so, and Enter
+    // selects the test on the page.
+    let (tx, rx) = channel();
+    let mut a = rich();
+    tests(&mut a, 200);
+    menu_list(&mut a, &tx, "SPEED");
+    let rows = routwatch::viewers::list_rows(&a);
+    assert_eq!(rows[0].cells[2], "-", "{:?}", rows[0].cells);
+    assert!(
+        !rows.iter().any(|r| r.cells[2] == "0"),
+        "a missed rate read 0"
+    );
+    assert_eq!(rows[1].cells[4], "partial");
+    for _ in 0..5 {
+        press(&mut a, &tx, key(KeyCode::Down));
+    }
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert!(a.list.is_none(), "Enter closes SPEED");
+    assert_eq!(a.net.history_index, 5);
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    // Device: the Dashboard's event list, on Device.
+    let mut a = rich();
+    a.log(LogLevel::Warn, "a synthetic warning");
+    a.select_tab(Tab::Device);
+    menu_list(&mut a, &tx, "EVENTS / ERRORS");
+    assert_eq!(
+        routwatch::viewers::list_rows(&a).len(),
+        a.event_log.len(),
+        "Device lists the session's events"
+    );
 }

@@ -950,6 +950,14 @@ pub enum ListKind {
     /// The Network pages' TARGETS: every stream the session stores, to
     /// select or start one, or to open the run form for a new host.
     ProbeTargets,
+    /// Traffic's GAPS: every stretch the ledger kept with no read.
+    Gaps,
+    /// Speed & Quality: every saved test; Enter selects one on the page.
+    SpeedTests,
+    /// Diagnostics' ACTIVITY: every event the page keeps.
+    Activity,
+    /// Clients' ACTIVITY: every client event of this run.
+    ClientActivity,
 }
 
 impl ListKind {
@@ -957,18 +965,15 @@ impl ListKind {
     pub fn on(a: &App) -> Vec<ListKind> {
         use crate::network::view::NetworkPage as P;
         match a.tab {
-            Tab::Traffic => vec![ListKind::Ledger],
-            Tab::Dashboard => vec![ListKind::Events],
-            Tab::Clients => vec![ListKind::Known],
-            Tab::Network
-                if !a.net.classic
-                    && matches!(
-                        a.net.page_kind(),
-                        Some(P::Latency | P::Correlation | P::Diagnostics)
-                    ) =>
-            {
-                vec![ListKind::ProbeTargets]
-            }
+            Tab::Traffic => vec![ListKind::Ledger, ListKind::Gaps],
+            Tab::Dashboard | Tab::Device => vec![ListKind::Events],
+            Tab::Clients => vec![ListKind::Known, ListKind::ClientActivity],
+            Tab::Network if !a.net.classic => match a.net.page_kind() {
+                Some(P::Latency | P::Correlation) => vec![ListKind::ProbeTargets],
+                Some(P::Diagnostics) => vec![ListKind::ProbeTargets, ListKind::Activity],
+                Some(P::Speed) => vec![ListKind::SpeedTests],
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }
@@ -980,6 +985,10 @@ impl ListKind {
             ListKind::Events => "EVENTS / ERRORS",
             ListKind::Known => "KNOWN, NOT CONNECTED",
             ListKind::ProbeTargets => "TARGETS",
+            ListKind::Gaps => "GAPS",
+            ListKind::SpeedTests => "SPEED",
+            ListKind::Activity => "ACTIVITY",
+            ListKind::ClientActivity => "ACTIVITY · this run",
         }
     }
 
@@ -990,6 +999,10 @@ impl ListKind {
             ListKind::Events => "this session and the saved log",
             ListKind::Known => "every known device",
             ListKind::ProbeTargets => "select, start or add a host",
+            ListKind::Gaps => "every gap the ledger keeps",
+            ListKind::SpeedTests => "every saved test; Enter selects it",
+            ListKind::Activity => "every event the page keeps",
+            ListKind::ClientActivity => "every client event of this run",
         }
     }
 }
@@ -1012,7 +1025,7 @@ impl PanelCounts {
             ListKind::Ledger => Some(&self.ledger),
             ListKind::Events => Some(&self.events),
             ListKind::Known => Some(&self.known),
-            ListKind::ProbeTargets => None,
+            _ => None,
         }
     }
     pub fn reset(&self) {
@@ -1194,6 +1207,10 @@ pub fn list_len(a: &App, kind: ListKind) -> usize {
         ListKind::Events => a.event_log.len(),
         ListKind::Known => crate::ui::hosts_view::known_hosts(a).len(),
         ListKind::ProbeTargets => a.net.streams().len(),
+        ListKind::Gaps => a.usage.gaps.len(),
+        ListKind::SpeedTests => a.history.len(),
+        ListKind::Activity => a.net.events.len(),
+        ListKind::ClientActivity => a.client_events.len(),
     }
 }
 
@@ -1296,6 +1313,17 @@ pub fn list_rows(a: &App) -> Vec<ListRow> {
                 .unwrap_or_default(),
         },
         ListKind::ProbeTargets => target_rows(a),
+        ListKind::Gaps => gap_list_rows(a),
+        ListKind::SpeedTests => speed_list_rows(a),
+        ListKind::Activity => keyed(a.net.events.iter().rev().map(|e| vec![e.clone()])),
+        ListKind::ClientActivity => keyed(a.client_events.iter().map(|e| {
+            let (_, _, _, hh, mm, ss) = crate::signal_history::local_parts(e.at);
+            vec![
+                format!("{hh:02}:{mm:02}:{ss:02}"),
+                e.kind.to_string(),
+                e.text.clone(),
+            ]
+        })),
         ListKind::Known => {
             // The router's list may repeat a device or send rows with no
             // MAC, IP or name, so a repeated id takes its occurrence number
@@ -1334,6 +1362,86 @@ pub fn list_rows(a: &App) -> Vec<ListRow> {
     }
     rows.into_iter()
         .filter(|r| r.text.to_lowercase().contains(&q))
+        .collect()
+}
+
+/// Rows of cells, newest first, each keyed by its text and how often that
+/// text came before it, so a row that arrives above moves no selection.
+fn keyed(rows: impl Iterator<Item = Vec<String>>) -> Vec<ListRow> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let rows: Vec<Vec<String>> = rows.collect();
+    let mut out: Vec<ListRow> = rows
+        .into_iter()
+        .rev()
+        .map(|cells| {
+            let text = cells.join(" ");
+            let n = seen.entry(text.clone()).or_insert(0);
+            *n += 1;
+            ListRow {
+                key: Some(RowKey::Id(format!("{text} #{n}"))),
+                text,
+                cells,
+                ..ListRow::default()
+            }
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// GAPS, newest first: when the reads stopped, when they came back, and
+/// how long the ledger went without one.
+fn gap_list_rows(a: &App) -> Vec<ListRow> {
+    use crate::signal_history::local_stamp;
+    a.usage
+        .gaps
+        .iter()
+        .rev()
+        .map(|g| {
+            let cells = vec![
+                local_stamp(g.from),
+                local_stamp(g.to),
+                crate::usage::span(g.to.saturating_sub(g.from)),
+            ];
+            ListRow {
+                text: cells.join(" "),
+                cells,
+                key: Some(RowKey::Id(g.from.to_string())),
+                ..ListRow::default()
+            }
+        })
+        .collect()
+}
+
+/// SPEED, newest first as the page holds them: a rate the run never
+/// measured reads `-`, never 0, and a run that stopped early says partial.
+fn speed_list_rows(a: &App) -> Vec<ListRow> {
+    use crate::ui::network::{mbps_label, upload};
+    let len = a.history.len();
+    a.history
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let partial = e.status == crate::history::Status::Partial;
+            let down = if e.bytes_down == 0 && (partial || e.download_bps == 0.) {
+                "-".to_string()
+            } else {
+                mbps_label(Some(e.download_bps / 1e6))
+            };
+            let cells = vec![
+                format!("#{}", len - i),
+                crate::signal_history::local_stamp(e.started_unix),
+                down,
+                upload(e),
+                e.status.label().to_string(),
+            ];
+            ListRow {
+                text: cells.join(" "),
+                cells,
+                key: Some(RowKey::Id(e.started_unix.to_string())),
+                ..ListRow::default()
+            }
+        })
         .collect()
 }
 
@@ -1497,6 +1605,10 @@ pub fn list_title(a: &App) -> String {
             "TARGETS · {count} of {} kept",
             crate::network::store::STREAMS
         ),
+        (ListKind::Gaps, _) => format!("GAPS · {count} kept · never filled"),
+        (ListKind::SpeedTests, _) => format!("SPEED · {count} saved tests · newest first"),
+        (ListKind::Activity, _) => format!("ACTIVITY · {count} · newest first"),
+        (ListKind::ClientActivity, _) => format!("ACTIVITY · this run · {count}"),
     }
 }
 
@@ -1551,6 +1663,18 @@ pub fn list_key(
             let start = code == K::Enter && a.net.replay.is_none();
             if let Some(row) = rows.get(at) {
                 pick_target(a, row, start);
+            }
+            return None;
+        }
+        K::Enter if l.kind == ListKind::SpeedTests => {
+            let pick = rows.get(at).and_then(|r| r.key.clone());
+            if let Some(i) = a
+                .history
+                .iter()
+                .position(|e| pick == Some(RowKey::Id(e.started_unix.to_string())))
+            {
+                a.net.history_index = i;
+                a.list = None;
             }
             return None;
         }

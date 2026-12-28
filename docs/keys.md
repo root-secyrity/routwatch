@@ -84,7 +84,7 @@ to paste here.
 | `x` | Bands | delete the selected merge preset; it asks with the name first, y deletes |
 | `m` | Bands | cycle the network mode of the next apply |
 | `o` | Bands | cycle the NR option of the next apply |
-| `d` | Bands, Signal, Align; replay too | open the radio details, read only |
+| `d` | Bands, Signal, Align; replay too | open the radio details, read only: every radio event, cell seen and band write it keeps |
 
 ### TRAFFIC (Tab 3)
 
@@ -241,13 +241,13 @@ to paste here.
 
 | Key | Where | Action |
 |---|---|---|
-| `d` | Bands, Signal, Align; replay too | open the radio details, read only |
+| `d` | Bands, Signal, Align; replay too | open the radio details, read only: every radio event, cell seen and band write it keeps |
 
 ### ALIGN (Tab 0)
 
 | Key | Where | Action |
 |---|---|---|
-| `d` | Bands, Signal, Align; replay too | open the radio details, read only |
+| `d` | Bands, Signal, Align; replay too | open the radio details, read only: every radio event, cell seen and band write it keeps |
 | `h` | Align | draw the strip against the window's own reads or the whole SINR range |
 
 ### SETTINGS (overlay)
@@ -290,6 +290,7 @@ to paste here.
 | `Enter space` | list; replay too | select the target the page reads |
 | `space` | list | select the target without starting a run |
 | `Enter` | list; replay too | the selected event's whole text; nothing on an empty list |
+| `Enter` | list; replay too | select the test on the page and close the list |
 | `c` | list; replay too | copy the MAC of the selected device, as c does in Clients |
 | `PgUp / PgDn` | list; replay too | move the selection one window, or scroll the full text one |
 | `Home / End` | list; replay too | the first or the last row |

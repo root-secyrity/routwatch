@@ -922,7 +922,18 @@ fn list_known(a: &App) -> bool {
     open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::Known)
 }
 fn list_searchable(a: &App) -> bool {
-    list_known(a) || list_events(a)
+    use crate::viewers::ListKind as L;
+    list_known(a)
+        || list_events(a)
+        || open_list(a).is_some_and(|l| {
+            matches!(
+                l.kind,
+                L::Gaps | L::SpeedTests | L::Activity | L::ClientActivity
+            )
+        })
+}
+fn list_speed(a: &App) -> bool {
+    open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::SpeedTests)
 }
 fn list_targets(a: &App) -> bool {
     open_list(a).is_some_and(|l| l.kind == crate::viewers::ListKind::ProbeTargets)
@@ -1093,7 +1104,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .run(),
     row(&[Key('o')], "o", Tabs(&[Tab::Bands]), "o nr", "NR option", "cycle the NR option of the next apply")
         .run(),
-    row(&[Key('d')], "d", Tabs(RADIO), "d details", "radio details", "open the radio details, read only")
+    row(&[Key('d')], "d", Tabs(RADIO), "d details", "radio details", "open the radio details, read only: every radio event, cell seen and band write it keeps")
         .in_replay()
         .run(),
     // --- Traffic ---
@@ -1408,6 +1419,9 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .when(targets_live),
     row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter full text", "full text", "the selected event's whole text; nothing on an empty list")
         .when(events_listed)
+        .in_replay(),
+    row(&[ENTER], "Enter", Layers(&[KeyLayer::List]), "Enter select", "select the test", "select the test on the page and close the list")
+        .when(list_speed)
         .in_replay(),
     row(&[Key('c')], "c", Layers(&[KeyLayer::List]), "c copy MAC", "copy the MAC", "copy the MAC of the selected device, as c does in Clients")
         .when(list_known)

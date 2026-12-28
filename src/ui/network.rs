@@ -124,7 +124,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 /// rate never prints as a bare zero: below the shown precision it reads
 /// `<0.01`, two decimals hold it below 0.1 and one below 100. `-` is a figure
 /// nobody measured, `?` one that cannot be a rate.
-pub(super) fn mbps_label(v: Option<f64>) -> String {
+pub(crate) fn mbps_label(v: Option<f64>) -> String {
     match v {
         None => "-".into(),
         Some(v) if !v.is_finite() || v < 0.0 => "?".into(),
@@ -522,7 +522,7 @@ fn reach(n: &NetworkView) -> String {
 /// The saved upload rate, `-` when the run never measured one: a download
 /// only run, no upload bytes, or a partial run that stopped before the
 /// upload produced a rate.
-fn upload(e: &crate::history::Entry) -> String {
+pub(crate) fn upload(e: &crate::history::Entry) -> String {
     let partial = e.status == crate::history::Status::Partial;
     if e.cfg_download_only || (e.upload_bps == 0. && (e.bytes_up == 0 || partial)) {
         "-".into()
