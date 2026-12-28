@@ -88,7 +88,7 @@ active endurance soak, `src/record.rs` the recording endurance run, and
 (`cargo test --lib -- --ignored <name>` runs one), and `tests/live_probe.rs`
 carries nine, so the CLI figure excludes them. A release build (`cargo test --release`, which
 the Arch recipes run in `check()`) also skips the two pre-draw hangup tests in
-`tests/pty_hangup.rs`, whose window exists in debug builds only: 1674 pass there and 18 are
+`tests/pty_hangup.rs`, whose window exists in debug builds only: 1752 pass there and 18 are
 ignored.
 
 One test suite at a time: two concurrent runs share the `target/` directory and the

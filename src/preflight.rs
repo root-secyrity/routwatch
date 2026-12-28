@@ -51,7 +51,7 @@ pub fn for_intent(intent: &WriteIntent, snap: Option<&Snapshot>) -> Preflight {
                     crate::router::bands::mode_name(mode).to_string(),
                 ),
             ];
-            // Named exactly when the write carries it.
+            // The NR option row: see `WriteIntent::review_label`.
             if let Some(o) = option {
                 rows.push((
                     "NR option".to_string(),

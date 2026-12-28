@@ -53,7 +53,7 @@ addresses outside the ranges above.
 | [`detailed/`](detailed) | 200x55 | the same tabs and Network views in a larger terminal, where panels show more rows and longer history |
 | [`renderers/`](renderers) | 160x45 | `kitty-*` (Dashboard, Latency, Traffic) with `kitty_latency` and `kitty_bars` on, the Latency line drawn as a Kitty RGBA image; `ascii-*` (Dashboard, Latency, Signal, Traffic): `--graph ascii` |
 | [`compact/`](compact) | 100x30 | the compact layouts of a small terminal |
-| [`states/`](states) | 160x45 | overlays and guarded states: the help (`?`) on This page, on Metrics, searching (`/`) and on a Network page with its page list, the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session |
+| [`states/`](states) | 160x45 | overlays and guarded states: the help (`?`) on This page, on Metrics, searching (`/`) and on a Network page with its page list, the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session (mode and NR option named), a choice window from the `:` menu (Correlation's event filter), the whole SPEED list, and the form for the DNS pair the router hands out |
 
 | Frame | Tab or view |
 |---|---|

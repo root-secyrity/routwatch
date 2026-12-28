@@ -31,10 +31,19 @@ session or of the saved log on Dashboard (the file is read when it is chosen
 and never written; a replay and a preview do not read it, and a log that
 cannot be read says why, before any filter or search), and every KNOWN, NOT
 CONNECTED device on Clients, each row reachable even when the router repeats
-one.
+one. It lists GAPS on Traffic, every saved speed test (SPEED, where `Enter`
+selects the test on the page), ACTIVITY on Diagnostics, ACTIVITY · this run on
+Clients and the session's events on Device too, newest first.
 The selection stays on its row when rows arrive or leave around it. A panel that hides rows
 says so in its title, `34 of 118 · : opens`. A list asks nothing of the
 router.
+
+A command with three values or more opens a choice window from its menu row:
+every value its key steps through, the one in force selected, and a line on
+the selected one. Choosing presses the key until that value, so the key keeps
+its effect, and on Bands it changes the draft only. The DNS pair (`d` on DNS)
+and the restart word (`b` on Device) are typed in forms; no key opens a field
+on the bottom row.
 
 The tables below are generated from the key table in `src/keys.rs`, and the
 test `docs_keys_md_is_the_table` fails when they differ, printing the block

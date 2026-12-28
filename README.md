@@ -213,6 +213,7 @@ without a router session. Every command, flag, exit code and `--redact` rule:
 |---|---|
 | `1`-`9`, `0`, `Tab`, `Shift+Tab` | switch tab |
 | `?` | help: this page, what each figure means, every key; `/` searches it |
+| `:` | the section's commands with their values; `Enter` opens a choice, a whole list or a form |
 | `,` or `S` | settings: theme, view, refresh, budget, report identity |
 | `i` | event feed |
 | `v` / `t` | cycle the view (full, gauges, lite, dense) / the colour theme |

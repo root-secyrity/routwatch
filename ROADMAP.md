@@ -23,12 +23,21 @@ read-only study, and its scope is fixed before the first line of code.
 
 ### Phase VI: Contextual Help & Interactive Reference
 
-A help system that belongs to the screen you are on, instead of one global key list:
+Built on the branch that carries it (not yet released): one key table that the status row, the
+help, the menu and `docs/keys.md` all read, and help that belongs to the screen you are on:
 
-- help for every tab, and for every Network sub-page, opened with `?`;
-- a searchable reference of keys, metrics and states;
-- explanations of each metric (what it measures, its unit, what a missing value means);
-- worked examples: the steps of each page's main task;
+- `?` opens help for every tab and every Network page: what the page answers, the steps of
+  its main task, what an odd reading means, its keys and the numbers it shows;
+- a reference of every metric and state (what it measures, its unit, what a missing value
+  means), with limits read from the code, and `/` to search it;
+- `:` opens the menu of the section's commands with the value each one holds; a command with
+  three values or more opens a choice window, and a panel that shows a part opens its whole list
+  (the usage ledger, events, known devices, targets, gaps, saved speed tests, activity);
+- forms where several fields are reviewed together: a latency run, the DNS test name, a ping,
+  the settings, the DNS pair the router hands out and the restart word. A write still asks
+  first (its review and `y`, or the restart's typed word) and needs `--allow-write`;
+- each key acts in the section whose menu lists it, and the status row carries that section's
+  commands;
 - terminal-native and fully offline.
 
 Small explanatory drawings of the charts are deferred: they are not part of this phase.

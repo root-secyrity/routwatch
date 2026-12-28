@@ -3452,8 +3452,7 @@ fn n4_the_menu_of_each_page_is_the_table() {
     assert_eq!(names(&a), ["T", "p", "c", "*"], "Classic");
 }
 
-/// A moved note as the screen says it: inside the Network tab the tab is
-/// not named.
+/// The note as `keys::moved_note` puts it on the screen, for the assertions below.
 fn screen_note(a: &App, note: &str) -> String {
     if a.tab == Tab::Network {
         note.replace("Network · ", "")

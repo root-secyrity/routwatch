@@ -22,6 +22,14 @@ tick set leaves out the band carrying the link, the proposal says so before `a`.
 review of the revert; only `y` writes it. `d` opens the presets, the mask and the
 write log of the session.
 
+`m` steps the network mode of the next apply (`Auto`, `4G only`, `5G NR`), `o` the
+NR option, which is sent with 5G NR only, and `n` loads the next preset into the
+ticks. In the `:` menu, `Enter` on each of them opens a window with every value,
+and choosing one changes the draft only. The NR option is shown as its code with
+the word `--option` accepts for it: `0 (nsa)`, `1 (sa)`, `2 (sa+nsa)`; what each
+does on a given firmware is not measured here. The `apply bands?` review names the
+mode, the NR option when the write carries one, and the bands before and after.
+
 Presets live in `~/.config/routwatch/config.toml` (`[[app.presets]]`). No
 `presets` key means the built-in merges (`default_presets()` in `src/config.rs`); `presets = []` means you deleted them and
 mean it.

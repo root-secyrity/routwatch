@@ -84,6 +84,27 @@ page in view, explains every figure and searches itself**
   line, in the help on its heading, and on Clients on the DEVICES line. No other row moves, and
   the bar at the bottom keeps its line. A list names `Enter` and `Esc` on its own key line; on
   Clients they follow the field.
+- **More choice windows from the `:` menu**: the client order and filter on Dashboard and
+  Clients, the lane in focus and the event filter on Correlation, the Topology view, PATH's
+  destination when more than one target of its protocol is stored, and on Bands the network
+  mode, the NR option and the saved presets. Each lists every value its letter steps through,
+  the one in force selected, with a line on what the selected one does; choosing presses the
+  letter until it is reached, so the letter keeps its effect. On Bands this changes the draft
+  only: `a` and its review stay the only way to send. The menu names the value in force of
+  those rows and of Topology's legend, Align's strip scale, the SMS page and the marked count.
+- **More whole lists in the `:` menu**: Traffic's GAPS, every saved speed test (SPEED, where
+  `Enter` selects the test on the page), Diagnostics' ACTIVITY, Clients' ACTIVITY of this run,
+  and the session's events on Device. Newest first, with the list window's movement and `/`;
+  a rate a test never measured reads `-`, never 0, and a run that stopped early says partial.
+  An empty list says what its panel says. The radio details window (`d`) already holds every
+  radio event, cell seen and band write, and its menu row says so.
+- **The DNS pair the router hands out is a form**: `d` on DNS, or `Enter` on the Custom row,
+  opens Primary and Secondary, filled from the router, with Review and Cancel; a pair pasted
+  into Primary fills both. Review checks the pair (two IPv4 addresses) and opens `set dns?`;
+  only `y` with `--allow-write` writes, and the write is read back as before.
+- **The restart word is a form**: `b` on Device opens a field that is empty every time, with
+  Restart and Cancel. Only `REBOOT`, typed exactly, with `--allow-write` sends the restart;
+  otherwise the form says why. No key opens a field on the bottom row any more.
 
 ### Changed
 
@@ -98,7 +119,14 @@ page in view, explains every figure and searches itself**
 - **Speed & Quality keeps the last ping**: `PING · this host` (from 100x28; a line in the legend's
   place below that) names the host, replies of sent, the loss and the mean, `running` while it
   runs, or why it failed, until the next `p`. It never takes the place of a figure the
-  measurement panel shows.
+  measurement panel shows. A host too long for its line is shortened with `…` and the figures
+  after it stay whole.
+- **The band review names what it sends**: `apply bands?` and PROPOSED CONFIGURATION name the
+  mode as the Bands panel does (`Auto`, `4G only`, `5G NR`) and, with 5G NR, the NR option it
+  carries (`2 (sa+nsa)`); it was `mode 08` with no option.
+- **A narrow status row keeps a note and the section's first command whole**: the refresh
+  interval gives way first, then the router address. Inside the Network tab a moved key names
+  the page alone (`speed test: Speed & Quality`).
 - **Windows take their size from the terminal**: a list takes 85% of the screen under the tab
   bar (at least 100 by 32, and LEDGER a whole month), the menu and the forms 60% of its width (at
   least 90 columns). A screen too small for that gives the window the whole area.

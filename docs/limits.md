@@ -275,7 +275,10 @@ why each one is stated instead of hidden.
   was tried, so it describes that write, not every possible one. routwatch reads that
   flag before writing and stops with "nothing was sent"; the snapshot carries
   `editable: false`, so the DNS tab, the dashboard panel and the confirm modal say
-  the setting is absent instead of offering it. A router that does not answer the
+  the setting is absent instead of offering it, and `d` opens no form there. Where the
+  setting is offered, the TUI takes the pair in a form (Primary and Secondary, prefilled
+  from the router): Review checks two IPv4 addresses and opens the confirm modal, and only
+  `y` with `--allow-write` sends it. A router that does not answer the
   endpoint at all is still attempted: a missing flag is not a no.
 - **A Wi-Fi radio write echoes the whole switch document**: `wlan/status-switch-settings`
   lists every radio by `index` and a TR-098 `ID`, never by band, so the CLI, the

@@ -3785,7 +3785,7 @@ fn bands_config(f: &mut Frame, area: Rect, app: &App) {
         .map(|b| format!("B{b}"))
         .collect();
     let mode_same = app.band_mode == device_mode;
-    // The NR option goes out with 5G NR alone, so it is named only then.
+    // Only 5G NR carries an NR option: see `WriteIntent::review_label`.
     let option = if app.band_mode == "08" {
         format!(
             " · NR option {}",
