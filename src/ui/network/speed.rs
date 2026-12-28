@@ -102,7 +102,33 @@ pub(super) fn speed(f: &mut Frame, r: Rect, a: &App) {
     let meas_h = (h * 2 / 3).max(10).min(h.saturating_sub(5));
     let (text, failed) = ping_strip(a);
     let c = if failed { a.theme.danger } else { a.theme.fg };
-    let cut = strip_cut(r, meas_h, &text);
+    // A long host gives way before a figure: it is shortened with the mark
+    // and what follows it stays whole; a failure's detail is cut only when
+    // the host at its shortest leaves it no room.
+    let fitted = |room: usize, keep_rest: bool| -> String {
+        if text.chars().count() <= room {
+            return text.clone();
+        }
+        match text.split_once(" · ") {
+            Some((host, rest)) => {
+                let rest = format!(" · {rest}");
+                let host_room = if keep_rest {
+                    room.saturating_sub(rest.chars().count())
+                } else {
+                    room.saturating_sub(2)
+                };
+                let line = format!("{}{rest}", fit(a, host, host_room.max(8)));
+                if keep_rest {
+                    fit(a, &line, room)
+                } else {
+                    line
+                }
+            }
+            None => fit(a, &text, room),
+        }
+    };
+    let boxed = fitted(usize::from(r.width.saturating_sub(3)), !failed);
+    let cut = strip_cut(r, meas_h, &boxed);
     let meas = Rect::new(r.x, r.y, r.width, meas_h - cut);
     measurement_panel(f, meas, a);
     if cut > 0 {
@@ -113,7 +139,7 @@ pub(super) fn speed(f: &mut Frame, r: Rect, a: &App) {
             "PING · this host",
         );
         let room = usize::from(inner.width).saturating_sub(1);
-        for (i, l) in crate::ui::tabs::wrap_to_cells(&text, room, 2)
+        for (i, l) in crate::ui::tabs::wrap_to_cells(&boxed, room, 2)
             .into_iter()
             .enumerate()
         {
@@ -123,6 +149,7 @@ pub(super) fn speed(f: &mut Frame, r: Rect, a: &App) {
         // The legend's row names line styles, never a figure.
         let line = Rect::new(meas.x + 1, meas.bottom() - 2, meas.width - 2, 1);
         f.render_widget(ratatui::widgets::Clear, line);
+        let text = fitted(usize::from(line.width).saturating_sub(6), true);
         row(f, line, 0, format!(" ping {text}"), c);
     }
     let rest = Rect::new(r.x, r.y + meas_h, r.width, h - meas_h);
@@ -1846,6 +1873,66 @@ mod tests {
                 let full = figures(Rect::new(0, 0, w, meas_h));
                 let less = figures(Rect::new(0, 0, w, meas_h - cut));
                 assert_eq!(less, full, "{fixture} {w}x{h}");
+            }
+        }
+    }
+
+    /// O2: a host too long for the PING line or box is shortened with the
+    /// mark, and the figures after it stay whole.
+    #[test]
+    fn o2_a_long_host_keeps_the_figures() {
+        use crate::worker::PingOutcome;
+        let host =
+            "a-very-long-host-name-a-very-long-host-name-segment-012.example.net".to_string();
+        assert_eq!(host.chars().count(), 67);
+        let failure = "cannot run ping: No such file or directory (os error 2)";
+        for ok in [true, false] {
+            for graph in [
+                crate::theme::GraphStyle::Braille,
+                crate::theme::GraphStyle::Ascii,
+            ] {
+                let mut a = app();
+                a.graph = graph;
+                speed_fixture(&mut a, "historical");
+                a.ping = Some(PingOutcome {
+                    host: host.clone(),
+                    sent: 4,
+                    received: if ok { 3 } else { 0 },
+                    loss_pct: if ok { 25 } else { 100 },
+                    avg_ms: ok.then_some(12.34),
+                    ok,
+                    detail: if ok {
+                        "3/4 replies".into()
+                    } else {
+                        failure.into()
+                    },
+                });
+                let mark = if glyphs_of(&a) == Glyphs::Ascii {
+                    "..."
+                } else {
+                    "…"
+                };
+                for (w, h) in [(80, 24), (99, 28), (100, 28)] {
+                    let frame = crate::ui::render_to_string(&a, w, h);
+                    let at = format!("ok {ok} {graph:?} {w}x{h}");
+                    // The PING box's rows or the line in the legend row.
+                    let lines: Vec<&str> = frame
+                        .lines()
+                        .filter(|l| l.contains("a-very-long") || l.contains(" ping "))
+                        .collect();
+                    assert!(!lines.is_empty(), "{at}\n{frame}");
+                    let all = lines.join("\n");
+                    if ok {
+                        assert!(all.contains("3/4 · 25% loss · avg 12.3 ms"), "{at}\n{all}");
+                        assert!(!all.contains(&host), "{at}: the host is whole\n{all}");
+                        assert!(all.contains(&format!("{mark} · 3/4")), "{at}\n{all}");
+                    } else {
+                        assert!(
+                            all.contains(failure) || all.contains(mark),
+                            "{at}: the detail ends without a mark\n{all}"
+                        );
+                    }
+                }
             }
         }
     }
