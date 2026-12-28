@@ -84,8 +84,8 @@ say one caused the other.
   deadline and its late answer is discarded.
 - **The DNS tab reads Latency**: its verdict compares DNS with the replies of an outside target
   measured here (`docs/limits.md`). It starts no probe and writes nothing back. To give it one:
-  `4` and `Right` open Latency, `u` takes the host, the first `Enter` selects it and the
-  second starts the run.
+  `4` and `Right` open Latency, `u` opens a form for the host, and `Enter` there starts the
+  run.
 - **DNS**: a hostname is resolved off the UI thread with one resolver call at a
   time. Cancelling it is logical: routwatch stops waiting and ignores the result,
   but the system resolver may finish in the background.

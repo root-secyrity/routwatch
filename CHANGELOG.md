@@ -117,10 +117,10 @@ Reference), and the release preparation.
   revert and the re-apply included) `Enter` does nothing and the review stays open, so a held
   or repeated `Enter` cannot write. The speed test and the budget reset still start on `Enter`.
 - **A key acts on the page whose menu lists it**: `T` and `p` on Speed & Quality, `c` and `*` on
-  Network Overview, `Enter`, `n`, `o` and `u` on Latency, and the DNS writes (`d`, `z`, `D`) on the
-  DNS tab; Classic keeps `T`, `p`, `c` and `*`. Pressed where it used to act, such a key only names
-  its page (`ping: Network · Speed & Quality`). `Esc` still stops a speed test from anywhere and
-  `*` a recording from every Network page. The menu's title names the page.
+  Network Overview, `Enter` for a run on Overview and Latency, `n`, `o` and `u` on Latency, and the
+  DNS writes (`d`, `z`, `D`) on the DNS tab; Classic keeps `T`, `p`, `c` and `*`. Pressed where it
+  used to act, such a key only names its page (`ping: Network · Speed & Quality`). `Esc` still stops
+  a speed test from anywhere and `*` a recording from every Network page. The menu's title names the page.
 - **The full view's status row carries the section's commands**, then `: menu`, `q quit` and
   `? help`. The program's own keys (`e`, `v`, `l`, `r`, `P`, `t`, `,` and `i`) still answer
   everywhere and are listed in `?`; outside the full view the row names them as before.

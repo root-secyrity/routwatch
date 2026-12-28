@@ -216,8 +216,8 @@ routwatch share --redact               # one document for a "support my model" i
 | `v` / `t` | تبديل العرض (full، gauges، lite، dense) / سمة الألوان |
 | `r`، `[` / `]`، `P` | تحديث الآن، فترة التحديث، إيقاف الاستطلاع مؤقتًا |
 | `Left` `Right` | صفحات Network |
-| `Enter`، `x`، `u`، `o`، `m`، `w` | Network: بدء مجس، إلغاء، إضافة مضيف، ICMP أو TCP، النمط، النافذة الزمنية |
-| `T` | اختبار السرعة (يسأل أولًا) |
+| `Enter`، `x`، `u`، `o`، `m`، `w` | Network Latency: بدء مجس، إلغاء، إضافة مضيف، ICMP أو TCP، النمط، النافذة الزمنية |
+| `T`، `p` | Network Speed & Quality: اختبار السرعة (يسأل أولًا)، وping لمضيف |
 | `z` | Topology: MAP وHOST وPATH |
 | `d` | تفاصيل الراديو في Bands وSignal وAlign |
 | `q` | الخروج |
