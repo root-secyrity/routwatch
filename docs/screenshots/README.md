@@ -1,6 +1,7 @@
 # Screenshots
 
-Every frame here but `08-dns` is the real routwatch 0.14.0 binary (built from this tree,
+Every frame here but `08-dns` and the help, list, choice, form and band review frames in
+`states/` is the real routwatch 0.14.0 binary (built from this tree,
 release profile) drawn by Kitty 0.51.1 in a private headless Weston compositor. Kitty ran
 with no user configuration: JetBrainsMono Nerd Font Mono at 11 points, a 9x20 pixel cell, no
 padding, an opaque `#0B0F15` background and the default `terminal` theme, so the colours
@@ -36,10 +37,13 @@ before the version number moved, so its header still reads v0.14.0. It was taken
 same Kitty setup, in a namespace that holds only a loopback interface. The mock router and
 a small DNS server at `192.0.2.53` answer there, and the lookup times are delays that server adds.
 
-The help frames in `states/` (`help`, `help-metrics`, `help-search`, `help-network`) come from the
-development tree that follows 0.15.0, so their header reads v0.15.0. They were taken with the
-same Kitty setup and the same mock router, in a namespace that holds only a loopback
-interface, so no probe ran in them.
+The help, list, choice, form and band review frames in `states/` were taken with the same Kitty
+setup and the same mock router, in a namespace that holds only a loopback interface, so no
+probe ran in them. `help`, `help-metrics`, `choice`, `list-speed`, `form-dns` and
+`bands-write-review` come from the development tree that followed 0.15.0, so their header reads
+v0.15.0. `help-network` (Network Overview, its keys and its page list) and `help-search` (`/` on
+the help, the term typed on its title line) come from the tree released as 0.16.0 and read
+v0.16.0.
 
 The DNS tab lists the public resolver presets that ship in routwatch; they are part of
 the program, not of any network. Every frame was read back with OCR and checked for
@@ -53,7 +57,7 @@ addresses outside the ranges above.
 | [`detailed/`](detailed) | 200x55 | the same tabs and Network views in a larger terminal, where panels show more rows and longer history |
 | [`renderers/`](renderers) | 160x45 | `kitty-*` (Dashboard, Latency, Traffic) with `kitty_latency` and `kitty_bars` on, the Latency line drawn as a Kitty RGBA image; `ascii-*` (Dashboard, Latency, Signal, Traffic): `--graph ascii` |
 | [`compact/`](compact) | 100x30 | the compact layouts of a small terminal |
-| [`states/`](states) | 160x45 | overlays and guarded states: the help (`?`) on This page, on Metrics, searching (`/`) and on a Network page with its page list, the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session (mode and NR option named), a choice window from the `:` menu (Correlation's event filter), the whole SPEED list, and the form for the DNS pair the router hands out |
+| [`states/`](states) | 160x45 | overlays and guarded states: the help (`?`) on This page, on Metrics, searching (`/`, the term on the help's title line) and on a Network page with its page list, the event feed (`i`), radio details (`d`), a band write reviewed in a read-only session (mode and NR option named), a choice window from the `:` menu (Correlation's event filter), the whole SPEED list, and the form for the DNS pair the router hands out |
 
 | Frame | Tab or view |
 |---|---|

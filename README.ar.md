@@ -163,7 +163,7 @@
 
 | الطريقة | الأمر |
 |---|---|
-| حزمة Arch بلا بناء | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.15.0/routwatch-0.15.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.15.0-1-x86_64.pkg.tar.zst` |
+| حزمة Arch بلا بناء | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.16.0/routwatch-0.16.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.16.0-1-x86_64.pkg.tar.zst` |
 | ملف musl ثابت | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) أو [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl): لا يعتمد على مكتبات، ويعمل على Arch وDebian وUbuntu وFedora وAlpine وRaspberry Pi OS |
 | حزمة Debian / Ubuntu | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` على arm64) |
 | حزمة Fedora | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` على arm64) |
@@ -338,14 +338,12 @@ routwatch share --redact               # one document for a "support my model" i
 
 ## خارطة الطريق
 
-صدرت المرحلة الخامسة، ذكاء DNS (DNS Intelligence)، في v0.15.0: تبويب DNS و`dns --measure`
-يقيسان محلّل الأسماء الذي يستخدمه هذا المضيف، ويميّزان بين بطء المحلّل وبطء الشبكة.
+صدرت المرحلة السادسة، المساعدة السياقية والمرجع التفاعلي (Contextual Help & Interactive Reference)،
+في v0.16.0: `?` يفتح مساعدة التبويب أو صفحة Network المعروضة، قابلة للبحث، مع شرح المقاييس
+وخطوات المهمة الرئيسية لكل صفحة، داخل الطرفية وبلا اتصال. الرسوم التوضيحية للرسوم البيانية مؤجلة.
 
 اتجاهات مخطط لها، بلا تاريخ ولا رقم إصدار موعود:
 
-- **المرحلة السادسة: مساعدة سياقية ومرجع تفاعلي (Contextual Help & Interactive Reference)**:
-  مساعدة لكل تبويب ولكل صفحة في Network، قابلة للبحث، مع شرح المقاييس وخطوات المهمة الرئيسية
-  لكل صفحة، داخل الطرفية وبلا اتصال. الرسوم التوضيحية للرسوم البيانية مؤجلة.
 - **المرحلة السابعة: تفاعل الفأرة والرسوم التفاعلية (Mouse Interaction & Interactive Charts)**:
   دعم اختياري للفأرة في التبويبات والصفوف وعينات الرسوم وعقد الطوبولوجيا، مع بقاء كل إجراء
   على لوحة المفاتيح.

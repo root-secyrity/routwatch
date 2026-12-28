@@ -4,10 +4,13 @@ Newest first. Each section lists what changed, in the words the release uses.
 There is no 0.10.1: the number was skipped, so no tag, no release and no section
 carries it.
 
-## Unreleased
+## 0.16.0
 
 **Contextual help: the keys come from one table, and `?` opens a help screen that answers for the
 page in view, explains every figure and searches itself**
+
+This release carries one merged pull request, #148 (Phase VI, Contextual Help & Interactive
+Reference), and the release preparation.
 
 ### Added
 
@@ -60,7 +63,6 @@ page in view, explains every figure and searches itself**
 - **TARGETS in the `:` menu of Latency, Correlation and Diagnostics** lists every stored target
   with its protocol and the median of its last run (`not measured` before one); `Enter` selects
   and starts, `space` only selects, a replay only selects, and `+ new host` opens the run form.
-
 - **A choice window for the time window and the run mode**: `Enter` on `w` (Latency,
   Correlation, Diagnostics) or on Latency's `m` in the `:` menu lists every value, the one in
   force in brackets, with a line on what the selected one does. `Enter` uses it, `Esc` keeps the

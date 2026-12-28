@@ -165,7 +165,7 @@ Details: [`docs/radio.md`](docs/radio.md) · [`docs/bands.md`](docs/bands.md).
 
 | Route | Command |
 |---|---|
-| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.15.0/routwatch-0.15.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.15.0-1-x86_64.pkg.tar.zst` |
+| Arch package, no build | `curl -LO https://github.com/root-secyrity/routwatch/releases/download/v0.16.0/routwatch-0.16.0-1-x86_64.pkg.tar.zst && sudo pacman -U routwatch-0.16.0-1-x86_64.pkg.tar.zst` |
 | Static musl binary | [x86_64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64-linux-musl) or [aarch64](https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-aarch64-linux-musl): links nothing, runs on Arch, Debian, Ubuntu, Fedora, Alpine, Raspberry Pi OS |
 | Debian / Ubuntu package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-amd64.deb && sudo apt install ./routwatch-amd64.deb` (`routwatch-arm64.deb` on arm64) |
 | Fedora package | `curl -LO https://github.com/root-secyrity/routwatch/releases/latest/download/routwatch-x86_64.rpm && sudo dnf install ./routwatch-x86_64.rpm` (`routwatch-aarch64.rpm` on arm64) |
@@ -325,14 +325,12 @@ The index of every document: [`docs/README.md`](docs/README.md).
 
 ## Roadmap
 
-Phase V, DNS Intelligence, shipped in v0.15.0: the DNS tab and `dns --measure` time the
-resolver this host uses and tell a slow resolver from a slow network.
+Phase VI, Contextual Help & Interactive Reference, shipped in v0.16.0: `?` opens help for the
+tab or Network page in view, searchable, with metric explanations and the steps of each page's
+main task, offline in the terminal. Explanatory drawings of the charts are deferred.
 
 Planned directions, with no date or version number promised:
 
-- **Phase VI: Contextual Help & Interactive Reference**: help for each tab and Network
-  page, searchable, with metric explanations and the steps of each page's main task,
-  offline in the terminal. Explanatory drawings of the charts are deferred.
 - **Phase VII: Mouse Interaction & Interactive Charts**: optional mouse support for tabs,
   rows, chart samples and topology nodes, with every action kept on the keyboard.
 
