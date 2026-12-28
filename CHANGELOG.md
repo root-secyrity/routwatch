@@ -108,6 +108,9 @@ page in view, explains every figure and searches itself**
 
 ### Changed
 
+- **Only `y` sends a router write**: in the review of a band, DNS, renew or Wi-Fi write (the
+  revert and the re-apply included) `Enter` does nothing and the review stays open, so a held
+  or repeated `Enter` cannot write. The speed test and the budget reset still start on `Enter`.
 - **A key acts on the page whose menu lists it**: `T` and `p` on Speed & Quality, `c` and `*` on
   Network Overview, `Enter`, `n`, `o` and `u` on Latency, and the DNS writes (`d`, `z`, `D`) on the
   DNS tab; Classic keeps `T`, `p`, `c` and `*`. Pressed where it used to act, such a key only names

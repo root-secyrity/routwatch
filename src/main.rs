@@ -4932,6 +4932,8 @@ fn band_undo_key(app: &mut App) {
 }
 
 /// The answers of the confirmation on screen; the table admits only those.
+/// A router write takes `y` alone: Enter, held down or repeated, must never
+/// send one.
 fn confirm_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
     use routwatch::keys::Confirm;
     let yes = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
@@ -4950,9 +4952,9 @@ fn confirm_key(app: &mut App, code: KeyCode, tx: &Sender<WorkerCmd>) {
             }
         }
         Some(Confirm::Write) => {
-            if yes {
+            if code == KeyCode::Char('y') {
                 send_apply(app, tx)
-            } else {
+            } else if code != KeyCode::Enter {
                 app.cancel_confirm()
             }
         }

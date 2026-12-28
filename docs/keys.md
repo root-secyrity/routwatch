@@ -357,7 +357,7 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `y / Enter` | confirmation | start the speed test |
-| `y / Enter` | confirmation | send the reviewed write; it is read back to verify |
+| `y` | confirmation | send the reviewed write; it is read back to verify |
 | `y / Enter` | confirmation | reset the budget baseline |
 | `y` | confirmation | delete or mark the planned messages |
 | `y` | confirmation | delete the named merge preset |

@@ -4482,3 +4482,101 @@ fn b5_no_key_opens_a_field_on_the_bar() {
     opened.dedup();
     assert!(opened.is_empty(), "{opened:#?}");
 }
+
+/// P1: a router write is confirmed by `y` alone. Enter held down, as a key
+/// repeat sends it, never writes from any review, and the review stays open.
+#[test]
+fn p1_held_enter_never_writes() {
+    let writes = |rx: &Receiver<WorkerCmd>| -> Vec<String> {
+        sent(rx)
+            .into_iter()
+            .filter(|c| {
+                ["ApplyBands", "ApplyDns", "Renew", "ApplyWifi"]
+                    .iter()
+                    .any(|w| c.starts_with(w))
+            })
+            .collect()
+    };
+    fn bands(a: &mut App) {
+        a.select_tab(Tab::Bands);
+        a.bands_supported = vec![1, 3];
+        a.bands_selected = vec![1];
+    }
+    let undo = |a: &mut App| {
+        bands(a);
+        a.undo_full = Some(routwatch::app::UndoPoint {
+            net_mode: "00".into(),
+            bands: vec![1, 3],
+            mask: "80000009".into(),
+            option: None,
+        });
+        a.undo_mask = Some(vec![1, 3]);
+    };
+    let dns_row = |row: usize| {
+        move |a: &mut App| {
+            a.select_tab(Tab::Dns);
+            a.dns_preset_move(-99);
+            a.dns_preset_move(row as isize);
+        }
+    };
+    let custom = |a: &mut App| {
+        a.select_tab(Tab::Dns);
+        let mut guard = 0;
+        while !a.dns_preset_is_custom() && guard < 32 {
+            a.dns_preset_move(1);
+            guard += 1;
+        }
+    };
+    let device = |a: &mut App| a.select_tab(Tab::Device);
+    type Path = (&'static str, Box<dyn Fn(&mut App)>, Vec<KeyEvent>);
+    let menu_a = |a: &App| {
+        let at = keys::menu_rows(a)
+            .iter()
+            .position(|r| r.entry().is_some_and(|e| e.keys == "a"))
+            .expect("a is in the Bands menu");
+        let mut k = vec![ch(':')];
+        k.extend(std::iter::repeat_n(key(KeyCode::Down), at));
+        k
+    };
+    let mut probe = app();
+    bands(&mut probe);
+    let paths: Vec<Path> = vec![
+        ("Bands a", Box::new(bands), vec![ch('a')]),
+        ("Bands A", Box::new(bands), vec![ch('A')]),
+        ("Bands menu row a", Box::new(bands), menu_a(&probe)),
+        ("Bands u", Box::new(undo), vec![ch('u')]),
+        (
+            "DNS form Review",
+            Box::new(dns_row(0)),
+            std::iter::once(ch('d'))
+                .chain("192.0.2.1,192.0.2.7".chars().map(ch))
+                .collect(),
+        ),
+        ("DNS automatic row", Box::new(dns_row(0)), vec![]),
+        ("DNS servers row", Box::new(dns_row(1)), vec![]),
+        ("DNS Custom row", Box::new(custom), vec![]),
+        ("DNS z", Box::new(dns_row(0)), vec![ch('z')]),
+        ("DNS D", Box::new(dns_row(0)), vec![ch('D')]),
+        ("Device W", Box::new(device), vec![ch('W')]),
+        ("Device f", Box::new(device), vec![ch('f')]),
+    ];
+    for (name, setup, open) in &paths {
+        let (tx, rx) = channel();
+        let mut a = rich();
+        setup(&mut a);
+        for k in open {
+            press(&mut a, &tx, *k);
+        }
+        for _ in 0..10 {
+            press(&mut a, &tx, key(KeyCode::Enter));
+        }
+        assert_eq!(writes(&rx), Vec::<String>::new(), "{name}: Enter wrote");
+        assert!(
+            matches!(a.write, routwatch::write::WriteState::Confirming(_)),
+            "{name}: the review is not open after ten Enter: {:?}",
+            a.write
+        );
+        press(&mut a, &tx, ch('y'));
+        assert_eq!(writes(&rx).len(), 1, "{name}: y sends one write");
+    }
+}

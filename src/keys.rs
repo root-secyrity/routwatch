@@ -1481,7 +1481,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- confirmations ---
     row(&[Key('y'), ENTER], "y / Enter", Layers(&[KeyLayer::Confirm]), "y start", "start the test", "start the speed test")
         .when(c_speed),
-    row(&[Key('y'), ENTER], "y / Enter", Layers(&[KeyLayer::Confirm]), "y send", "send the write", "send the reviewed write; it is read back to verify")
+    row(&[Key('y')], "y", Layers(&[KeyLayer::Confirm]), "y send", "send the write", "send the reviewed write; it is read back to verify")
         .when(c_write),
     row(&[Key('y'), ENTER], "y / Enter", Layers(&[KeyLayer::Confirm]), "y reset", "reset the budget", "reset the budget baseline")
         .when(c_reset),
