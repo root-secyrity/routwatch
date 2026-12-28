@@ -239,6 +239,9 @@ pub struct KeyEntry {
     pub menu: MenuMark,
     /// Where a key that left this place acts now; the row only says so.
     pub moved_to: &'static str,
+    /// A key of the program, not of the section: the full view's bar leaves
+    /// it to the help.
+    pub app_key: bool,
 }
 
 const fn row(
@@ -261,6 +264,7 @@ const fn row(
         replay: false,
         menu: MenuMark::Unmarked,
         moved_to: "",
+        app_key: false,
     }
 }
 
@@ -289,6 +293,12 @@ impl KeyEntry {
             bar: "",
             full: "",
             menu: MenuMark::Unmarked,
+            ..self
+        }
+    }
+    const fn app_key(self) -> Self {
+        KeyEntry {
+            app_key: true,
             ..self
         }
     }
@@ -491,7 +501,12 @@ pub fn needs_full_view(a: &App, code: KeyCode, mods: KeyModifiers) -> bool {
 /// The status bar: the bar texts of the rows that answer now, tab rows first,
 /// and the tail kept apart so it is the last thing to give up its room.
 pub fn status_hints(a: &App) -> (Vec<&'static str>, Vec<&'static str>) {
-    let mut rows: Vec<&KeyEntry> = active(a).filter(|e| !e.bar.is_empty()).collect();
+    // The full view's bar is the section's; the program's keys answer there
+    // all the same, and the help lists them.
+    let section = a.view == View::Full && top_layer(a) == KeyLayer::Base && !replaying(a);
+    let mut rows: Vec<&KeyEntry> = active(a)
+        .filter(|e| !e.bar.is_empty() && !(section && e.app_key))
+        .collect();
     // The most specific rows lead: a Network page's keys before the keys the
     // whole tab shares, a tab's own keys before keys several tabs share, and
     // all of them before the global ones, so a narrow bar cuts the general
@@ -1016,21 +1031,26 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .tail(2)
         .in_replay(),
     row(&[Key('i')], "i", Global, "i events", "event feed", "open the event feed: the session log, newest first")
-        .tail(1),
+        .tail(1)
+        .app_key(),
     row(&[Plain('p')], "p", Global, "", "", "")
         .when(ping_moved)
         .moved_to("ping: Network · Speed & Quality"),
     row(&[Key('e')], "e", Global, "e report", "Markdown report", "write a Markdown report of the last sample (SMS and Device keep e for their extras)")
-        .when(report_tab),
-    row(&[Key('v')], "v", Global, "v view", "view: full/gauges/lite/dense", "cycle the view: full, gauges, lite, dense"),
-    row(&[Key('l')], "l", Global, "l lite", "lite on / off", "toggle lite and return to the view you came from"),
-    row(&[Key('r')], "r", Global, "r refresh", "refresh now", "read the router now"),
-    row(&[Shift('p')], "P", Global, "P pause", "pause / resume", "pause or resume polling"),
-    row(&[Key('t')], "t", Global, "t theme", "theme: next", "next colour theme"),
+        .when(report_tab)
+        .app_key(),
+    row(&[Key('v')], "v", Global, "v view", "view: full/gauges/lite/dense", "cycle the view: full, gauges, lite, dense")
+        .app_key(),
+    row(&[Key('l')], "l", Global, "l lite", "lite on / off", "toggle lite and return to the view you came from")
+        .app_key(),
+    row(&[Key('r')], "r", Global, "r refresh", "refresh now", "read the router now").app_key(),
+    row(&[Shift('p')], "P", Global, "P pause", "pause / resume", "pause or resume polling").app_key(),
+    row(&[Key('t')], "t", Global, "t theme", "theme: next", "next colour theme").app_key(),
     row(&[Key('['), Key(']')], "[ / ]", Global, "", "refresh period", "refresh period in 0.5 s steps"),
     // A tab row that owns `s` or `S` outranks this one (Bands, Dashboard and
     // Clients), so `,` is the one way in that answers on every tab.
-    row(&[Key(','), Shift('s'), Plain('s')], ", S s", Global, ", settings", "settings", "open the settings; S and s too where the section has no use for them"),
+    row(&[Key(','), Shift('s'), Plain('s')], ", S s", Global, ", settings", "settings", "open the settings; S and s too where the section has no use for them")
+        .app_key(),
     row(&[ESC], "Esc", Global, "Esc stop test", "stop the speed test", "stop the running speed test when no window is open")
         .when(speed_running),
     // --- Dashboard ---

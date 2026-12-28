@@ -297,24 +297,25 @@ fn the_insight_line_is_derived_and_disappears_when_samples_are_short() {
 #[test]
 fn every_key_that_existed_still_works() {
     // `g graph` is not in the list: the renderer has no choice left to cycle,
-    // so the key was retired with the modes it used to switch between.
-    let hints = Tab::Dashboard.hints();
-    for key in ["v view", "r refresh", "P pause", "e report"] {
-        assert!(
-            hints.contains(key),
-            "{key} left the dashboard hints: {hints}"
+    // so the key was retired with the modes it used to switch between. The
+    // program's keys answer from the full view and its bar leaves them to the
+    // help; the bar keeps the way out and the help.
+    let a = app(4);
+    for c in ['v', 'r', 'P', 'e', 'i'] {
+        let (code, mods) = crate::keys::Chord::Key(c).key_event().unwrap();
+        let mods = if c.is_ascii_uppercase() {
+            ratatui::crossterm::event::KeyModifiers::SHIFT
+        } else {
+            mods
+        };
+        assert_eq!(
+            crate::keys::admit(&a, code, mods),
+            crate::keys::Admit::Yes,
+            "{c}"
         );
     }
-    let frame = render_to_string(&app(4), 212, 50);
-    for key in [
-        "v view",
-        "r refresh",
-        "P pause",
-        "e report",
-        "i events",
-        "q quit",
-        "? help",
-    ] {
+    let frame = render_to_string(&a, 212, 50);
+    for key in ["q quit", "? help"] {
         assert!(frame.contains(key), "{key} left the status row:\n{frame}");
     }
     for (digit, tab) in [

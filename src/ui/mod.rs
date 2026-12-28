@@ -3388,12 +3388,12 @@ mod tests {
     }
 
     #[test]
-    fn every_dashboard_hint_advertises_the_report_key_but_sms_keeps_e_for_extras() {
+    fn the_report_key_leaves_the_bar_but_sms_keeps_e_for_extras() {
         use crate::app::Tab;
-        assert!(Tab::Dashboard.hints().contains("e report"));
-        assert!(Tab::Bands.hints().contains("e report"));
-        assert!(!Tab::Sms.hints().contains("e report"));
-        assert!(!Tab::Device.hints().contains("e report"));
+        assert!(!Tab::Dashboard.hints().contains("e report"));
+        assert!(!Tab::Bands.hints().contains("e report"));
+        assert!(Tab::Sms.hints().contains("R inbox"));
+        assert!(Tab::Device.hints().contains("R extras"));
     }
 
     #[test]
@@ -4763,7 +4763,7 @@ mod tests {
             (Tab::Clients, "c copy mac"),
             (Tab::Dns, "Enter apply"),
             (Tab::Device, "x dump json"),
-            (Tab::Signal, "v view"),
+            (Tab::Signal, "d details"),
             (Tab::Traffic, "b reset budget"),
         ];
         for (tab, needle) in cases {
@@ -4799,42 +4799,18 @@ mod tests {
             }
         }
 
-        // On every tab `i events` is the first to give way: it shows from
-        // the first width that holds the whole line, `: menu` included, plus
-        // its one spare column, and one column less keeps `: menu` without it.
-        let mut checked = 0;
+        // The full view's bar ends with the way to the menu, out and the help
+        // on every tab; `i events` is the help's, even at 300 columns.
         for tab in Tab::ALL {
             app.select_tab(tab);
             let wide = render_to_string(&app, 300, 36);
-            let line = wide
-                .lines()
-                .last()
-                .unwrap_or_default()
-                .trim_end()
-                .to_string();
-            if !line.contains("i events") {
-                continue;
-            }
-            checked += 1;
-            let need = crate::ui::widgets::width_of(&line) as u16 + 1;
-            let text = render_to_string(&app, need, 36);
-            assert_eq!(
-                text.lines().last().unwrap_or_default().trim_end(),
-                line,
-                "{tab:?} at {need} columns"
-            );
-            let text = render_to_string(&app, need - 1, 36);
-            let status = text.lines().last().unwrap_or_default();
+            let line = wide.lines().last().unwrap_or_default().trim_end();
+            assert!(!line.contains("i events"), "{tab:?}: {line}");
             assert!(
-                !status.contains("i events") && status.contains(": menu · q quit"),
-                "{tab:?} at {}: {status}",
-                need - 1
+                line.ends_with(": menu · q quit · ? help"),
+                "{tab:?}: {line}"
             );
         }
-        assert!(
-            checked >= 5,
-            "{checked} tabs reach `i events` at 300 columns"
-        );
 
         // A narrow terminal drops keys, never the global ones.
         app.select_tab(Tab::Bands);

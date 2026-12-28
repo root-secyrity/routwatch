@@ -3618,3 +3618,71 @@ fn n4_the_menu_title_names_the_page() {
         "MENU · Topology · PATH"
     );
 }
+
+/// The full view's bar names the section's keys, then `: menu`, `q quit`
+/// and `? help`. The program's own keys leave it, still answer and are in
+/// the help; outside the full view the bar keeps them. A key that answers
+/// and is not on the bar is in the help, in every context of the sweeps.
+#[test]
+fn n5_the_bar_is_the_sections() {
+    use routwatch::network::view::TopoView as T;
+    let program = [
+        "e report",
+        "v view",
+        "l lite",
+        "r refresh",
+        "P pause",
+        "t theme",
+        ", settings",
+        "i events",
+    ];
+    let global = &keys::table_rows(false)[0];
+    assert_eq!(global.0, "GLOBAL KEYS");
+    for k in ["e", "v", "l", "r", "P", "t", ", S s", "i"] {
+        assert!(global.1.iter().any(|e| e.keys == k), "{k} not in the help");
+    }
+    type Setup = Box<dyn Fn(&mut App)>;
+    let mut setups: Vec<Setup> = Vec::new();
+    for tab in Tab::ALL {
+        setups.push(Box::new(on(tab)));
+    }
+    for page in 0..6 {
+        setups.push(Box::new(net(page, T::Map)));
+    }
+    for setup in &setups {
+        let mut a = app();
+        setup(&mut a);
+        let row = status_row(&a, 212, 40);
+        assert!(
+            row.trim_end().ends_with(" · : menu · q quit · ? help"),
+            "{row}"
+        );
+        for k in program {
+            assert!(!row.contains(k), "{k}: {row}");
+        }
+        for c in ['e', 'v', 'l', 'r', 'P', 't', ',', 'i'] {
+            let k = ch(c);
+            assert_eq!(
+                keys::admit(&a, k.code, k.modifiers),
+                keys::Admit::Yes,
+                "{c}"
+            );
+        }
+    }
+    for view in [View::Gauges, View::Lite, View::Dense] {
+        let mut a = app();
+        a.view = view;
+        let row = status_row(&a, 212, 40);
+        assert!(row.contains("v view") && row.contains("t theme"), "{row}");
+        assert!(!row.contains("p ping host"), "{row}");
+    }
+    for c in contexts() {
+        let probe = build(&c);
+        let (own, tail) = keys::status_hints(&probe);
+        for e in keys::active(&probe) {
+            if !e.bar.is_empty() && !own.contains(&e.bar) && !tail.contains(&e.bar) {
+                assert!(!e.full.is_empty(), "{}: {} is in neither", c.name, e.keys);
+            }
+        }
+    }
+}

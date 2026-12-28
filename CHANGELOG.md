@@ -92,6 +92,9 @@ page in view, explains every figure and searches itself**
   DNS tab; Classic keeps `T`, `p`, `c` and `*`. Pressed where it used to act, such a key only names
   its page (`ping: Network · Speed & Quality`). `Esc` still stops a speed test from anywhere and
   `*` a recording from every Network page. The menu's title names the page.
+- **The full view's status row carries the section's commands**, then `: menu`, `q quit` and
+  `? help`. The program's own keys (`e`, `v`, `l`, `r`, `P`, `t`, `,` and `i`) still answer
+  everywhere and are listed in `?`; outside the full view the row names them as before.
 - **Windows take their size from the terminal**: a list takes 85% of the screen under the tab
   bar (at least 100 by 32, and LEDGER a whole month), the menu and the forms 60% of its width (at
   least 90 columns). A screen too small for that gives the window the whole area.
