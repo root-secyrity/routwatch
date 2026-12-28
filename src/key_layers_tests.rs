@@ -3443,32 +3443,24 @@ fn n4_the_menu_of_each_page_is_the_table() {
     assert_eq!(names(&a), ["T", "p", "c", "*"], "Classic");
 }
 
-/// A key that left a place says where it acts now and does nothing else
-/// there: no command, no window, the theme and the state as they were. It
-/// acts in its new place.
-#[test]
-fn n4_a_moved_key_only_names_its_place() {
+/// A moved note as the screen says it: inside the Network tab the tab is
+/// not named.
+fn screen_note(a: &App, note: &str) -> String {
+    if a.tab == Tab::Network {
+        note.replace("Network · ", "")
+    } else {
+        note.to_string()
+    }
+}
+
+/// A moved key in each place it left, with the note it leaves there.
+type MovedCase = (Box<dyn Fn(&mut App)>, char, &'static str);
+
+fn moved_cases() -> Vec<MovedCase> {
     use routwatch::network::view::TopoView as T;
-    let state = |a: &App| {
-        format!(
-            "{:?}",
-            (
-                (&a.theme.id, a.tab, a.view, a.net.page, a.net.classic),
-                (a.speed_confirm, a.recorder.is_some(), a.input.is_some()),
-                (a.form.is_some(), a.menu.is_some(), a.list.is_some()),
-                (
-                    a.choice.is_some(),
-                    a.settings_open,
-                    a.write.intent().is_some()
-                ),
-                (format!("{:?}", a.net.key()), a.net.active().count()),
-            )
-        )
-    };
     let speed = "speed test: Network · Speed & Quality";
     let ping = "ping: Network · Speed & Quality";
-    type Case = (Box<dyn Fn(&mut App)>, char, &'static str);
-    let mut cases: Vec<Case> = Vec::new();
+    let mut cases: Vec<MovedCase> = Vec::new();
     for page in [0, 1, 3, 4, 5] {
         cases.push((Box::new(net(page, T::Map)), 'T', speed));
         cases.push((Box::new(net(page, T::Map)), 'p', ping));
@@ -3518,6 +3510,32 @@ fn n4_a_moved_key_only_names_its_place() {
     for k in ['d', 'z', 'D'] {
         cases.push((Box::new(on(Tab::Traffic)), k, "DNS servers: the DNS tab"));
     }
+    cases
+}
+
+/// A key that left a place says where it acts now and does nothing else
+/// there: no command, no window, the theme and the state as they were. It
+/// acts in its new place.
+#[test]
+fn n4_a_moved_key_only_names_its_place() {
+    use routwatch::network::view::TopoView as T;
+    let state = |a: &App| {
+        format!(
+            "{:?}",
+            (
+                (&a.theme.id, a.tab, a.view, a.net.page, a.net.classic),
+                (a.speed_confirm, a.recorder.is_some(), a.input.is_some()),
+                (a.form.is_some(), a.menu.is_some(), a.list.is_some()),
+                (
+                    a.choice.is_some(),
+                    a.settings_open,
+                    a.write.intent().is_some()
+                ),
+                (format!("{:?}", a.net.key()), a.net.active().count()),
+            )
+        )
+    };
+    let cases = moved_cases();
     for (setup, k, note) in &cases {
         let (tx, rx) = channel();
         let mut a = rich();
@@ -3531,7 +3549,8 @@ fn n4_a_moved_key_only_names_its_place() {
         press(&mut a, &tx, k);
         assert_eq!(sent(&rx), Vec::<String>::new(), "{k:?} {before}");
         assert_eq!(state(&a), before, "{k:?}");
-        assert_eq!(a.live_notice(), Some(*note), "{k:?} {before}");
+        let want = screen_note(&a, note);
+        assert_eq!(a.live_notice(), Some(want.as_str()), "{k:?} {before}");
     }
     // Each acts where it is now.
     let (tx, _rx) = channel();
@@ -3699,4 +3718,71 @@ fn n5_the_bar_is_the_sections() {
             }
         }
     }
+}
+
+/// O1: the status row as drawn keeps a moved key's note whole and, with no
+/// notice, the section's first command whole, at 60 to 120 columns. The
+/// refresh gives way first and the router address after it.
+#[test]
+fn o1_the_bar_keeps_the_notice_and_the_first_command() {
+    use routwatch::network::view::TopoView as T;
+    let router = app().snap.map(|s| s.router).unwrap_or_default();
+    let order = |row: &str, at: &str| {
+        assert!(
+            row.contains("refresh") <= row.contains(&router),
+            "{at}: the router left before the refresh\n{row}"
+        );
+    };
+    for (setup, k, note) in &moved_cases() {
+        for w in [60u16, 80, 100, 120] {
+            let (tx, _rx) = channel();
+            let mut a = rich();
+            setup(&mut a);
+            let k = if *k == '\n' {
+                key(KeyCode::Enter)
+            } else {
+                ch(*k)
+            };
+            press(&mut a, &tx, k);
+            let want = screen_note(&a, note);
+            if a.tab == Tab::Network {
+                assert!(!want.contains("Network ·"), "{want}");
+            }
+            let row = status_row(&a, w, 24);
+            let at = format!("{k:?} on {:?} page {} at {w}", a.tab, a.net.page);
+            assert!(row.contains(&want), "{at}: the note is not whole\n{row}");
+            order(&row, &at);
+        }
+    }
+    let mut sections: Vec<Setup> = Vec::new();
+    for tab in Tab::ALL {
+        sections.push(Box::new(on(tab)));
+    }
+    for page in 0..6 {
+        sections.push(Box::new(net(page, T::Map)));
+    }
+    sections.push(Box::new(net(3, T::Host)));
+    sections.push(Box::new(net(3, T::Path)));
+    sections.push(Box::new(|a: &mut App| {
+        a.select_tab(Tab::Network);
+        a.net.classic = true;
+    }));
+    for setup in &sections {
+        for w in [60u16, 80, 100, 120] {
+            let mut a = rich();
+            setup(&mut a);
+            let first = keys::status_hints(&a).0.first().copied().unwrap_or("");
+            let row = status_row(&a, w, 24);
+            let at = format!("{:?} page {} at {w}", a.tab, a.net.page);
+            assert!(row.contains(first), "{at}: no {first:?}\n{row}");
+            if a.tab == Tab::Bands && w >= 80 {
+                assert!(row.contains(" · 0x"), "{at}: the mask left\n{row}");
+            }
+            order(&row, &at);
+        }
+    }
+    // Where the row has room, nothing gives way.
+    let mut a = rich();
+    a.select_tab(Tab::Dashboard);
+    assert!(status_row(&a, 212, 40).contains("refresh"));
 }

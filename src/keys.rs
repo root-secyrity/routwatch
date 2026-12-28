@@ -491,6 +491,16 @@ pub fn admit(a: &App, code: KeyCode, mods: KeyModifiers) -> Admit {
     }
 }
 
+/// A moved key's note as the screen says it: inside the Network tab the
+/// tab's name is where the reader already is, so only the page is named.
+pub fn moved_note(a: &App, note: &str) -> String {
+    if a.tab == crate::app::Tab::Network {
+        note.replace("Network · ", "")
+    } else {
+        note.to_string()
+    }
+}
+
 /// Whether the key would act on the tab in the full view, where the screen
 /// draws it; outside that view the tab is not on screen, so it does nothing.
 pub fn needs_full_view(a: &App, code: KeyCode, mods: KeyModifiers) -> bool {

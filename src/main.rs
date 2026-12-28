@@ -4426,7 +4426,7 @@ fn replay_key(app: &mut App, k: KeyEvent) -> ReplayKey {
             return ReplayKey::Draw;
         }
         Admit::Elsewhere(note) => {
-            app.note(note);
+            app.note(keys::moved_note(app, note));
             return ReplayKey::Draw;
         }
         Admit::No => return ReplayKey::Nothing,
@@ -5302,7 +5302,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         }
         // Before any handler: `T` here must not reach the theme's `t`.
         Admit::Elsewhere(note) => {
-            app.note(note);
+            app.note(keys::moved_note(app, note));
             return;
         }
         Admit::No => return,

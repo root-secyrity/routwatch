@@ -939,33 +939,58 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
-    // The session state lives in the header now; this row is keys and notes.
+    let router = if app.hide_router {
+        "router (hidden)".to_string()
+    } else {
+        app.snap
+            .as_ref()
+            .map(|s| s.router.clone())
+            .unwrap_or_default()
+    };
+    // The session state lives in the header; this row is keys and notes. The
+    // refresh and then the router address give way before the notice is cut
+    // or the section's first command leaves the row.
+    let leads = [
+        format!(" · {router} · refresh {}ms", app.refresh_ms),
+        format!(" · {router}"),
+        String::new(),
+    ];
+    let mut spans = Vec::new();
+    for lead in &leads {
+        let fits;
+        (spans, fits) = bar_lead(app, width, lead, &own, &tail, &short_tail);
+        if fits {
+            break;
+        }
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The row from the section's name on, after `lead` (the router facts it
+/// keeps), and whether the notice and the section's first command are whole.
+fn bar_lead(
+    app: &App,
+    width: usize,
+    lead: &str,
+    own: &[&str],
+    tail: &[&'static str],
+    short_tail: &str,
+) -> (Vec<Span<'static>>, bool) {
+    let t = &app.theme;
+    let joined = |parts: &[&str]| parts.iter().map(|p| format!(" · {p}")).collect::<String>();
+    let with_menu = width >= MENU_COLUMNS;
     let mut spans = vec![
         Span::styled(
-            format!(" {} ", app.tab.short()),
+            format!(" {}", app.tab.short()),
             Style::default().fg(t.accent),
         ),
-        Span::styled(
-            format!(
-                "· {} · refresh {}ms",
-                if app.hide_router {
-                    "router (hidden)".to_string()
-                } else {
-                    app.snap
-                        .as_ref()
-                        .map(|s| s.router.clone())
-                        .unwrap_or_default()
-                },
-                app.refresh_ms
-            ),
-            Style::default().fg(t.dim),
-        ),
+        Span::styled(lead.to_string(), Style::default().fg(t.dim)),
     ];
     // Bands: the mask and the write's own progress belong on this row. The
     // panel spells the same keys above, but this row survives when the panel is
     // too short to draw one, and the mask is what `a` is about. The open help
     // needs the room for its way out, and the mask is not what it is about.
-    if app.tab == crate::app::Tab::Bands && area.width >= 80 {
+    if app.tab == crate::app::Tab::Bands && width >= 80 {
         if !app.help {
             spans.push(Span::styled(
                 format!(" · 0x{}", app.band_mask_hex()),
@@ -1033,7 +1058,9 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     // A message the row cannot hold whole takes the place of `: menu` while
     // it is on the row: the message is what happened, the key is in `?`.
     let mut with_menu = with_menu;
-    let mut global_tail = short_tail.clone();
+    let mut global_tail = short_tail.to_string();
+    let note_whole =
+        note.is_none_or(|(text, _)| UnicodeWidthStr::width(text) <= note_room(&global_tail));
     if let Some((text, _)) = note {
         if with_menu && UnicodeWidthStr::width(text) > note_room(&global_tail) {
             with_menu = false;
@@ -1081,9 +1108,10 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     } else {
         global_tail
     };
-    let available = (area.width as usize)
+    let available = width
         .saturating_sub(used + tail.chars().count())
         .saturating_sub(1);
+    let first_whole = hint.is_empty() || available >= first_cols;
     if !hint.is_empty() && (available >= hint_cols || available >= first_cols) {
         // " · " costs three columns; the hint gets what is left, no more.
         let room = available.saturating_sub(3);
@@ -1092,8 +1120,8 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(t.accent),
         ));
     }
-    spans.push(Span::styled(tail, Style::default().fg(t.dim)));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    spans.push(Span::styled(tail.to_string(), Style::default().fg(t.dim)));
+    (spans, note_whole && first_whole)
 }
 
 /// What the keys of a text field do, for the line it is drawn on.
@@ -4729,7 +4757,14 @@ mod tests {
                 app.note(long);
                 let text = render_to_string(&app, w, 36);
                 let status = text.lines().last().unwrap_or_default();
-                assert!(!status.contains(": menu"), "{tab:?} {w}: {status}");
+                // The router facts give way first; where the message is still
+                // not whole it takes the place of `: menu`.
+                if status.contains(long) {
+                    assert!(!status.contains("refresh"), "{tab:?} {w}: {status}");
+                } else {
+                    assert!(!status.contains(": menu"), "{tab:?} {w}: {status}");
+                }
+                assert_eq!(status.contains(long), w == 100 && tab != Tab::Bands);
                 // Bands also carries its mask, so less of the message fits.
                 let shown = if tab == Tab::Bands && w == 80 {
                     "setting"
