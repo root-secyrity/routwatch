@@ -232,7 +232,8 @@ fn k6_ctrl_c_quits_from_settings_confirms_and_fields() {
     assert!(a.quit, "speed test confirm");
 
     let mut a = app();
-    a.open_input(InputKind::Dns);
+    a.select_tab(Tab::Clients);
+    a.open_input(InputKind::ClientSearch);
     let before = a.input.as_ref().map(|i| i.value.clone());
     press(&mut a, &tx, ctrl_c());
     assert!(a.quit, "a text field");
@@ -240,7 +241,8 @@ fn k6_ctrl_c_quits_from_settings_confirms_and_fields() {
     assert_eq!(after, before, "Ctrl+C typed into the field");
 
     let mut a = app();
-    a.open_input(InputKind::Dns);
+    a.select_tab(Tab::Clients);
+    a.open_input(InputKind::ClientSearch);
     press(&mut a, &tx, ch('q'));
     assert!(!a.quit, "q is a letter in a text field");
 }
@@ -708,11 +710,13 @@ fn contexts() -> Vec<Ctx> {
         a.open_choice(ChoiceKind::Theme);
     }));
     out.push(ctx("text field", |a| {
-        a.open_input(InputKind::DnsTestName);
+        a.select_tab(Tab::Clients);
+        a.open_input(InputKind::ClientSearch);
         a.input_push('x');
     }));
     out.push(ctx("empty text field", |a| {
-        a.open_input(InputKind::PingHost)
+        a.select_tab(Tab::Clients);
+        a.open_input(InputKind::ClientSearch)
     }));
     out.push(ctx("speed confirm", |a| {
         net(2, T::Map)(a);
@@ -2499,11 +2503,7 @@ fn form_start_is_the_old_route() {
 
                 let mut by_keys = latency_app();
                 by_keys.net.target("127.0.0.1").expect("loopback");
-                by_keys.open_input(InputKind::Target);
-                for c in host.chars() {
-                    press(&mut by_keys, &tx, ch(c));
-                }
-                press(&mut by_keys, &tx, key(KeyCode::Enter));
+                by_keys.net.target(host).expect("a valid host");
                 let want = if tcp {
                     routwatch::network::ProbeKind::Tcp
                 } else {
@@ -4451,4 +4451,35 @@ fn b4_the_restart_form_needs_the_word() {
     press(&mut a, &tx, key(KeyCode::Enter));
     assert!(a.form.is_none());
     assert_eq!(sent(&rx), Vec::<String>::new(), "Cancel");
+}
+
+/// B5: no key opens a field on the bottom row: over every context of the
+/// sweep, a key leaves `app.input` empty or on a search drawn in place.
+#[test]
+fn b5_no_key_opens_a_field_on_the_bar() {
+    let mut opened = Vec::new();
+    for c in contexts() {
+        if c.replay {
+            continue;
+        }
+        for k in all_chords() {
+            let mut a = build(&c);
+            if a.input.is_some() {
+                continue;
+            }
+            let (tx, _rx) = channel();
+            press(&mut a, &tx, k);
+            if let Some(i) = &a.input {
+                if !matches!(
+                    i.kind,
+                    InputKind::ListSearch | InputKind::HelpSearch | InputKind::ClientSearch
+                ) {
+                    opened.push(format!("{}: {:?} opened {:?}", c.name, k.code, i.kind));
+                }
+            }
+        }
+    }
+    opened.sort();
+    opened.dedup();
+    assert!(opened.is_empty(), "{opened:#?}");
 }

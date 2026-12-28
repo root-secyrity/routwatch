@@ -5329,54 +5329,11 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         match k.code {
             KeyCode::Esc => app.input = None,
             KeyCode::Enter => {
-                if let Some((kind, value)) = app.input_take() {
-                    match kind {
-                        InputKind::Target => {
-                            if let Err(e) = app.net.target(&value) {
-                                app.note(e)
-                            }
-                        }
-                        InputKind::PingHost => {
-                            if let Err(e) = routwatch::network::probe::validate_target(&value) {
-                                app.note(e);
-                            } else {
-                                start_ping(app, tx, value);
-                            }
-                        }
-                        InputKind::Dns => {
-                            if let Err(e) = app.begin_dns_confirm(&value) {
-                                app.note(e);
-                            }
-                        }
-                        InputKind::DnsTestName => {
-                            match routwatch::network::dns::check_test_name(&value) {
-                                Ok(name) => {
-                                    app.note(format!("test name {name} · m measures"));
-                                    app.dns.name = name;
-                                }
-                                Err(e) => app.note(e),
-                            }
-                        }
-                        InputKind::ClientSearch => {
-                            app.client_query = value.trim().to_string();
-                        }
-                        // help_search_key and list_search_key take these
-                        // kinds earlier in handle_key; this arm is unreached.
-                        InputKind::HelpSearch | InputKind::ListSearch => {}
-                        InputKind::RestartConfirm => {
-                            if !app.allow_write {
-                                app.note(format!("restart not sent: {}", worker::WRITES_OFF));
-                            } else if routwatch::app::restart_allowed(&value) {
-                                let _ = tx.send(WorkerCmd::Restart);
-                                app.note("restart sent - waiting for the router");
-                            } else {
-                                app.note(format!(
-                                    "not sent: type {} exactly to restart",
-                                    App::restart_word()
-                                ));
-                            }
-                        }
-                    }
+                // Only the Clients search reaches here: help_search_key and
+                // list_search_key take theirs earlier, and no key opens the
+                // other kinds, which the published enum keeps.
+                if let Some((InputKind::ClientSearch, value)) = app.input_take() {
+                    app.client_query = value.trim().to_string();
                 }
             }
             KeyCode::Backspace => app.input_backspace(),
