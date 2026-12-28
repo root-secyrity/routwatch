@@ -86,9 +86,25 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             f,
             r,
             0,
-            match n.page_kind() {
-                Some(NetworkPage::Overview) => "Overview · c Classic".to_string(),
-                p => p.map_or("Network", |p| p.title()).to_string(),
+            match (n.page_kind(), &app.ping) {
+                (Some(NetworkPage::Overview), _) => "Overview · c Classic".to_string(),
+                // Only a result, and only whole.
+                (Some(NetworkPage::Speed), Some(p)) => {
+                    let line = if p.ok {
+                        format!(
+                            "Speed & Quality · ping {} {}/{} · {}%",
+                            p.host, p.received, p.sent, p.loss_pct
+                        )
+                    } else {
+                        format!("Speed & Quality · ping {} failed", p.host)
+                    };
+                    if line.chars().count() < usize::from(r.width) {
+                        line
+                    } else {
+                        "Speed & Quality".to_string()
+                    }
+                }
+                (p, _) => p.map_or("Network", |p| p.title()).to_string(),
             },
             t.accent,
         );

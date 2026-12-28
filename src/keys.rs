@@ -981,7 +981,7 @@ const NET: &[Tab] = &[Tab::Network];
 const RADIO: &[Tab] = &[Tab::Bands, Tab::Signal, Tab::Align];
 /// The pages that read one probe target: a time window.
 const READERS: &[P] = &[P::Latency, P::Correlation, P::Diagnostics];
-/// The pages a key left for Speed & Quality, Overview or Latency.
+/// The pages a key left for Speed & Quality.
 const OFF_SPEED: &[P] = &[
     P::Overview,
     P::Latency,
@@ -989,6 +989,7 @@ const OFF_SPEED: &[P] = &[
     P::Correlation,
     P::Diagnostics,
 ];
+/// The pages a key left for Overview.
 const OFF_OVERVIEW: &[P] = &[
     P::Latency,
     P::Speed,
@@ -996,6 +997,7 @@ const OFF_OVERVIEW: &[P] = &[
     P::Correlation,
     P::Diagnostics,
 ];
+/// The pages a key left for Latency.
 const OFF_LATENCY: &[P] = &[P::Correlation, P::Diagnostics];
 /// The pages that draw a sample cursor over a chart.
 const CHARTS: &[P] = &[P::Latency, P::Correlation];
@@ -1407,7 +1409,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .in_replay(),
     // --- a form ---
     // A text field and a list of choices take every letter, q and the
-    // digits too; on the buttons and a choice, j, k and q are keys.
+    // digits too; off them, on the buttons, j, k and q are keys.
     row(&[ESC], "Esc", Layers(&[KeyLayer::Form]), "Esc close", "close", "close the form; nothing it holds is used"),
     row(&[UP, DOWN], "↑ ↓", Layers(&[KeyLayer::Form]), "↑/↓ field", "move", "move between the fields and the buttons"),
     row(&[Key('j'), Key('k')], "j k", Layers(&[KeyLayer::Form]), "", "move", "move between the fields and the buttons, off a text field and a list of choices")

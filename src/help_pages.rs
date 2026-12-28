@@ -212,6 +212,7 @@ fn full(id: PageId) -> PageHelp {
                 ("-", "that transfer did not run; it is never drawn as zero"),
                 ("partial result", "the run was cut; the figure covers what it measured"),
                 ("finish host probes", "a manual probe run is going: x on Latency cancels it"),
+                ("PING", "the last p from this machine until the next: replies of sent, loss and the mean, or why it failed"),
             ],
             ..NONE
         },

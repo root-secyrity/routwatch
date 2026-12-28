@@ -100,7 +100,31 @@ pub(super) fn phase_bar(a: &App) -> String {
 pub(super) fn speed(f: &mut Frame, r: Rect, a: &App) {
     let h = r.height;
     let meas_h = (h * 2 / 3).max(10).min(h.saturating_sub(5));
-    measurement_panel(f, Rect::new(r.x, r.y, r.width, meas_h), a);
+    let (text, failed) = ping_strip(a);
+    let c = if failed { a.theme.danger } else { a.theme.fg };
+    let cut = strip_cut(r, meas_h, &text);
+    let meas = Rect::new(r.x, r.y, r.width, meas_h - cut);
+    measurement_panel(f, meas, a);
+    if cut > 0 {
+        let inner = panel(
+            f,
+            Rect::new(r.x, r.y + meas.height, r.width, cut),
+            a,
+            "PING · this host",
+        );
+        let room = usize::from(inner.width).saturating_sub(1);
+        for (i, l) in crate::ui::tabs::wrap_to_cells(&text, room, 2)
+            .into_iter()
+            .enumerate()
+        {
+            row(f, inner, i as u16, format!(" {l}"), c);
+        }
+    } else if a.net.speed_inspect.is_none() && meas.height >= 6 && meas.width >= 32 {
+        // The legend's row names line styles, never a figure.
+        let line = Rect::new(meas.x + 1, meas.bottom() - 2, meas.width - 2, 1);
+        f.render_widget(ratatui::widgets::Clear, line);
+        row(f, line, 0, format!(" ping {text}"), c);
+    }
     let rest = Rect::new(r.x, r.y + meas_h, r.width, h - meas_h);
     if rest.height < 3 {
         return;
@@ -120,6 +144,61 @@ pub(super) fn speed(f: &mut Frame, r: Rect, a: &App) {
         );
     } else {
         saved_tests(f, rest, a);
+    }
+}
+
+/// The rows the PING box takes from the measurement panel: from a 100x24
+/// page, and only while the panel lays out the same without them and its
+/// charts keep six rows; else none, and the strip is a line.
+pub(super) fn strip_cut(r: Rect, meas_h: u16, text: &str) -> u16 {
+    let (w, h) = (r.width.saturating_sub(2), meas_h.saturating_sub(2));
+    let lines = crate::ui::tabs::wrap_to_cells(text, usize::from(w).saturating_sub(1), 2);
+    let cut = lines.len() as u16 + 2;
+    let (side, lat) = meas_layout(w, h);
+    let keeps = h >= cut + lat + 8 && meas_layout(w, h - cut) == (side, lat);
+    if r.width >= 100 && r.height >= 24 && keeps {
+        cut
+    } else {
+        0
+    }
+}
+
+/// The measurement panel's layout for an inner size: the side column's
+/// width and the phase latency rows under the charts.
+fn meas_layout(w: u16, h: u16) -> (u16, u16) {
+    let side = w >= 110;
+    let side_w = match (side, w) {
+        (false, _) => 0,
+        (true, 0..=149) => 36,
+        _ => 42,
+    };
+    let lat = match (side, h) {
+        (true, _) | (_, 0..=8) => 0,
+        (_, 9..=10) => 1,
+        _ => 2,
+    };
+    (side_w, lat)
+}
+
+/// What the last `p` from this machine gave, and whether it failed: from
+/// `App.ping` and the run in flight, nothing kept besides.
+pub(crate) fn ping_strip(a: &App) -> (String, bool) {
+    let host = a.ping_hosts.first().map_or("", String::as_str);
+    match &a.ping {
+        _ if a.ping_runs.current().is_some() => (format!("{host} · running"), false),
+        None => ("not measured · p pings a host".into(), false),
+        Some(p) if !p.ok => (format!("{} · {}", p.host, p.detail), true),
+        Some(p) => (
+            format!(
+                "{} · {}/{} · {}% loss · avg {}",
+                p.host,
+                p.received,
+                p.sent,
+                p.loss_pct,
+                p.avg_ms.map_or("-".into(), |v| format!("{v:.1} ms"))
+            ),
+            false,
+        ),
     }
 }
 
@@ -186,17 +265,8 @@ pub(super) fn measurement_panel(f: &mut Frame, area: Rect, a: &App) {
         .filter(|p| p.at >= t0 && t0 > 0)
         .collect();
     let spans = last_run_spans(a);
-    let side = inner.width >= 110;
-    let side_w = match (side, inner.width) {
-        (false, _) => 0,
-        (true, 0..=149) => 36,
-        _ => 42,
-    };
-    let narrow_lat: u16 = match (side, inner.height) {
-        (true, _) | (_, 0..=8) => 0,
-        (_, 9..=10) => 1,
-        _ => 2,
-    };
+    let (side_w, narrow_lat) = meas_layout(inner.width, inner.height);
+    let side = side_w > 0;
     let bottom = 1 + narrow_lat;
     let body = Rect::new(
         inner.x,
@@ -1678,5 +1748,105 @@ mod tests {
         let text = crate::ui::render_to_string(&a, 160, 45);
         assert!(text.contains("0.4"), "{text}");
         assert!(text.contains("upload") && text.contains("n/a"), "{text}");
+    }
+
+    /// The PING strip says what the last `p` gave, whole, at every size this
+    /// test tries, in every theme and both graph styles: a box from 100x28,
+    /// a line below, and on the collapsed page only a result.
+    #[test]
+    fn n6_the_ping_strip_reads_the_last_ping() {
+        use crate::worker::PingOutcome;
+        let out = |host: &str, ok: bool, detail: &str| PingOutcome {
+            host: host.into(),
+            sent: 4,
+            received: if ok { 3 } else { 0 },
+            loss_pct: if ok { 25 } else { 100 },
+            avg_ms: ok.then_some(12.34),
+            ok,
+            detail: detail.into(),
+        };
+        let failure = "cannot run ping: No such file or directory (os error 2)";
+        let states: [(&str, &str, &str); 4] = [
+            ("none", "not measured · p pings a host", ""),
+            ("running", "192.0.2.7 · running", ""),
+            (
+                "ok",
+                "192.0.2.7 · 3/4 · 25% loss · avg 12.3 ms",
+                "ping 192.0.2.7 3/4 · 25%",
+            ),
+            (
+                "failed",
+                "192.0.2.9 · cannot run ping",
+                "ping 192.0.2.9 failed",
+            ),
+        ];
+        for (state, text, short) in states {
+            for theme in crate::theme::names() {
+                for graph in [
+                    crate::theme::GraphStyle::Braille,
+                    crate::theme::GraphStyle::Ascii,
+                ] {
+                    let mut a = app();
+                    a.theme = crate::theme::by_name(theme);
+                    a.graph = graph;
+                    speed_fixture(&mut a, "historical");
+                    match state {
+                        "running" => {
+                            a.ping_hosts = vec!["192.0.2.7".into()];
+                            a.ping_runs.begin();
+                        }
+                        "ok" => a.ping = Some(out("192.0.2.7", true, "3/4 replies")),
+                        "failed" => a.ping = Some(out("192.0.2.9", false, failure)),
+                        _ => {}
+                    }
+                    for (w, h) in [(60, 12), (80, 24), (100, 28), (120, 40), (212, 68)] {
+                        let frame = crate::ui::render_to_string(&a, w, h);
+                        let at = format!("{state} {theme} {graph:?} {w}x{h}");
+                        if w == 60 {
+                            if !short.is_empty() {
+                                assert!(frame.contains(short), "{at}\n{frame}");
+                            }
+                            continue;
+                        }
+                        assert!(frame.contains(text), "{at}\n{frame}");
+                        if state == "failed" {
+                            assert!(frame.contains(failure), "{at}\n{frame}");
+                        }
+                        assert_eq!(
+                            frame.contains("PING · this host"),
+                            w >= 100,
+                            "{at}\n{frame}"
+                        );
+                    }
+                }
+            }
+        }
+        // The box never takes the place of a figure the panel shows.
+        for fixture in ["historical", "completed", "download"] {
+            let mut a = app();
+            speed_fixture(&mut a, fixture);
+            let figures = |r: Rect| {
+                let backend = ratatui::backend::TestBackend::new(r.width, r.height);
+                let mut t = ratatui::Terminal::new(backend).unwrap();
+                t.draw(|f| measurement_panel(f, r, &a)).unwrap();
+                let buf = t.backend().buffer().clone();
+                let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+                let mut runs: Vec<String> = text
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter(|d| !d.is_empty())
+                    .map(String::from)
+                    .collect();
+                runs.sort();
+                runs
+            };
+            for (w, h) in [(100, 24), (120, 36), (212, 64)] {
+                let meas_h = (h * 2 / 3).max(10).min(h - 5);
+                let cut = strip_cut(Rect::new(0, 0, w, h), meas_h, &ping_strip(&a).0);
+                assert!(cut > 0, "{fixture} {w}x{h}");
+                let full = figures(Rect::new(0, 0, w, meas_h));
+                let less = figures(Rect::new(0, 0, w, meas_h - cut));
+                assert_eq!(less, full, "{fixture} {w}x{h}");
+            }
+        }
     }
 }

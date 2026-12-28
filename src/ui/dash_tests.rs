@@ -296,10 +296,9 @@ fn the_insight_line_is_derived_and_disappears_when_samples_are_short() {
 
 #[test]
 fn every_key_that_existed_still_works() {
-    // `g graph` is not in the list: the renderer has no choice left to cycle,
-    // so the key was retired with the modes it used to switch between. The
-    // program's keys answer from the full view and its bar leaves them to the
-    // help; the bar keeps the way out and the help.
+    // `g graph` is not in the list: the renderer has no other mode to cycle
+    // to. The program's keys still answer from the full view; its bar leaves
+    // them to the help and keeps only the way out and the help itself.
     let a = app(4);
     for c in ['v', 'r', 'P', 'e', 'i'] {
         let (code, mods) = crate::keys::Chord::Key(c).key_event().unwrap();

@@ -95,6 +95,10 @@ page in view, explains every figure and searches itself**
 - **The full view's status row carries the section's commands**, then `: menu`, `q quit` and
   `? help`. The program's own keys (`e`, `v`, `l`, `r`, `P`, `t`, `,` and `i`) still answer
   everywhere and are listed in `?`; outside the full view the row names them as before.
+- **Speed & Quality keeps the last ping**: `PING · this host` (from 100x28; a line in the legend's
+  place below that) names the host, replies of sent, the loss and the mean, `running` while it
+  runs, or why it failed, until the next `p`. It never takes the place of a figure the
+  measurement panel shows.
 - **Windows take their size from the terminal**: a list takes 85% of the screen under the tab
   bar (at least 100 by 32, and LEDGER a whole month), the menu and the forms 60% of its width (at
   least 90 columns). A screen too small for that gives the window the whole area.
