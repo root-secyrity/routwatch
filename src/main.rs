@@ -5399,8 +5399,14 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
         } else {
             routwatch::viewers::form_key(app, code)
         };
-        if let Some(routwatch::viewers::FormAction::Ping(host)) = act {
-            start_ping(app, tx, host);
+        match act {
+            Some(routwatch::viewers::FormAction::Ping(host)) => start_ping(app, tx, host),
+            // The form sends it only with the word and --allow-write.
+            Some(routwatch::viewers::FormAction::Restart) => {
+                let _ = tx.send(WorkerCmd::Restart);
+                app.note("restart sent - waiting for the router");
+            }
+            None => {}
         }
         return;
     }
@@ -5640,7 +5646,7 @@ fn handle_key(app: &mut App, k: KeyEvent, tx: &Sender<WorkerCmd>) {
             let _ = tx.send(WorkerCmd::Dump(path));
         }
         KeyCode::Char('b') if app.tab == Tab::Device => {
-            app.open_input(InputKind::RestartConfirm);
+            app.open_form(routwatch::viewers::FormKind::Reboot);
         }
         // --- Device: Wi-Fi radios. `f` is the first radio the router lists and
         // Shift+F the second. `F` has no case-free alias: lowercase `f` is the

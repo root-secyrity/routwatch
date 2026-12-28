@@ -220,7 +220,7 @@ to paste here.
 | Key | Where | Action |
 |---|---|---|
 | `x` | Device | dump every endpoint to a JSON file |
-| `b` | Device | restart the router; type REBOOT to confirm |
+| `b` | Device | restart the router: a form asks for REBOOT, typed exactly |
 | `W` | Device | renew the WAN address, then y; the connection drops for a few seconds |
 | `e / R` | Device | read the SIM state, the data switch and the Wi-Fi radios now |
 | `f / F` | Device | switch the first or second Wi-Fi radio, then y; read back to verify |

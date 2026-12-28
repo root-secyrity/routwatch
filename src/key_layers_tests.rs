@@ -4395,3 +4395,60 @@ fn b3_the_dns_form_reviews_before_y() {
     press(&mut a, &tx, ch('d'));
     assert!(a.form.is_none() && a.input.is_none(), "hidden setting");
 }
+
+/// B4: `b` on Device opens the restart form, empty every time; only the
+/// exact word with `--allow-write` sends the restart, and a refusal stays
+/// in the form.
+#[test]
+fn b4_the_restart_form_needs_the_word() {
+    let device = |allow: bool| {
+        let mut a = rich();
+        a.allow_write = allow;
+        a.select_tab(Tab::Device);
+        a
+    };
+    let restarts = |rx: &Receiver<WorkerCmd>| sent(rx).iter().filter(|c| *c == "Restart").count();
+    for (allow, word, sends) in [
+        (true, "REBOOT", true),
+        (true, "reboot", false),
+        (true, "REBOOT ", false),
+        (true, "", false),
+        (false, "REBOOT", false),
+    ] {
+        let (tx, rx) = channel();
+        let mut a = device(allow);
+        press(&mut a, &tx, ch('b'));
+        assert!(a.input.is_none(), "a field on the bottom row");
+        let f = a.form.as_ref().expect("b opens a form");
+        assert_eq!(f.text(0), Some(""), "the form opens empty");
+        for c in word.chars() {
+            press(&mut a, &tx, ch(c));
+        }
+        press(&mut a, &tx, key(KeyCode::Enter));
+        assert_eq!(restarts(&rx), usize::from(sends), "{allow} {word:?}");
+        if sends {
+            assert!(a.form.is_none());
+        } else {
+            let f = a.form.as_ref().expect("a refusal keeps the form");
+            assert!(f.error.is_some(), "{allow} {word:?}: no refusal shown");
+            // Esc leaves it with nothing sent, and it opens empty again.
+            press(&mut a, &tx, key(KeyCode::Esc));
+            assert!(a.form.is_none());
+            press(&mut a, &tx, ch('b'));
+            assert_eq!(a.form.as_ref().and_then(|f| f.text(0)), Some(""));
+            assert_eq!(restarts(&rx), 0);
+        }
+    }
+    // Cancel sends nothing.
+    let (tx, rx) = channel();
+    let mut a = device(true);
+    press(&mut a, &tx, ch('b'));
+    for c in "REBOOT".chars() {
+        press(&mut a, &tx, ch(c));
+    }
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, key(KeyCode::Right));
+    press(&mut a, &tx, key(KeyCode::Enter));
+    assert!(a.form.is_none());
+    assert_eq!(sent(&rx), Vec::<String>::new(), "Cancel");
+}

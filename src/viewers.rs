@@ -42,6 +42,8 @@ pub enum FormKind {
     Ping,
     /// The DNS pair the router hands out, reviewed and then confirmed with y.
     RouterDns,
+    /// The router's restart, behind its word.
+    Reboot,
 }
 
 /// What a form's button leaves for the caller that holds the worker.
@@ -49,6 +51,8 @@ pub enum FormKind {
 pub enum FormAction {
     /// Ping this host, checked already.
     Ping(String),
+    /// Restart the router: the word matched and writes are on.
+    Restart,
 }
 
 /// One field of a form.
@@ -341,11 +345,30 @@ fn form_button(a: &mut App, button: usize) -> Option<FormAction> {
             }
         }
         FormKind::RouterDns => router_dns(a),
+        FormKind::Reboot => {
+            let typed = a.form.as_ref()?.text(0)?.to_string();
+            if !a.allow_write {
+                Err((
+                    0,
+                    format!("restart not sent: {}", crate::worker::WRITES_OFF),
+                ))
+            } else if crate::app::restart_allowed(&typed) {
+                a.form = None;
+                return Some(FormAction::Restart);
+            } else {
+                Err((0, reboot_refusal()))
+            }
+        }
     };
     if let (Err(e), Some(f)) = (done, a.form.as_mut()) {
         f.error = Some(e);
     }
     None
+}
+
+/// The restart form's refusal of a word that is not the one asked for.
+fn reboot_refusal() -> String {
+    format!("not sent: type {} exactly to restart", App::restart_word())
 }
 
 /// A `parse_dns_pair` refusal under the field it is about: the field shows
@@ -496,6 +519,17 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
                 vec!["Review", "Cancel"],
             )
         }
+        // Empty every time: the word is typed for this restart alone.
+        FormKind::Reboot => FormState::new(
+            kind,
+            "Restart the router",
+            vec![FormField::Text {
+                label: "Type REBOOT",
+                value: String::new(),
+                cursor: 0,
+            }],
+            vec!["Restart", "Cancel"],
+        ),
         FormKind::Ping => {
             // The default first and only once, then the last host tried and
             // the others of this session; the form opens on the last one.
@@ -566,6 +600,10 @@ pub fn form_refusals(kind: FormKind) -> Vec<String> {
             ));
             out
         }
+        FormKind::Reboot => vec![
+            format!("restart not sent: {}", crate::worker::WRITES_OFF),
+            reboot_refusal(),
+        ],
         FormKind::RouterDns => {
             let long = "1".repeat(FORM_TEXT_CAP);
             [

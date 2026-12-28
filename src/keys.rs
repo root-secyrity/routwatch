@@ -1323,7 +1323,7 @@ pub static KEY_TABLE: &[KeyEntry] = &[
     // --- Device ---
     row(&[Key('x')], "x", Tabs(&[Tab::Device]), "x dump json", "dump to JSON", "dump every endpoint to a JSON file")
         .run(),
-    row(&[Key('b')], "b", Tabs(&[Tab::Device]), "b restart", "restart (type REBOOT)", "restart the router; type REBOOT to confirm")
+    row(&[Key('b')], "b", Tabs(&[Tab::Device]), "b restart", "restart (type REBOOT)", "restart the router: a form asks for REBOOT, typed exactly")
         .asks(),
     row(&[Shift('w')], "W", Tabs(&[Tab::Device]), "W renew", "renew the WAN address", "renew the WAN address, then y; the connection drops for a few seconds")
         .asks(),
