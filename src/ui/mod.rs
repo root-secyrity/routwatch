@@ -488,7 +488,7 @@ fn draw_write_modal(f: &mut Frame, area: Rect, app: &App) {
                 WriteIntent::RenewIp => " renew wan ip? ",
                 WriteIntent::SetWifi { .. } => " switch wifi radio? ",
             };
-            let mut body = vec![intent.label(), String::new()];
+            let mut body = vec![intent.review_label(), String::new()];
             for (key, value) in &p.rows {
                 body.push(format!("  {key:<12} {value}"));
             }

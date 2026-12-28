@@ -2471,17 +2471,6 @@ fn empty_class_warning(app: &App) -> Option<String> {
     None
 }
 
-/// The firmware's mode code as the panel spells it, in one place so `now` and
-/// `last` cannot drift apart.
-fn mode_label(code: &str) -> &str {
-    match code {
-        "00" => "Auto",
-        "03" => "4G only",
-        "08" => "5G NR",
-        other => other,
-    }
-}
-
 // ------------------------------------------------------------------- bands
 
 /// Frequency and duplex per LTE band. The snapshot's signal block carries no
@@ -2970,7 +2959,10 @@ fn bands_monitor(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("serving", dim),
-        Span::styled(format!(" · {}", mode_label(&device_mode)), dim),
+        Span::styled(
+            format!(" · {}", crate::router::bands::mode_name(&device_mode)),
+            dim,
+        ),
     ];
     let nr_band = s.signal.nr.as_ref().and_then(|n| n.band.clone());
     if let Some(nr) = &nr_band {
@@ -3722,7 +3714,10 @@ fn bands_config(f: &mut Frame, area: Rect, app: &App) {
     current.push((
         2,
         Line::from(Span::styled(
-            truncate(&format!("mode {}", mode_label(&device_mode)), lw),
+            truncate(
+                &format!("mode {}", crate::router::bands::mode_name(&device_mode)),
+                lw,
+            ),
             dim,
         )),
     ));
@@ -3790,9 +3785,18 @@ fn bands_config(f: &mut Frame, area: Rect, app: &App) {
         .map(|b| format!("B{b}"))
         .collect();
     let mode_same = app.band_mode == device_mode;
+    // The NR option goes out with 5G NR alone, so it is named only then.
+    let option = if app.band_mode == "08" {
+        format!(
+            " · NR option {}",
+            crate::router::bands::option_name(&app.band_option)
+        )
+    } else {
+        String::new()
+    };
     let mode = format!(
-        "mode {}{}",
-        mode_label(&app.band_mode),
+        "mode {}{option}{}",
+        crate::router::bands::mode_name(&app.band_mode),
         if mode_same {
             " unchanged"
         } else {
@@ -3961,7 +3965,7 @@ fn bands_safety(f: &mut Frame, area: Rect, app: &App) {
                         &format!(
                             "last {} ago · {} · 0x{applied} · {} bands · {}",
                             dur(last.at.elapsed().as_secs()),
-                            mode_label(&last.mode),
+                            crate::router::bands::mode_name(&last.mode),
                             last.bands.len(),
                             last.verdict
                         ),

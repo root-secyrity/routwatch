@@ -40,13 +40,24 @@ pub fn for_intent(intent: &WriteIntent, snap: Option<&Snapshot>) -> Preflight {
         WriteIntent::ApplyBands {
             bands: target,
             mode,
+            option,
             ..
         } => {
             let mut rows = vec![
                 ("bands now".to_string(), bands_list(&current_bands(snap))),
                 ("bands after".to_string(), bands_list(target)),
-                ("mode".to_string(), mode.clone()),
+                (
+                    "mode".to_string(),
+                    crate::router::bands::mode_name(mode).to_string(),
+                ),
             ];
+            // Named exactly when the write carries it.
+            if let Some(o) = option {
+                rows.push((
+                    "NR option".to_string(),
+                    crate::router::bands::option_name(o),
+                ));
+            }
             if let Some(s) = snap {
                 rows.push((
                     "signal now".to_string(),

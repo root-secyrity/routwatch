@@ -4153,3 +4153,75 @@ fn a4_every_full_list_opens_from_the_menu() {
         "Device lists the session's events"
     );
 }
+
+/// B1: the band review names what `y` sends: the bands, the mode by name
+/// and the NR option, which goes out with 5G NR alone.
+#[test]
+fn b1_the_review_is_the_payload() {
+    for (mode, option) in [("08", Some("2")), ("03", None), ("00", None)] {
+        let (tx, rx) = channel();
+        let mut a = rich();
+        a.select_tab(Tab::Bands);
+        a.bands_supported = vec![1, 3, 7, 28];
+        a.bands_selected = vec![1, 3];
+        a.band_mode = mode.into();
+        a.band_option = "2".into();
+        // The names the Bands panel gives the modes.
+        let name = match mode {
+            "08" => "5G NR",
+            "03" => "4G only",
+            _ => "Auto",
+        };
+        let panel = routwatch::ui::render_to_string(&a, 120, 40);
+        assert_eq!(
+            panel.contains("NR option 2 (sa+nsa)"),
+            option.is_some(),
+            "{mode}: PROPOSED\n{panel}"
+        );
+        press(&mut a, &tx, ch('a'));
+        let review = routwatch::ui::render_to_string(&a, 120, 40);
+        assert!(review.contains("apply bands?"), "{mode}\n{review}");
+        let row = |key: &str| {
+            review
+                .lines()
+                .find(|l| l.contains(&format!("  {key:<12} ")))
+                .map(|l| l.to_string())
+        };
+        let mode_row = row("mode").unwrap_or_else(|| panic!("{mode}: no mode row\n{review}"));
+        assert!(mode_row.contains(name), "{mode}: {mode_row}");
+        assert!(
+            !mode_row.contains(mode),
+            "{mode}: the code, not the name: {mode_row}"
+        );
+        assert_eq!(
+            row("NR option").map(|r| r.contains("2 (sa+nsa)")),
+            option.map(|_| true),
+            "{mode}\n{review}"
+        );
+        assert!(row("bands after").is_some_and(|r| r.contains("B1") && r.contains("B3")));
+        assert_eq!(sent(&rx), Vec::<String>::new(), "{mode}: a review sent");
+        let mask = a.band_mask_hex();
+        press(&mut a, &tx, ch('y'));
+        let cmds: Vec<WorkerCmd> = rx.try_iter().collect();
+        assert_eq!(cmds.len(), 1, "{mode}: one write");
+        match &cmds[0] {
+            WorkerCmd::ApplyBands {
+                payload, intent, ..
+            } => {
+                assert_eq!(payload.network_mode, mode);
+                assert_eq!(payload.network_option.as_deref(), option, "{mode}");
+                assert_eq!(payload.lte_band.to_uppercase(), mask.to_uppercase());
+                assert_eq!(
+                    intent,
+                    &routwatch::write::WriteIntent::ApplyBands {
+                        mode: mode.into(),
+                        bands: vec![1, 3],
+                        mask: mask.clone(),
+                        option: option.map(String::from),
+                    }
+                );
+            }
+            other => panic!("{mode}: {other:?}"),
+        }
+    }
+}

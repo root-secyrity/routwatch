@@ -46,6 +46,34 @@ impl WriteIntent {
         }
     }
 
+    /// The first line of the review window: the band write's mode by name
+    /// and its NR option when it is sent; every other write as [`Self::label`],
+    /// which the logs keep.
+    pub fn review_label(&self) -> String {
+        match self {
+            WriteIntent::ApplyBands {
+                mode,
+                bands,
+                option,
+                ..
+            } => format!(
+                "{}{} · {} bands ({})",
+                crate::router::bands::mode_name(mode),
+                option
+                    .as_deref()
+                    .map(|o| format!(" · NR option {}", crate::router::bands::option_name(o)))
+                    .unwrap_or_default(),
+                bands.len(),
+                bands
+                    .iter()
+                    .map(|b| format!("B{b}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            _ => self.label(),
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             WriteIntent::ApplyBands { mode, bands, .. } => format!(

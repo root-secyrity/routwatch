@@ -93,6 +93,28 @@ pub fn option_code(option: &str) -> Option<&'static str> {
     }
 }
 
+/// A mode code by the name the Bands panel and the review give it; an
+/// unknown code is shown as it is.
+pub fn mode_name(code: &str) -> &str {
+    match code {
+        "00" => "Auto",
+        "03" => "4G only",
+        "08" => "5G NR",
+        other => other,
+    }
+}
+
+/// An NR option code with the word [`option_code`] accepts for it; an
+/// unknown code is shown as it is, with no meaning given.
+pub fn option_name(code: &str) -> String {
+    match code {
+        "0" => "0 (nsa)".into(),
+        "1" => "1 (sa)".into(),
+        "2" => "2 (sa+nsa)".into(),
+        other => other.into(),
+    }
+}
+
 /// "1,3,5" / "b1 b3" -> [1, 3, 5]
 pub fn parse_list(s: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
