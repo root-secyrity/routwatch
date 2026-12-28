@@ -260,7 +260,13 @@ pub fn draw_list(f: &mut Frame, body: Rect, app: &App) {
         }
         hidden = rows.len().saturating_sub(top + room);
     }
-    let (keys, _) = crate::keys::status_hints(app);
+    let keys = if searching {
+        crate::ui::input_hint(crate::app::InputKind::ListSearch)
+            .split(dialog::SEP)
+            .collect()
+    } else {
+        crate::keys::status_hints(app).0
+    };
     let title = viewers::list_title(app);
     let title = if width_of(&title) <= dialog::title_room(rect) {
         title

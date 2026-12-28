@@ -1103,7 +1103,7 @@ pub(crate) fn input_hint(kind: crate::app::InputKind) -> &'static str {
         crate::app::InputKind::PingHost => "Enter run · Esc cancel",
         crate::app::InputKind::Dns => "Enter confirm · Esc cancel · format primary,secondary",
         crate::app::InputKind::DnsTestName => "Enter set · Esc cancel · a domain name",
-        crate::app::InputKind::ClientSearch => "Enter keeps it · empty clears · Esc cancel",
+        crate::app::InputKind::ClientSearch => "Enter keeps it · Esc cancel · empty clears",
         crate::app::InputKind::HelpSearch => "Esc back · Enter shows it · ↑/↓ result",
         crate::app::InputKind::ListSearch => "Enter keeps it · Esc puts the last one back",
         crate::app::InputKind::RestartConfirm => {

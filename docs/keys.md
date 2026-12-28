@@ -306,10 +306,10 @@ to paste here.
 |---|---|---|
 | `Esc` | form | close the form; nothing it holds is used |
 | `↑ ↓` | form | move between the fields and the buttons |
-| `j k` | form | move between the fields and the buttons, off a text field |
+| `j k` | form | move between the fields and the buttons, off a text field and a list of choices |
 | `← →` | form | change the choice, move along the buttons, or move the cursor in a text field |
 | `Enter` | form | press the selected button, or the first one from a field |
-| `letters` | form | type into the field; q, the colon and digits are letters here |
+| `letters` | form | type into the field; on a list of choices a letter or a digit starts a new entry; q, the colon and digits are letters here |
 | `Backspace` | form | delete the character before the cursor |
 
 ### CHOICE (overlay)

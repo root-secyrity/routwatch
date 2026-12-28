@@ -199,9 +199,15 @@ impl FormState {
     }
 }
 
-/// The focus of the open form is on text, which takes every letter.
+/// The focus of the open form takes every letter: a text field, or any line
+/// of a list of choices, where a letter or a digit starts a new text.
 pub fn form_typing(a: &App) -> bool {
-    a.form.clone().is_some_and(|mut f| f.typed().is_some())
+    a.form.as_ref().is_some_and(|f| {
+        matches!(
+            f.fields.get(f.focus),
+            Some(FormField::Text { .. } | FormField::Pick { .. })
+        )
+    })
 }
 
 /// A key in the open form. Esc and the last button close it with no trace;
@@ -262,7 +268,19 @@ pub fn form_key(a: &mut App, code: ratatui::crossterm::event::KeyCode) -> Option
         }
         K::Char(c) if typing => {
             let focus = f.focus;
-            let fresh = std::mem::take(&mut f.fresh);
+            let mut fresh = std::mem::take(&mut f.fresh);
+            if let Some(FormField::Pick {
+                options, chosen, ..
+            }) = f.fields.get_mut(focus)
+            {
+                if *chosen < options.len() {
+                    if !c.is_alphanumeric() {
+                        return None;
+                    }
+                    *chosen = options.len();
+                    fresh = true;
+                }
+            }
             if let Some((value, cursor, cap)) = f.typed() {
                 if fresh {
                     value.clear();
@@ -417,21 +435,26 @@ pub fn new_form(a: &App, kind: FormKind) -> FormState {
             )
         }
         FormKind::Ping => {
-            // The host p offered, then the others pinged in this session.
-            let first = a
-                .ping
-                .as_ref()
-                .map_or("1.1.1.1".to_string(), |p| p.host.clone());
-            let mut options = vec![first.clone()];
-            options.extend(a.ping_hosts.iter().filter(|h| **h != first).cloned());
-            options.truncate(5);
+            // The default first and only once, then the last host tried and
+            // the others of this session; the form opens on the last one.
+            let last = a.ping_hosts.first().or(a.ping.as_ref().map(|p| &p.host));
+            let mut options = vec!["1.1.1.1".to_string()];
+            for h in a.ping_hosts.iter().chain(a.ping.iter().map(|p| &p.host)) {
+                if !options.contains(h) {
+                    options.push(h.clone());
+                }
+            }
+            options.truncate(1 + crate::app::PING_HOSTS);
+            let chosen = last
+                .and_then(|h| options.iter().position(|o| o == h))
+                .unwrap_or(0);
             FormState::new(
                 kind,
                 "Ping a host",
                 vec![FormField::Pick {
                     label: "Host",
                     options,
-                    chosen: 0,
+                    chosen,
                     value: String::new(),
                     cursor: 0,
                     cap: FORM_TEXT_CAP,

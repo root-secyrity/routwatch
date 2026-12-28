@@ -3063,6 +3063,7 @@ fn m4_an_hour_reads_1_h() {
 fn the_ping_form_pings_the_chosen_host() {
     let (tx, rx) = channel();
     let mut a = rich();
+    net(2, routwatch::network::view::TopoView::Map)(&mut a);
     let ping = |a: &mut App, keys: &[KeyEvent]| {
         press(a, &tx, ch('p'));
         assert_eq!(a.form.as_ref().map(|f| f.kind), Some(FormKind::Ping));
@@ -3097,12 +3098,12 @@ fn the_ping_form_pings_the_chosen_host() {
     assert_eq!(a.ping_hosts.len(), routwatch::app::PING_HOSTS);
     assert_eq!(a.ping_hosts[0], "192.0.2.28");
     let _ = sent(&rx);
-    // The session's hosts come back, the default first.
+    // The session's hosts come back, and the form opens on the last one.
     press(&mut a, &tx, ch('p'));
-    assert_eq!(a.form.as_ref().and_then(|f| f.text(0)), Some("1.1.1.1"));
+    assert_eq!(a.form.as_ref().and_then(|f| f.text(0)), Some("192.0.2.28"));
     press(&mut a, &tx, key(KeyCode::Esc));
     press(&mut a, &tx, ch('p'));
-    while !routwatch::viewers::form_typing(&a) {
+    while a.form.as_ref().and_then(|f| f.text(0)) != Some("") {
         press(&mut a, &tx, key(KeyCode::Down));
     }
     for k in [ch('-'), ch('x'), key(KeyCode::Enter)] {
@@ -3237,5 +3238,146 @@ fn search_stays_in_place() {
                 "{label} row {y}\n{b}\n{o}"
             );
         }
+    }
+}
+
+/// On a line of choices of the DNS and ping forms a letter or a digit starts
+/// a new text on the typed line, q, j and k too; Up and Down walk the lines,
+/// Left and Right change nothing there, and the button row keeps q and j.
+#[test]
+fn n1_a_letter_on_a_choice_types_another() {
+    use routwatch::network::view::TopoView as T;
+    let (tx, _rx) = channel();
+    let text = |a: &App| a.form.as_ref().and_then(|f| f.text(0)).map(String::from);
+    let mut a = rich();
+    a.select_tab(Tab::Dns);
+    press(&mut a, &tx, ch('n'));
+    for c in "lab.example".chars() {
+        press(&mut a, &tx, ch(c));
+    }
+    assert_eq!(text(&a).as_deref(), Some("lab.example"));
+    for first in ['q', 'j', 'k'] {
+        let mut a = rich();
+        a.select_tab(Tab::Dns);
+        press(&mut a, &tx, ch('n'));
+        press(&mut a, &tx, ch(first));
+        assert!(!a.quit, "{first} quit");
+        assert_eq!(text(&a), Some(first.to_string()), "{first}");
+    }
+    let mut a = rich();
+    net(2, T::Map)(&mut a);
+    press(&mut a, &tx, ch('p'));
+    let open = text(&a);
+    for k in [key(KeyCode::Left), key(KeyCode::Right)] {
+        press(&mut a, &tx, k);
+        assert_eq!(text(&a), open, "{k:?} on a choice");
+    }
+    press(&mut a, &tx, ch('9'));
+    assert_eq!(text(&a).as_deref(), Some("9"));
+    press(&mut a, &tx, key(KeyCode::Up));
+    assert_eq!(text(&a).as_deref(), Some("1.1.1.1"), "Up walks back");
+    press(&mut a, &tx, key(KeyCode::Down));
+    assert_eq!(
+        text(&a).as_deref(),
+        Some("9"),
+        "the typed line keeps its text"
+    );
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, ch('j'));
+    assert!(a.form.as_ref().is_some_and(|f| f.focus == f.fields.len()));
+    press(&mut a, &tx, ch('q'));
+    assert!(a.quit, "q on the buttons quits");
+    // The run form's choices keep j.
+    let mut a = rich();
+    net(1, T::Map)(&mut a);
+    press(&mut a, &tx, ch('u'));
+    press(&mut a, &tx, key(KeyCode::Down));
+    press(&mut a, &tx, ch('j'));
+    assert_eq!(a.form.as_ref().map(|f| f.focus), Some(2));
+}
+
+/// The ping form lists 1.1.1.1 first, the only line tagged default, then the
+/// hosts of this session without a repeat, and opens on the last one tried.
+#[test]
+fn n2_the_default_stays_first() {
+    use routwatch::network::view::TopoView as T;
+    let (tx, _rx) = channel();
+    let mut a = rich();
+    net(2, T::Map)(&mut a);
+    a.ping_hosts = vec!["192.0.2.77".into()];
+    a.ping = Some(routwatch::worker::PingOutcome {
+        host: "192.0.2.77".into(),
+        sent: 4,
+        received: 4,
+        loss_pct: 0,
+        avg_ms: Some(12.0),
+        ok: true,
+        detail: "4/4 replies".into(),
+    });
+    press(&mut a, &tx, ch('p'));
+    let f = a.form.clone().expect("the ping form");
+    assert_eq!(f.text(0), Some("192.0.2.77"), "it opens on the last host");
+    let Some(FormField::Pick { options, .. }) = f.fields.first() else {
+        panic!("no host list");
+    };
+    assert_eq!(options[..2], ["1.1.1.1", "192.0.2.77"]);
+    let frame = routwatch::ui::render_to_string(&a, 120, 40);
+    for l in frame.lines() {
+        if l.contains("192.0.2.77") {
+            assert!(!l.contains("default"), "{l}");
+        }
+        if l.contains("1.1.1.1") {
+            assert!(l.contains("default"), "{l}");
+        }
+    }
+    a.form = None;
+    a.ping_hosts = (0..9).map(|i| format!("192.0.2.{i}")).collect();
+    a.ping_hosts.insert(3, "1.1.1.1".into());
+    press(&mut a, &tx, ch('p'));
+    let f = a.form.clone().expect("the ping form");
+    let Some(FormField::Pick { options, .. }) = f.fields.first() else {
+        panic!("no host list");
+    };
+    assert_eq!(options.len(), 1 + routwatch::app::PING_HOSTS, "{options:?}");
+    assert_eq!(options.iter().filter(|o| *o == "1.1.1.1").count(), 1);
+}
+
+/// A list's search names Enter and Esc on the window's own key line and
+/// keeps its field line for the field; Clients names Enter and Esc on its
+/// field line, both at 80 columns.
+#[test]
+fn n3_a_search_names_enter_and_esc() {
+    let (tx, _rx) = channel();
+    for (w, h) in [(80, 24), (120, 40)] {
+        for kind in [ListKind::Events, ListKind::Known] {
+            let mut a = rich();
+            with_events(&mut a, 30);
+            a.open_list(kind);
+            press(&mut a, &tx, ch('/'));
+            press(&mut a, &tx, ch('e'));
+            let frame = routwatch::ui::render_to_string(&a, w, h);
+            let field = frame.lines().find(|l| l.contains("search the list:"));
+            let field = field.unwrap_or_else(|| panic!("{kind:?} {w}x{h}\n{frame}"));
+            assert!(!field.contains("Enter"), "{kind:?} {w}x{h}: {field}");
+            assert!(
+                frame
+                    .lines()
+                    .any(|l| l.contains("Enter keeps it · Esc puts the last one back")),
+                "{kind:?} {w}x{h}\n{frame}"
+            );
+        }
+        let mut a = rich();
+        a.select_tab(Tab::Clients);
+        press(&mut a, &tx, ch('/'));
+        press(&mut a, &tx, ch('d'));
+        let frame = routwatch::ui::render_to_string(&a, w, h);
+        let field = frame
+            .lines()
+            .find(|l| l.contains("search name, IP or MAC:"));
+        let field = field.unwrap_or_else(|| panic!("{w}x{h}\n{frame}"));
+        assert!(
+            field.contains("Enter keeps it") && field.contains("Esc cancel"),
+            "{w}x{h}: {field}"
+        );
     }
 }

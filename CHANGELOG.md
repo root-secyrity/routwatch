@@ -48,7 +48,8 @@ page in view, explains every figure and searches itself**
 - **Forms review several fields before a button acts**: `↑`/`↓` move between the fields and the
   buttons, `←`/`→` change a choice or move the cursor, `Enter` presses the selected button (the
   first from a field), `Esc` closes with nothing used. A text field takes every letter, `q` and
-  digits included, and the first letter replaces the text the form opened with. A refusal is
+  digits included, and the first letter replaces the text the form opened with. On a list of
+  choices a letter or a digit starts a new entry on its typed line; `↑`/`↓` walk the list. A refusal is
   written under its field and the form stays open with the text kept.
 - **`u` on Latency, Correlation and Diagnostics opens the run form**: Host, Protocol (ICMP or
   TCP 443) and Mode, filled from the target and mode in view, with a line on what the mode does,
@@ -70,8 +71,8 @@ page in view, explains every figure and searches itself**
   and measures with it, `Set name only` keeps it; a refusal (a preview, a speed test, a run in
   progress, a name that is not one) shows in the form and changes nothing. The form says the run
   sends at most 32 queries and writes nothing to the router. `m` still measures at once.
-- **`p` opens the ping form**: the host it offered, the hosts pinged in this session (four at
-  most, kept for the session only) and a line to type another, then `Ping`. The command, the
+- **`p` opens the ping form**: `1.1.1.1` (the default), the hosts pinged in this session (four at
+  most, kept for the session only; the form opens on the last one) and a line to type another, then `Ping`. The command, the
   check of the host and where the result shows are as they were; a refused host stays in the
   form under its line.
 - **The settings are a window like the others** (`,` or `S`): Theme, View, Graph (read from the
@@ -81,7 +82,8 @@ page in view, explains every figure and searches itself**
   `Save` or `w` writes the file. Nothing on the router changes here.
 - **A search is typed where its result is**: `/` in EVENTS, KNOWN and TARGETS on the list's head
   line, in the help on its heading, and on Clients on the DEVICES line. No other row moves, and
-  the bar at the bottom keeps its line. The keys of each search are as they were.
+  the bar at the bottom keeps its line. A list names `Enter` and `Esc` on its own key line; on
+  Clients they follow the field.
 
 ### Changed
 

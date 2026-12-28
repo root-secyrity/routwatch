@@ -1302,15 +1302,15 @@ pub static KEY_TABLE: &[KeyEntry] = &[
         .when(list_browsing)
         .in_replay(),
     // --- a form ---
-    // A text field takes every letter, q and the digits too; off a text
-    // field, letters other than j, k and q do nothing.
+    // A text field and a list of choices take every letter, q and the
+    // digits too; on the buttons and a choice, j, k and q are keys.
     row(&[ESC], "Esc", Layers(&[KeyLayer::Form]), "Esc close", "close", "close the form; nothing it holds is used"),
     row(&[UP, DOWN], "↑ ↓", Layers(&[KeyLayer::Form]), "↑/↓ field", "move", "move between the fields and the buttons"),
-    row(&[Key('j'), Key('k')], "j k", Layers(&[KeyLayer::Form]), "", "move", "move between the fields and the buttons, off a text field")
+    row(&[Key('j'), Key('k')], "j k", Layers(&[KeyLayer::Form]), "", "move", "move between the fields and the buttons, off a text field and a list of choices")
         .when(form_choosing),
     row(&[Code(KeyCode::Left), Code(KeyCode::Right)], "← →", Layers(&[KeyLayer::Form]), "←/→ choice", "change", "change the choice, move along the buttons, or move the cursor in a text field"),
     row(&[ENTER], "Enter", Layers(&[KeyLayer::Form]), "Enter press", "press", "press the selected button, or the first one from a field"),
-    row(&[Typed], "letters", Layers(&[KeyLayer::Form]), "", "type", "type into the field; q, the colon and digits are letters here")
+    row(&[Typed], "letters", Layers(&[KeyLayer::Form]), "", "type", "type into the field; on a list of choices a letter or a digit starts a new entry; q, the colon and digits are letters here")
         .when(form_typing),
     row(&[Code(KeyCode::Backspace)], "Backspace", Layers(&[KeyLayer::Form]), "", "delete a letter", "delete the character before the cursor")
         .when(form_typing),

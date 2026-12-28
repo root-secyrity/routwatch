@@ -212,7 +212,11 @@ pub fn field_line(app: &App, width: usize, extra: &str) -> Line<'static> {
         (true, false),
         fg,
     ));
-    let hint = crate::ui::input_hint(i.kind);
+    // A list names the field's keys on its own key line.
+    let hint = match i.kind {
+        crate::app::InputKind::ListSearch => "",
+        kind => crate::ui::input_hint(kind),
+    };
     let parts: Vec<&str> = std::iter::once(extra).chain(hint.split(SEP)).collect();
     let rest = fit_parts(&parts, room.saturating_sub(field + 2));
     spans.push(Span::styled(
